@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod clip;
 mod probe;
 
 use std::path::{Path, PathBuf};
@@ -92,6 +93,37 @@ async fn probe_file(path: String) -> Result<probe::Probe, String> {
 }
 
 #[tauri::command]
+async fn clip_encoders() -> clip::Encoders {
+    tauri::async_runtime::spawn_blocking(clip::encoders).await.unwrap_or_default()
+}
+
+#[tauri::command]
+async fn clip_export(app: tauri::AppHandle, opts: clip::ClipOpts) -> Result<clip::ClipDone, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let st = app2.state::<clip::ClipState>();
+        st.export(&app2, opts)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn clip_cancel(app: tauri::AppHandle) {
+    app.state::<clip::ClipState>().cancel();
+}
+
+#[tauri::command]
+fn show_in_folder(path: String) -> Result<(), String> {
+    clip::show_in_folder(&path)
+}
+
+#[tauri::command]
+fn copy_file(path: String) -> Result<(), String> {
+    clip::copy_file(&path)
+}
+
+#[tauri::command]
 fn initial_path() -> Option<String> {
     path_arg(&std::env::args().collect::<Vec<_>>())
 }
@@ -108,7 +140,8 @@ fn main() {
             }
         }))
         .plugin(tauri_plugin_dialog::init())
-        .invoke_handler(tauri::generate_handler![open_target, initial_path, probe_file])
+        .manage(clip::ClipState::default())
+        .invoke_handler(tauri::generate_handler![open_target, initial_path, probe_file, clip_encoders, clip_export, clip_cancel, show_in_folder, copy_file])
         .run(tauri::generate_context!())
         .expect("error while running Frame Player");
 }

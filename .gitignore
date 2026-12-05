@@ -3,3 +3,4 @@ src-tauri/gen/
 installer/*.exe
 installer/*.dll
 installer/*.zip
+installer/ffmpeg.exe

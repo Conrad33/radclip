@@ -2,7 +2,7 @@ Unicode true
 !include "MUI2.nsh"
 
 !define APP "Frame Player"
-!define VERSION "1.3.0"
+!define VERSION "1.4.0"
 !define EXE "Frame Player.exe"
 !define PROGID "FramePlayer.Video"
 !define UNKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\FramePlayer"
@@ -51,6 +51,7 @@ Section
   SetOutPath "$INSTDIR"
   File "${EXE}"
   File "WebView2Loader.dll"
+  File "ffmpeg.exe"
   WriteUninstaller "$INSTDIR\Uninstall.exe"
   CreateShortcut "$SMPROGRAMS\${APP}.lnk" "$INSTDIR\${EXE}"
 
@@ -80,7 +81,7 @@ Section
   WriteRegStr HKCU "${UNKEY}" "QuietUninstallString" '"$INSTDIR\Uninstall.exe" /S'
   WriteRegDWORD HKCU "${UNKEY}" "NoModify" 1
   WriteRegDWORD HKCU "${UNKEY}" "NoRepair" 1
-  WriteRegDWORD HKCU "${UNKEY}" "EstimatedSize" 4000
+  WriteRegDWORD HKCU "${UNKEY}" "EstimatedSize" 40000
 
   System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
 SectionEnd
@@ -91,6 +92,7 @@ Section "Uninstall"
 
   Delete "$INSTDIR\${EXE}"
   Delete "$INSTDIR\WebView2Loader.dll"
+  Delete "$INSTDIR\ffmpeg.exe"
   Delete "$INSTDIR\Uninstall.exe"
   RMDir "$INSTDIR"
   Delete "$SMPROGRAMS\${APP}.lnk"

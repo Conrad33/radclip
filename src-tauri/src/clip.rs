@@ -1,0 +1,409 @@
+//! Clip export: runs the bundled ffmpeg to cut, scale and re-encode a range
+//! of a video so the result fits under a target size.
+
+use serde::{Deserialize, Serialize};
+use std::io::{BufRead, BufReader, Read};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock};
+use tauri::{AppHandle, Emitter};
+
+#[derive(Default)]
+pub struct ClipState {
+    child: Mutex<Option<Child>>,
+    cancelled: AtomicBool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClipOpts {
+    pub path: String,
+    pub start: f64,
+    pub end: f64,
+    pub max_mb: f64,
+    /// "h264" | "hevc" | "av1" | "gif"
+    pub format: String,
+    /// Output height; None keeps the source height.
+    pub height: Option<u32>,
+    /// Output frame rate; None keeps the source rate.
+    pub fps: Option<f64>,
+    /// Audio streams to keep, by position among the file's audio streams.
+    pub audio: Vec<u32>,
+    pub src_height: u32,
+}
+
+#[derive(Serialize, Clone)]
+pub struct ClipDone {
+    pub path: String,
+    pub size: u64,
+    pub height: u32,
+    pub fps: Option<f64>,
+}
+
+#[derive(Serialize, Clone, Default)]
+pub struct Encoders {
+    pub h264_nvenc: bool,
+    pub hevc_nvenc: bool,
+    pub av1_nvenc: bool,
+    pub ffmpeg: bool,
+}
+
+#[derive(Serialize, Clone)]
+struct Progress {
+    pct: f64,
+    attempt: u32,
+}
+
+fn ffmpeg_path() -> PathBuf {
+    let dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf))
+        .unwrap_or_default();
+    let exe = if cfg!(windows) { "ffmpeg.exe" } else { "ffmpeg" };
+    let local = dir.join(exe);
+    if local.exists() {
+        local
+    } else {
+        PathBuf::from(exe)
+    }
+}
+
+fn command() -> Command {
+    let mut c = Command::new(ffmpeg_path());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        c.creation_flags(0x0800_0000);
+    }
+    c
+}
+
+static ENCODERS: OnceLock<Encoders> = OnceLock::new();
+
+fn try_encoder(name: &str) -> bool {
+    command()
+        .args(["-hide_banner", "-nostdin", "-loglevel", "error", "-f", "lavfi", "-i", "color=c=black:s=256x144:d=0.1", "-frames:v", "1", "-c:v", name, "-f", "null", "-"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
+pub fn encoders() -> Encoders {
+    ENCODERS
+        .get_or_init(|| {
+            let ffmpeg = command()
+                .arg("-version")
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false);
+            if !ffmpeg {
+                return Encoders::default();
+            }
+            Encoders {
+                h264_nvenc: try_encoder("h264_nvenc"),
+                hevc_nvenc: try_encoder("hevc_nvenc"),
+                av1_nvenc: try_encoder("av1_nvenc"),
+                ffmpeg: true,
+            }
+        })
+        .clone()
+}
+
+fn output_path(src: &Path, ext: &str) -> PathBuf {
+    let dir = src.parent().map(Path::to_path_buf).unwrap_or_default();
+    let stem = src.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "clip".into());
+    let mut p = dir.join(format!("{stem}_clip.{ext}"));
+    let mut n = 2;
+    while p.exists() {
+        p = dir.join(format!("{stem}_clip ({n}).{ext}"));
+        n += 1;
+    }
+    p
+}
+
+fn fmt_t(t: f64) -> String {
+    format!("{:.3}", t.max(0.0))
+}
+
+impl ClipState {
+    fn run(&self, app: &AppHandle, args: Vec<String>, dur: f64, attempt: u32) -> Result<(), String> {
+        if self.cancelled.load(Ordering::SeqCst) {
+            return Err("cancelled".into());
+        }
+        let mut child = command()
+            .args(&args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("Couldn't start ffmpeg: {e}"))?;
+        let stdout = child.stdout.take();
+        let mut stderr = child.stderr.take();
+        *self.child.lock().unwrap() = Some(child);
+
+        let err_reader = std::thread::spawn(move || {
+            let mut s = String::new();
+            if let Some(e) = stderr.as_mut() {
+                let _ = e.read_to_string(&mut s);
+            }
+            s
+        });
+        if let Some(out) = stdout {
+            for line in BufReader::new(out).lines().map_while(Result::ok) {
+                if let Some(v) = line.strip_prefix("out_time_us=").or_else(|| line.strip_prefix("out_time_ms=")) {
+                    if let Ok(us) = v.trim().parse::<f64>() {
+                        let pct = (us / 1e6 / dur).clamp(0.0, 1.0);
+                        let _ = app.emit("clip-progress", Progress { pct, attempt });
+                    }
+                }
+            }
+        }
+        let status = {
+            let mut guard = self.child.lock().unwrap();
+            let r = guard.as_mut().map(|c| c.wait());
+            *guard = None;
+            r
+        };
+        let errtext = err_reader.join().unwrap_or_default();
+        if self.cancelled.load(Ordering::SeqCst) {
+            return Err("cancelled".into());
+        }
+        match status {
+            Some(Ok(s)) if s.success() => Ok(()),
+            _ => {
+                let last: Vec<&str> = errtext.lines().filter(|l| !l.trim().is_empty()).collect();
+                let tail = last.iter().rev().take(3).rev().cloned().collect::<Vec<_>>().join(" ");
+                Err(if tail.is_empty() { "ffmpeg failed".into() } else { tail })
+            }
+        }
+    }
+
+    pub fn cancel(&self) {
+        self.cancelled.store(true, Ordering::SeqCst);
+        if let Some(c) = self.child.lock().unwrap().as_mut() {
+            let _ = c.kill();
+        }
+    }
+
+    pub fn export(&self, app: &AppHandle, o: ClipOpts) -> Result<ClipDone, String> {
+        self.cancelled.store(false, Ordering::SeqCst);
+        let src = PathBuf::from(&o.path);
+        let dur = o.end - o.start;
+        if dur <= 0.05 {
+            return Err("The selection is too short".into());
+        }
+        if !(o.max_mb > 0.0) {
+            return Err("Enter a size above 0 MB".into());
+        }
+        let target = (o.max_mb * 1_000_000.0) as u64;
+        let gif = o.format == "gif";
+        let out = output_path(&src, if gif { "gif" } else { "mp4" });
+        let part = out.with_extension(if gif { "gif.part" } else { "mp4.part" });
+
+        let result = if gif {
+            self.export_gif(app, &o, dur, target, &part)
+        } else {
+            self.export_video(app, &o, dur, target, &part)
+        };
+        match result {
+            Ok((height, fps)) => {
+                std::fs::rename(&part, &out).map_err(|e| e.to_string())?;
+                let size = std::fs::metadata(&out).map(|m| m.len()).unwrap_or(0);
+                Ok(ClipDone { path: out.to_string_lossy().into_owned(), size, height, fps })
+            }
+            Err(e) => {
+                let _ = std::fs::remove_file(&part);
+                Err(e)
+            }
+        }
+    }
+
+    fn base_args(&self, o: &ClipOpts, dur: f64) -> Vec<String> {
+        let mut a: Vec<String> = ["-hide_banner", "-nostdin", "-y", "-loglevel", "error", "-progress", "pipe:1", "-nostats"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        a.extend(["-ss".into(), fmt_t(o.start), "-i".into(), o.path.clone(), "-t".into(), fmt_t(dur)]);
+        a
+    }
+
+    fn export_video(&self, app: &AppHandle, o: &ClipOpts, dur: f64, target: u64, part: &Path) -> Result<(u32, Option<f64>), String> {
+        let enc = encoders();
+        let audio_kbps = if o.audio.is_empty() { 0.0 } else { 128.0 };
+        let total_kbps = target as f64 * 8.0 / 1000.0 / dur * 0.96;
+        let mut video_kbps = total_kbps - audio_kbps;
+        if video_kbps < 60.0 {
+            return Err(format!("{} MB is too small for a {:.1} second clip", o.max_mb, dur));
+        }
+        let height = o.height.unwrap_or(o.src_height);
+        for attempt in 1..=3u32 {
+            let mut a = self.base_args(o, dur);
+            a.extend(["-map".into(), "0:v:0".into()]);
+            match o.audio.len() {
+                0 => a.push("-an".into()),
+                1 => a.extend(["-map".into(), format!("0:a:{}", o.audio[0])]),
+                n => {
+                    let ins: String = o.audio.iter().map(|i| format!("[0:a:{i}]")).collect();
+                    a.extend([
+                        "-filter_complex".into(),
+                        format!("{ins}amix=inputs={n}:normalize=0:dropout_transition=0[aout]"),
+                        "-map".into(),
+                        "[aout]".into(),
+                    ]);
+                }
+            }
+            let mut vf = vec![];
+            if let Some(f) = o.fps {
+                vf.push(format!("fps={f}"));
+            }
+            if o.height.is_some() && height < o.src_height {
+                vf.push(format!("scale=-2:{height}:flags=lanczos"));
+            }
+            vf.push("format=yuv420p".into());
+            a.extend(["-vf".into(), vf.join(",")]);
+
+            let b = video_kbps.round() as u64;
+            let rate = |k: f64| format!("{}k", (b as f64 * k).round() as u64);
+            match o.format.as_str() {
+                "hevc" if enc.hevc_nvenc => a.extend(nvenc("hevc_nvenc", b)),
+                "hevc" => a.extend(sv(&["-c:v", "libx265", "-preset", "medium", "-x265-params", "log-level=error"]).into_iter().chain([
+                    "-b:v".into(), format!("{b}k"), "-maxrate".into(), rate(1.25), "-bufsize".into(), rate(2.0),
+                ])),
+                "av1" if enc.av1_nvenc => a.extend(nvenc("av1_nvenc", b)),
+                "av1" => a.extend(sv(&["-c:v", "libsvtav1", "-preset", "8"]).into_iter().chain(["-b:v".into(), format!("{b}k")])),
+                _ if enc.h264_nvenc => {
+                    a.extend(nvenc("h264_nvenc", b));
+                    a.extend(sv(&["-profile:v", "high"]));
+                }
+                _ => a.extend(sv(&["-c:v", "libx264", "-preset", "medium"]).into_iter().chain([
+                    "-b:v".into(), format!("{b}k"), "-maxrate".into(), rate(1.25), "-bufsize".into(), rate(2.0),
+                ])),
+            }
+            if o.format == "hevc" {
+                a.extend(sv(&["-tag:v", "hvc1"]));
+            }
+            if !o.audio.is_empty() {
+                a.extend(sv(&["-c:a", "aac", "-b:a", "128k"]));
+            }
+            a.extend(sv(&["-movflags", "+faststart", "-f", "mp4"]));
+            a.push(part.to_string_lossy().into_owned());
+
+            self.run(app, a, dur, attempt)?;
+            let size = std::fs::metadata(part).map(|m| m.len()).unwrap_or(0);
+            if size <= target || attempt == 3 {
+                if size > target {
+                    return Err("Couldn't get the clip under that size. Try a lower resolution or a bigger size.".into());
+                }
+                return Ok((height, o.fps));
+            }
+            video_kbps *= target as f64 / size as f64 * 0.94;
+            if video_kbps < 60.0 {
+                return Err(format!("{} MB is too small for a {:.1} second clip", o.max_mb, dur));
+            }
+        }
+        unreachable!()
+    }
+
+    fn export_gif(&self, app: &AppHandle, o: &ClipOpts, dur: f64, target: u64, part: &Path) -> Result<(u32, Option<f64>), String> {
+        let mut h = o.height.unwrap_or(o.src_height.min(480)).max(64);
+        let mut fps = o.fps.unwrap_or(15.0).max(4.0);
+        for attempt in 1..=6u32 {
+            let mut a = self.base_args(o, dur);
+            a.extend([
+                "-filter_complex".into(),
+                format!(
+                    "[0:v:0]fps={fps},scale=-2:{h}:flags=lanczos,split[a][b];[a]palettegen=max_colors=256:stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=4:diff_mode=rectangle[out]"
+                ),
+                "-map".into(),
+                "[out]".into(),
+                "-an".into(),
+                "-loop".into(),
+                "0".into(),
+                "-f".into(),
+                "gif".into(),
+                part.to_string_lossy().into_owned(),
+            ]);
+            self.run(app, a, dur, attempt)?;
+            let size = std::fs::metadata(part).map(|m| m.len()).unwrap_or(0);
+            if size <= target {
+                return Ok((h, Some(fps)));
+            }
+            // GIF size scales roughly with pixel count and frame count.
+            let ratio = target as f64 / size as f64 * 0.92;
+            let s = ratio.sqrt();
+            if s < 0.8 && fps > 8.0 {
+                fps = (fps * 0.7).round().max(6.0);
+                h = ((h as f64) * (ratio / 0.7).sqrt().min(1.0)) as u32;
+            } else {
+                h = ((h as f64) * s) as u32;
+            }
+            h = (h / 2 * 2).max(64);
+            if h <= 64 && fps <= 6.0 {
+                break;
+            }
+        }
+        Err("Couldn't fit the GIF under that size. Try a shorter clip or a bigger size.".into())
+    }
+}
+
+fn sv(x: &[&str]) -> Vec<String> {
+    x.iter().map(|s| s.to_string()).collect()
+}
+
+fn nvenc(name: &str, kbps: u64) -> Vec<String> {
+    vec![
+        "-c:v".into(), name.into(),
+        "-preset".into(), "p5".into(),
+        "-tune".into(), "hq".into(),
+        "-rc".into(), "vbr".into(),
+        "-multipass".into(), "fullres".into(),
+        "-spatial-aq".into(), "1".into(),
+        "-b:v".into(), format!("{kbps}k"),
+        "-maxrate".into(), format!("{}k", kbps * 5 / 4),
+        "-bufsize".into(), format!("{}k", kbps * 2),
+    ]
+}
+
+pub fn show_in_folder(path: &str) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // explorer needs /select,"path" as one raw argument
+        Command::new("explorer")
+            .raw_arg(format!("/select,\"{path}\""))
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        Err("Only on Windows".into())
+    }
+}
+
+pub fn copy_file(path: &str) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let ps = format!("Set-Clipboard -LiteralPath '{}'", path.replace('\'', "''"));
+        let ok = Command::new("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-Command", &ps])
+            .creation_flags(0x0800_0000)
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        if ok { Ok(()) } else { Err("Couldn't copy the file".into()) }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        Err("Only on Windows".into())
+    }
+}
