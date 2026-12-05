@@ -2,7 +2,7 @@ Unicode true
 !include "MUI2.nsh"
 
 !define APP "Frame Player"
-!define VERSION "1.7.3"
+!define VERSION "1.7.4"
 !define EXE "Frame Player.exe"
 !define PROGID "FramePlayer.Video"
 !define UNKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\FramePlayer"
