@@ -39,8 +39,6 @@ pub struct ClipOpts {
 pub struct ClipDone {
     pub path: String,
     pub size: u64,
-    pub height: u32,
-    pub fps: Option<f64>,
 }
 
 #[derive(Serialize, Clone, Default)]
@@ -238,10 +236,10 @@ impl ClipState {
             self.export_video(app, &o, dur, target, &part)
         };
         match result {
-            Ok((height, fps)) => {
+            Ok(()) => {
                 std::fs::rename(&part, &out).map_err(|e| e.to_string())?;
                 let size = std::fs::metadata(&out).map(|m| m.len()).unwrap_or(0);
-                Ok(ClipDone { path: out.to_string_lossy().into_owned(), size, height, fps })
+                Ok(ClipDone { path: out.to_string_lossy().into_owned(), size })
             }
             Err(e) => {
                 let _ = std::fs::remove_file(&part);
@@ -259,7 +257,7 @@ impl ClipState {
         a
     }
 
-    fn export_video(&self, app: &AppHandle, o: &ClipOpts, dur: f64, target: u64, part: &Path) -> Result<(u32, Option<f64>), String> {
+    fn export_video(&self, app: &AppHandle, o: &ClipOpts, dur: f64, target: u64, part: &Path) -> Result<(), String> {
         let enc = encoders();
         let audio_kbps = if o.audio.is_empty() { 0.0 } else { 128.0 };
         let total_kbps = target as f64 * 8.0 / 1000.0 / dur * 0.96;
@@ -329,7 +327,7 @@ impl ClipState {
                 if size > target {
                     return Err("Couldn't get the clip under that size. Try a lower resolution or a bigger size.".into());
                 }
-                return Ok((height, o.fps));
+                return Ok(());
             }
             video_kbps *= target as f64 / size as f64 * 0.94;
             if video_kbps < 60.0 {
@@ -339,7 +337,7 @@ impl ClipState {
         unreachable!()
     }
 
-    fn export_gif(&self, app: &AppHandle, o: &ClipOpts, dur: f64, target: u64, part: &Path) -> Result<(u32, Option<f64>), String> {
+    fn export_gif(&self, app: &AppHandle, o: &ClipOpts, dur: f64, target: u64, part: &Path) -> Result<(), String> {
         let mut h = o.height.unwrap_or(o.src_height.min(480)).max(64);
         let mut fps = o.fps.unwrap_or(15.0).max(4.0);
         for attempt in 1..=6u32 {
@@ -361,7 +359,7 @@ impl ClipState {
             self.run(app, a, dur, attempt)?;
             let size = std::fs::metadata(part).map(|m| m.len()).unwrap_or(0);
             if size <= target {
-                return Ok((h, Some(fps)));
+                return Ok(());
             }
             // GIF size scales roughly with pixel count and frame count.
             let ratio = target as f64 / size as f64 * 0.92;

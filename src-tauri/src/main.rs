@@ -68,12 +68,18 @@ fn open_target(app: tauri::AppHandle, path: String) -> Result<Target, String> {
             }
         }
     }
-    if let Some(s) = &start {
-        if !files.iter().any(|f| &f.path == s) {
-            let _ = app.asset_protocol_scope().allow_file(&p);
-            files.push(item(&p, &meta));
-        }
-    }
+    // Windows paths aren't case-sensitive, so match the opened file to its list entry ignoring case
+    let start = match start {
+        Some(s) => match files.iter().find(|f| f.path.to_lowercase() == s.to_lowercase()) {
+            Some(f) => Some(f.path.clone()),
+            None => {
+                let _ = app.asset_protocol_scope().allow_file(&p);
+                files.push(item(&p, &meta));
+                Some(s)
+            }
+        },
+        None => None,
+    };
     let folder = dir
         .file_name()
         .map(|s| s.to_string_lossy().into_owned())
@@ -153,13 +159,14 @@ fn save_frame(request: tauri::ipc::Request<'_>) -> Result<(), String> {
 }
 
 fn percent_decode(s: &str) -> String {
+    let hex = |c: u8| (c as char).to_digit(16).map(|d| d as u8);
     let b = s.as_bytes();
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
     while i < b.len() {
         if b[i] == b'%' && i + 2 < b.len() {
-            if let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
-                out.push(v);
+            if let (Some(h), Some(l)) = (hex(b[i + 1]), hex(b[i + 2])) {
+                out.push(h << 4 | l);
                 i += 3;
                 continue;
             }
