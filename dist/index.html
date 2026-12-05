@@ -488,11 +488,20 @@ async function step(n){
 /* ---------- transport ---------- */
 function toggle(){if(idx<0)return;if(v.paused){pos=null;if(clip.on&&(cur!=null?cur:v.currentTime)>=clip.e-(fd||0.02))v.currentTime=clip.s;v.play().catch(()=>{})}else v.pause()}
 function seekTo(t){if(idx<0||!isFinite(v.duration))return;pos=null;v.currentTime=Math.max(0,Math.min(t,v.duration))}
+/* while dragging: the bar follows the pointer, and only the newest position is fetched (no queue of seeks) */
+let scrubT=null,seekNext=null,scrubDone=false;
+function scrubSeek(t){
+  if(idx<0||!isFinite(v.duration))return;
+  t=Math.max(0,Math.min(t,v.duration));scrubT=t;pos=null;ui();
+  if(v.seeking){seekNext=t;return}
+  v.currentTime=t;
+}
+function scrubEnd(){if(v.seeking||seekNext!=null)scrubDone=true;else scrubT=null;ui()}
 function seekBy(s){seekTo(v.currentTime+s);osd((s>0?'+':'−')+Math.abs(s)+' s')}
 function go(d){const j=idx+d;if(j>=0&&j<files.length)load(j)}
 function ui(){
   const d=v.duration;
-  const t=(v.seeking&&pos!=null)?pos:(v.paused&&cur!=null&&!v.seeking)?cur:v.currentTime;
+  const t=scrubT!=null?scrubT:(v.seeking&&pos!=null)?pos:(v.paused&&cur!=null&&!v.seeking)?cur:v.currentTime;
   const p=d?Math.min(1,t/d):0;
   played.style.width=p*100+'%';knob.style.left=p*100+'%';
   timeEl.textContent=fmt(t)+' / '+fmt(d);
@@ -523,7 +532,7 @@ function idleKick(){P.classList.remove('idle');clearTimeout(idleT);idleT=setTime
 v.addEventListener('loadeddata',arm);
 v.addEventListener('loadedmetadata',()=>{info();ui();renderInfo()});
 v.addEventListener('timeupdate',()=>{if(!hasRVFC||v.paused)ui()});
-v.addEventListener('seeked',()=>{if(!hasRVFC){cur=v.currentTime;pos=null}ui()});
+v.addEventListener('seeked',()=>{if(seekNext!=null){const t=seekNext;seekNext=null;v.currentTime=t;return}if(scrubDone){scrubDone=false;scrubT=null}if(!hasRVFC){cur=v.currentTime;pos=null}ui()});
 v.addEventListener('play',()=>{if(probing)return;btnState();flash('play');idleKick()});
 v.addEventListener('pause',()=>{if(probing)return;btnState();flash('pause');P.classList.remove('idle')});
 v.addEventListener('volumechange',()=>{if(probing)return;volUI();S.set('vol',v.volume);S.set('muted',v.muted)});
@@ -558,10 +567,10 @@ prog.addEventListener('pointermove',e=>{
   tip.style.left=Math.min(Math.max(f*r.width,32),r.width-32)+'px';
   tip.textContent=fmt(f*(v.duration||0));
   if(clip.drag){clipDragTo(f*v.duration);return}
-  if(scrub)seekTo(f*v.duration);
+  if(scrub)scrubSeek(f*v.duration);
 });
-prog.addEventListener('pointerdown',e=>{if(idx<0)return;if(clipGrab(e))return;scrub=true;prog.classList.add('drag');prog.setPointerCapture(e.pointerId);seekTo(frac(e)*v.duration)});
-const endScrub=()=>{scrub=false;clip.drag=null;prog.classList.remove('drag')};
+prog.addEventListener('pointerdown',e=>{if(idx<0)return;if(clipGrab(e))return;scrub=true;prog.classList.add('drag');prog.setPointerCapture(e.pointerId);scrubSeek(frac(e)*v.duration)});
+const endScrub=()=>{if(!scrub)return;scrub=false;clip.drag=null;prog.classList.remove('drag');scrubEnd()};
 prog.addEventListener('pointerup',endScrub);prog.addEventListener('pointercancel',endScrub);
 prog.addEventListener('pointerleave',()=>{if(!scrub)hov.style.width='0'});
 
@@ -651,7 +660,7 @@ function clipOpen(on){
   }else{closeDd();applyPreviewAudio()}
 }
 function clipFileChanged(){
-  setExtras([]);audKey=null;clip.file=null;
+  setExtras(0);audMode=null;clip.file=null;
   if(!clip.on||clip.busy)return;
   const go=()=>{clipResetRange();clipRender();loadProbe().then(()=>{clipInitFile();clipRender()})};
   if(isFinite(v.duration)&&v.duration)go();else v.addEventListener('loadedmetadata',go,{once:true});
@@ -702,18 +711,18 @@ function renderAud(fmt){
   }).join('')+'</div>';
 }
 /* while clipping, play only the ticked tracks; extra tracks play from hidden audio elements kept in sync */
-const extras=[];let audKey=null,syncT=0;
-function setExtras(ks){
+const extras=[];let audMode=null,syncT=0;
+function setExtras(n){
   extras.splice(0).forEach(x=>{x.pause();x.removeAttribute('src');x.load()});
-  for(const k of ks){
-    const a=document.createElement('audio');a.preload='auto';a.src=v.currentSrc;
+  for(let k=0;k<n;k++){
+    const a=document.createElement('audio');a.preload='auto';a.src=v.currentSrc;a.muted=true;a.dataset.on='';
     a.addEventListener('loadedmetadata',()=>{const at=a.audioTracks;if(at)for(let i=0;i<at.length;i++)at[i].enabled=i===k;syncExtras(true)},{once:true});
     extras.push(a);
   }
 }
 function syncExtras(force){
   for(const a of extras){
-    a.volume=v.volume;a.muted=v.muted;a.playbackRate=v.playbackRate;
+    a.volume=v.volume;a.muted=v.muted||!a.dataset.on;a.playbackRate=v.playbackRate;
     if(a.readyState<1)continue;
     if(Math.abs(a.currentTime-v.currentTime)>(force?0.02:0.12))a.currentTime=v.currentTime;
     if(v.paused&&!a.paused)a.pause();
@@ -722,14 +731,19 @@ function syncExtras(force){
 }
 function applyPreviewAudio(){
   const at=v.audioTracks,n=at?at.length:0;
-  const sel=clip.on?(curFmt()==='gif'?[]:(clip.aSel||[0])):null;
-  const key=n+'|'+(sel?sel.join(','):'off');
-  if(key===audKey)return;audKey=key;
-  if(!n){setExtras([]);return}
-  if(!sel){for(let i=0;i<n;i++)at[i].enabled=i===0;setExtras([]);return}
-  const ks=sel.filter(i=>i<n);
-  for(let i=0;i<n;i++)at[i].enabled=i===ks[0];
-  setExtras(ks.slice(1));
+  if(!clip.on||!n){
+    if(extras.length)setExtras(0);
+    if(n&&audMode==='clip')for(let i=0;i<n;i++)at[i].enabled=i===0;
+    audMode=null;return;
+  }
+  if(audMode!=='clip'){
+    // every track plays from its own preloaded audio element; the video's own sound is switched off
+    for(let i=0;i<n;i++)at[i].enabled=false;
+    setExtras(n);audMode='clip';
+  }
+  const sel=curFmt()==='gif'?[]:(clip.aSel||[]);
+  extras.forEach((a,i)=>{a.dataset.on=sel.includes(i)?'1':''});
+  syncExtras(true);
 }
 ['play','pause','seeked','ratechange','volumechange'].forEach(ev=>v.addEventListener(ev,()=>{if(extras.length)syncExtras(true)}));
 function clipDraw(){
@@ -789,7 +803,7 @@ function clipGrab(e){
 function clipDragTo(t){
   const d=v.duration,g=fd||1/30;t=Math.max(0,Math.min(d,t));
   if(clip.drag==='s')clip.s=Math.min(t,clip.e-g);else clip.e=Math.max(t,clip.s+g);
-  seekTo(clip.drag==='s'?clip.s:clip.e);clipRender();
+  scrubSeek(clip.drag==='s'?clip.s:clip.e);clipRender();
 }
 function clipSet(w){
   if(idx<0||!isFinite(v.duration))return;
