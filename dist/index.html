@@ -53,7 +53,16 @@ kbd{font:500 12px/1 Roboto,sans-serif;background:var(--card);border-radius:4px;p
 .shade{position:absolute;inset:auto 0 0 0;height:150px;background:linear-gradient(transparent,rgba(0,0,0,.78));pointer-events:none;transition:opacity .25s}
 .top{display:none;position:absolute;inset:0 0 auto 0;padding:16px 22px 48px;background:linear-gradient(rgba(0,0,0,.65),transparent);font-size:18px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;pointer-events:none;transition:opacity .25s}
 .player:fullscreen .top,.player.max .top{display:block}
-.player.idle .controls,.player.idle .shade,.player.idle .top{opacity:0}
+.wbar{position:absolute;inset:0 0 auto 0;height:40px;z-index:7;display:flex;align-items:stretch;transition:opacity .25s}
+.wbar::before{content:"";position:absolute;inset:0 0 -60px 0;background:linear-gradient(rgba(0,0,0,.6),transparent);pointer-events:none;z-index:-1}
+.wtitle{flex:1;min-width:0;display:flex;align-items:center;padding:0 22px;font-size:16px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;pointer-events:none}
+.wbtns{display:flex;flex:none}
+.wb{width:46px;height:40px;display:grid;place-items:center;color:#fff}
+.wb svg{width:11px;height:11px;fill:none;stroke:currentColor;stroke-width:1;stroke-linecap:round}
+.wb:hover{background:rgba(255,255,255,.12)}
+.wclose:hover{background:#c42b1c}
+.player:fullscreen .wbar{display:none}
+.player.idle .controls,.player.idle .shade,.player.idle .top,.player.idle .wbar{opacity:0}
 .player.empty .controls,.player.empty .shade,.player.empty .top{display:none}
 .flash{position:absolute;left:50%;top:50%;width:68px;height:68px;margin:-34px;border-radius:50%;background:rgba(0,0,0,.55);display:grid;place-items:center;opacity:0;pointer-events:none}
 .flash svg{width:38px;height:38px}
@@ -80,7 +89,14 @@ kbd{font:500 12px/1 Roboto,sans-serif;background:var(--card);border-radius:4px;p
 <main>
   <div class="player empty max" id="player">
     <video id="v" playsinline preload="auto"></video>
-    <div class="top" id="title"></div>
+    <div class="wbar" data-tauri-drag-region>
+      <div class="wtitle" id="title"></div>
+      <div class="wbtns">
+        <button class="wb" id="wmin" aria-label="Minimize"><svg viewBox="0 0 11 11" aria-hidden="true"><path d="M1 5.5h9"/></svg></button>
+        <button class="wb" id="wmax" aria-label="Maximize"><svg viewBox="0 0 11 11" aria-hidden="true"><rect x="1" y="1" width="9" height="9" rx="1.5"/></svg></button>
+        <button class="wb wclose" id="wclose" aria-label="Close"><svg viewBox="0 0 11 11" aria-hidden="true"><path d="M1 1l9 9M10 1l-9 9"/></svg></button>
+      </div>
+    </div>
     <div class="flash" id="flash"></div>
     <div class="osd" id="osd"></div>
     <div class="ddm" id="ddpop" role="menu"></div>
@@ -158,11 +174,11 @@ kbd{font:500 12px/1 Roboto,sans-serif;background:var(--card);border-radius:4px;p
   .rail i{position:absolute;left:0;top:0;bottom:0;width:0;border-radius:inherit}
   .hov{background:rgba(255,255,255,.45)}
   .played{background:var(--red)}
-  .knob{position:absolute;left:0;width:14px;height:14px;border-radius:50%;background:var(--red);transform:translateX(-50%) scale(0);transition:transform .12s}
+  .knob{position:absolute;left:0;z-index:3;width:14px;height:14px;border-radius:50%;background:var(--red);transform:translateX(-50%) scale(0);transition:transform .12s}
   .prog:hover .knob,.prog.drag .knob{transform:translateX(-50%) scale(1)}
   .tip{position:absolute;bottom:26px;left:0;transform:translateX(-50%);background:rgba(0,0,0,.6);-webkit-backdrop-filter:blur(10px);backdrop-filter:blur(10px);padding:6px 12px;border-radius:14px;font-size:13px;font-weight:500;opacity:0;pointer-events:none;white-space:nowrap;font-variant-numeric:tabular-nums}
   .prog:hover .tip,.prog.drag .tip{opacity:1}
-  .thumb{position:absolute;left:0;bottom:62px;width:240px;height:135px;transform:translateX(-50%);border-radius:12px;background:#000 no-repeat;box-shadow:0 0 0 2px rgba(255,255,255,.9),0 6px 20px rgba(0,0,0,.5);opacity:0;pointer-events:none;transition:opacity .1s}
+  .thumb{position:absolute;left:0;bottom:62px;width:240px;height:135px;transform:translateX(-50%);border-radius:12px;background:#000 no-repeat;box-shadow:0 0 0 2px rgba(0,0,0,.85),0 6px 20px rgba(0,0,0,.45);opacity:0;pointer-events:none;transition:opacity .1s}
   .prog:hover .thumb.ready,.prog.drag .thumb.ready{opacity:1}
   .row{display:flex;align-items:center;gap:8px;height:48px}
   .grow{flex:1}
@@ -272,7 +288,7 @@ kbd{font:500 12px/1 Roboto,sans-serif;background:var(--card);border-radius:4px;p
 </main>
 
 <style>
-.side{position:fixed;top:0;right:0;bottom:0;width:min(400px,92vw);z-index:60;display:flex;flex-direction:column;gap:12px;padding:16px 12px 12px 16px;background:rgba(15,15,15,.97);box-shadow:-8px 0 32px rgba(0,0,0,.5);transform:translateX(105%);transition:transform .2s ease-out}
+.side{position:fixed;top:40px;right:0;bottom:0;width:min(400px,92vw);z-index:60;display:flex;flex-direction:column;gap:12px;padding:16px 12px 12px 16px;background:rgba(15,15,15,.97);box-shadow:-8px 0 32px rgba(0,0,0,.5);transform:translateX(105%);transition:transform .2s ease-out}
 .app.showside .side{transform:none}
 .shead{display:flex;align-items:flex-start;gap:8px}
 .shead .ttl{flex:1;min-width:0}
@@ -562,8 +578,8 @@ $('#spd').onclick=e=>{e.stopPropagation();menu.classList.toggle('on')};
 menu.onclick=e=>{const b=e.target.closest('[data-r]');if(b){setRate(+b.dataset.r);menu.classList.remove('on')}};
 document.addEventListener('click',e=>{if(!e.target.closest('#menu,#spd'))menu.classList.remove('on')});
 document.addEventListener('fullscreenchange',fsUI);
-P.addEventListener('click',e=>{if(e.target.closest('.controls,.empty-state,.err,.infop'))return;if($('#app').classList.contains('showside')){side(false);return}toggle()});
-P.addEventListener('dblclick',e=>{if(e.target.closest('.controls,.empty-state,.infop'))return;fullscreen()});
+P.addEventListener('click',e=>{if(e.target.closest('.controls,.empty-state,.err,.infop,.wbar'))return;if($('#app').classList.contains('showside')){side(false);return}toggle()});
+P.addEventListener('dblclick',e=>{if(e.target.closest('.controls,.empty-state,.infop,.wbar'))return;fullscreen()});
 P.addEventListener('pointermove',idleKick);
 P.addEventListener('pointerleave',()=>{if(!v.paused&&!scrub)P.classList.add('idle')});
 
@@ -607,6 +623,19 @@ T.event.listen('tauri://drag-leave',()=>document.body.classList.remove('drop'));
 T.event.listen('tauri://drag-drop',e=>{document.body.classList.remove('drop');const p=e.payload&&e.payload.paths;if(p&&p.length)openPath(p[0])});
 T.event.listen('open-path',e=>openPath(e.payload));
 invoke('initial_path').then(p=>{if(p)openPath(p)});
+
+/* ---------- window buttons (the app draws its own title area) ---------- */
+$('#wmin').onclick=()=>win.minimize().catch(()=>{});
+$('#wmax').onclick=()=>win.toggleMaximize().catch(()=>{});
+$('#wclose').onclick=()=>win.close().catch(()=>{});
+async function maxUI(){
+  try{
+    const m=await win.isMaximized();
+    $('#wmax').innerHTML=m?'<svg viewBox="0 0 11 11" aria-hidden="true"><rect x="1" y="3" width="7" height="7" rx="1.2"/><path d="M3 3V2.2C3 1.5 3.5 1 4.2 1H8.8C9.5 1 10 1.5 10 2.2V6.8C10 7.5 9.5 8 8.8 8H8"/></svg>':'<svg viewBox="0 0 11 11" aria-hidden="true"><rect x="1" y="1" width="9" height="9" rx="1.5"/></svg>';
+    $('#wmax').setAttribute('aria-label',m?'Restore':'Maximize');
+  }catch(e){}
+}
+addEventListener('resize',maxUI);maxUI();
 
 /* ---------- timeline previews ---------- */
 const thumb=$('#thumb');let th=null;
