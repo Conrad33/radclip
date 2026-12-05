@@ -31,6 +31,8 @@ kbd{font:500 12px/1 Roboto,sans-serif;background:var(--card);border-radius:4px;p
   <symbol id="i-list" viewBox="0 0 24 24"><path d="M3 10h11v2H3zm0-4h11v2H3zm0 8h7v2H3zm13-1v8l6-4z"/></symbol>
   <symbol id="i-info" viewBox="0 0 24 24"><path d="M11 7h2v2h-2zm0 4h2v6h-2zm1-9C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 18c-4.41 0-8-3.59-8-8s3.59-8 8-8 8 3.59 8 8-3.59 8-8 8z"/></symbol>
   <symbol id="i-x" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><path d="M15.5 14h-.79l-.28-.27A6.47 6.47 0 0 0 16 9.5 6.5 6.5 0 1 0 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z"/></symbol>
+  <symbol id="i-sort" viewBox="0 0 24 24"><path d="M3 18h6v-2H3v2zM3 6v2h18V6H3zm0 7h12v-2H3v2z"/></symbol>
   <symbol id="i-folder" viewBox="0 0 24 24"><path d="M10 4H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2h-8l-2-2z"/></symbol>
 </svg>
 
@@ -167,18 +169,28 @@ kbd{font:500 12px/1 Roboto,sans-serif;background:var(--card);border-radius:4px;p
 <style>
 .side{position:fixed;top:0;right:0;bottom:0;width:min(400px,92vw);z-index:60;display:flex;flex-direction:column;gap:12px;padding:16px 12px 12px 16px;background:rgba(15,15,15,.97);box-shadow:-8px 0 32px rgba(0,0,0,.5);transform:translateX(105%);transition:transform .2s ease-out}
 .app.showside .side{transform:none}
-.sclose{position:absolute;top:10px;right:8px}
-.shead{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
-.shead .ttl{flex:1 1 100%;padding-right:44px}
+.shead{display:flex;align-items:flex-start;gap:8px}
+.shead .ttl{flex:1;min-width:0}
+.sclose{flex:none;margin:-6px -4px 0 0}
+.srch{display:flex;align-items:center;gap:4px;height:40px;flex:none;padding:0 3px 0 14px;border-radius:20px;background:#121212;box-shadow:inset 0 0 0 1px #303030}
+.srch:focus-within{box-shadow:inset 0 0 0 1px #3ea6ff}
+.srch>svg{width:20px;height:20px;color:var(--mute);flex:none}
+.srch input{flex:1;min-width:0;height:100%;border:0;background:transparent;color:var(--ink);font:inherit;font-size:14px;outline:none;padding:0 8px}
+.srch input::placeholder{color:#8a8a8a}
+.sbtn{width:34px;height:34px;background:#272727;position:relative}
+.sbtn svg{width:20px;height:20px}
+.sdot{position:absolute;top:5px;right:5px;width:7px;height:7px;border-radius:50%;background:var(--red)}
+.sdot[hidden]{display:none}
+.sfoot{display:flex;align-items:center;justify-content:space-between;gap:8px;flex:none;padding-top:10px;border-top:1px solid #272727}
 .shead h2{margin:0;font-size:18px;font-weight:700;overflow-wrap:anywhere}
 .shead .count{color:var(--mute);font-size:13px}
 .sortw{position:relative}
-.smenu{display:none;position:absolute;left:0;top:46px;z-index:5;background:#282828;border-radius:12px;padding:8px 0;min-width:180px;box-shadow:0 8px 24px rgba(0,0,0,.5)}
+.smenu{display:none;position:absolute;right:0;top:42px;z-index:5;background:#282828;border-radius:12px;padding:8px 0;min-width:180px;box-shadow:0 8px 24px rgba(0,0,0,.5)}
 .smenu.on{display:block}
 .smenu button{display:block;width:100%;text-align:left;padding:9px 16px 9px 36px;position:relative}
 .smenu button:hover{background:rgba(255,255,255,.1)}
 .smenu button.on::before{content:"";position:absolute;left:14px;top:50%;width:8px;height:8px;margin-top:-4px;border-radius:50%;background:var(--red)}
-.tog{display:inline-flex;align-items:center;gap:8px;cursor:pointer;color:var(--mute);font-weight:500;margin-left:auto;height:40px}
+.tog{display:inline-flex;align-items:center;gap:10px;cursor:pointer;color:var(--mute);font-weight:500;height:40px}
 .tog input{appearance:none;width:34px;height:14px;border-radius:7px;background:#717171;position:relative;cursor:pointer;margin:0}
 .tog input::after{content:"";position:absolute;top:-3px;left:-2px;width:20px;height:20px;border-radius:50%;background:#ddd;transition:left .15s}
 .tog input:checked{background:#ff8080}
@@ -195,18 +207,23 @@ kbd{font:500 12px/1 Roboto,sans-serif;background:var(--card);border-radius:4px;p
 body.drop::after{content:"Drop to open";position:fixed;inset:12px;border:2px dashed #fff;border-radius:16px;background:rgba(0,0,0,.7);display:grid;place-items:center;font-size:24px;font-weight:500;z-index:99;pointer-events:none}
 </style>
 <aside class="side">
-  <button class="b sclose" id="sclose" title="Close (Esc)"><svg viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg></button>
   <div class="shead">
     <div class="ttl"><h2 id="fname">Up next</h2><div class="count" id="count">No folder open</div></div>
-    <button class="pill" id="pick2"><svg><use href="#i-folder"/></svg>Open folder</button>
+    <button class="b sclose" id="sclose" title="Close (Esc)"><svg><use href="#i-x"/></svg></button>
+  </div>
+  <div class="srch">
+    <svg aria-hidden="true"><use href="#i-search"/></svg>
+    <input type="search" id="q" placeholder="Search videos" aria-label="Search videos" spellcheck="false" autocomplete="off">
     <div class="sortw">
-      <button class="pill" id="sortBtn" aria-haspopup="true"><svg viewBox="0 0 24 24"><path d="M3 18h6v-2H3v2zM3 6v2h18V6H3zm0 7h12v-2H3v2z"/></svg><span id="sortLbl">Sort</span></button>
+      <button class="b sbtn" id="sortBtn" aria-haspopup="true" aria-label="Sort" title="Sort: Name"><svg><use href="#i-sort"/></svg><i class="sdot" id="sdot" hidden></i></button>
       <div class="smenu" id="smenu"></div>
     </div>
-    <label class="tog"><input type="checkbox" id="auto">Autoplay</label>
-    
   </div>
   <ul class="items" id="items"></ul>
+  <div class="sfoot">
+    <button class="pill" id="pick2"><svg><use href="#i-folder"/></svg>Open folder</button>
+    <label class="tog">Autoplay<input type="checkbox" id="auto"></label>
+  </div>
 </aside>
 </div>
 
@@ -239,7 +256,7 @@ const fpsText=()=>{const r=1/fd;return Math.abs(r-Math.round(r))<0.01?String(Mat
 function openTarget(t){
   const ok=t.files.map(f=>({name:f.name,path:f.path,size:f.size,lastModified:f.mtime}));
   if(!ok.length){osd('No playable videos found there');return}
-  files=ok;folder=t.folder;idx=-1;sortFiles();
+  files=ok;folder=t.folder;idx=-1;$('#q').value='';sortFiles();
   let i=t.start?files.findIndex(f=>f.path===t.start):0;if(i<0)i=0;
   renderList();load(i);
 }
@@ -249,13 +266,18 @@ function sortFiles(){
   const c=new Intl.Collator(undefined,{numeric:true,sensitivity:'base'});
   if(sort==='new')files.sort((a,b)=>b.lastModified-a.lastModified);
   else if(sort==='old')files.sort((a,b)=>a.lastModified-b.lastModified);
+  else if(sort==='big')files.sort((a,b)=>b.size-a.size);
+  else if(sort==='za')files.sort((a,b)=>c.compare(b.name,a.name));
   else files.sort((a,b)=>c.compare(a.name,b.name));
   if(keep)idx=files.indexOf(keep);
 }
 function renderList(){
+  const q=$('#q').value.trim().toLowerCase();
+  const shown=files.map((f,i)=>[f,i]).filter(([f])=>!q||f.name.toLowerCase().includes(q));
   $('#fname').textContent=files.length?folder:'Up next';
-  $('#count').textContent=files.length?`${files.length} video${files.length>1?'s':''}`:'No folder open';
-  list.innerHTML=files.length?files.map((f,i)=>`<li class="it${i===idx?' cur':''}" data-i="${i}" tabindex="0"><span class="n">${i===idx?icon('play'):i+1}</span><span><span class="nm">${esc(f.name)}</span><span class="sub">${size(f.size)} · ${esc(when(f.lastModified))}</span></span></li>`).join(''):'<li class="none">No videos</li>';
+  $('#count').textContent=!files.length?'No folder open':q?`${shown.length} of ${files.length}`:`${files.length} video${files.length>1?'s':''}`;
+  $('#q').placeholder=files.length?`Search ${files.length} video${files.length>1?'s':''}`:'Search videos';
+  list.innerHTML=!files.length?'<li class="none">No videos</li>':!shown.length?'<li class="none">No matches</li>':shown.map(([f,i])=>`<li class="it${i===idx?' cur':''}" data-i="${i}" tabindex="0"><span class="n">${i===idx?icon('play'):i+1}</span><span><span class="nm">${esc(f.name)}</span><span class="sub">${size(f.size)} · ${esc(when(f.lastModified))}</span></span></li>`).join('');
   const c=list.querySelector('.cur');if(c&&c.offsetParent)c.scrollIntoView({block:'nearest'});
 }
 function load(i,play=true){
@@ -442,14 +464,16 @@ prog.addEventListener('pointerleave',()=>{if(!scrub)hov.style.width='0'});
 
 list.addEventListener('click',e=>{const li=e.target.closest('[data-i]');if(li)load(+li.dataset.i)});
 list.addEventListener('keydown',e=>{const li=e.target.closest('[data-i]');if(li&&e.key==='Enter'){e.stopPropagation();load(+li.dataset.i)}});
-const SORTS=[['name','Name'],['new','Newest first'],['old','Oldest first']];
+const SORTS=[['name','Name (A–Z)'],['za','Name (Z–A)'],['new','Newest first'],['old','Oldest first'],['big','Largest first']];
 const smenu=$('#smenu');
-function sortUI(){$('#sortLbl').textContent=SORTS.find(x=>x[0]===sort)[1];smenu.innerHTML=SORTS.map(([k,l])=>`<button data-s="${k}" class="${k===sort?'on':''}">${l}</button>`).join('')}
+function sortUI(){const lbl=SORTS.find(x=>x[0]===sort)[1];$('#sortBtn').title='Sort: '+lbl;$('#sdot').hidden=sort==='name';smenu.innerHTML=SORTS.map(([k,l])=>`<button data-s="${k}" class="${k===sort?'on':''}">${l}</button>`).join('')}
 $('#sortBtn').onclick=e=>{e.stopPropagation();smenu.classList.toggle('on')};
 smenu.onclick=e=>{const b=e.target.closest('[data-s]');if(!b)return;sort=b.dataset.s;S.set('sort',sort);smenu.classList.remove('on');sortFiles();renderList();btnState();sortUI()};
 document.addEventListener('click',e=>{if(!e.target.closest('.sortw'))smenu.classList.remove('on')});
 if(!SORTS.some(x=>x[0]===sort))sort='name';
 sortUI();
+$('#q').addEventListener('input',renderList);
+$('#q').addEventListener('keydown',e=>{if(e.key==='Escape'){e.stopPropagation();e.preventDefault();if(e.target.value){e.target.value='';renderList()}else e.target.blur()}else if(e.key==='Enter'){const li=list.querySelector('[data-i]');if(li)load(+li.dataset.i)}});
 $('#auto').checked=auto;
 $('#auto').onchange=e=>{auto=e.target.checked;S.set('auto',auto)};
 
@@ -491,7 +515,7 @@ document.addEventListener('keydown',e=>{
     case 'Home':seekTo(0);break;
     case 'End':seekTo(v.duration);break;
     case 'i':showInfo();break;
-    case 'Escape':if(!infop.hidden)showInfo(false);else if($('#app').classList.contains('showside'))side(false);else if(fsOn)fullscreen(false);else h=false;break;
+    case 'Escape':if(smenu.classList.contains('on'))smenu.classList.remove('on');else if(!infop.hidden)showInfo(false);else if($('#app').classList.contains('showside'))side(false);else if(fsOn)fullscreen(false);else h=false;break;
     default:if(/^[0-9]$/.test(k)&&isFinite(v.duration))seekTo(v.duration*(+k)/10);else h=false;
   }
   if(h){e.preventDefault();idleKick()}
