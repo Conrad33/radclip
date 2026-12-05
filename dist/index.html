@@ -108,7 +108,7 @@ kbd{font:500 12px/1 Roboto,sans-serif;background:var(--card);border-radius:4px;p
       <div class="ebtns"><button class="pill white" id="pickF">Open file</button><button class="pill" id="pick1">Open folder</button></div>
     </div>
     <div class="infop" id="infop" hidden>
-      <div class="ih"><span>Video info</span><button class="b" id="infx" title="Close"><svg><use href="#i-x"/></svg></button></div>
+      <div class="ih"><span>Info</span><button class="b" id="infx" aria-label="Close"><svg><use href="#i-x"/></svg></button></div>
       <div class="ib" id="ib"></div>
     </div>
     <div class="shade"></div>
@@ -275,15 +275,24 @@ kbd{font:500 12px/1 Roboto,sans-serif;background:var(--card);border-radius:4px;p
   .cbdone{display:flex;flex-direction:column;gap:10px;font-size:13px;color:#d0d0d0}
   #cbdt{overflow-wrap:anywhere}
   .cbda{display:flex;gap:8px;flex-wrap:wrap}
-  .infop{position:absolute;top:14px;left:14px;z-index:4;width:min(460px,calc(100% - 28px));max-height:calc(100% - 120px);display:flex;flex-direction:column;background:rgba(20,20,20,.82);-webkit-backdrop-filter:blur(16px);backdrop-filter:blur(16px);border-radius:12px;box-shadow:inset 0 0 0 1px rgba(255,255,255,.1);font-size:12.5px;cursor:auto;user-select:text;-webkit-user-select:text}
+  .infop{position:absolute;right:14px;bottom:112px;z-index:4;width:400px;max-width:calc(100% - 28px);max-height:calc(100vh - 140px);box-sizing:border-box;display:flex;flex-direction:column;background:rgba(20,20,20,.86);-webkit-backdrop-filter:blur(16px);backdrop-filter:blur(16px);border-radius:16px;box-shadow:inset 0 0 0 1px rgba(255,255,255,.1),0 12px 40px rgba(0,0,0,.45);font-size:13px;cursor:auto;user-select:text;-webkit-user-select:text}
   .infop[hidden]{display:none}
-  .ih{display:flex;align-items:center;justify-content:space-between;padding:6px 6px 2px 16px;font-size:14px;font-weight:500}
+  .ih{display:flex;align-items:center;justify-content:space-between;padding:8px 6px 0 16px;font-size:15px;font-weight:600}
   .ih .b{width:36px;height:36px}.ih .b svg{width:20px;height:20px}
-  .ib{overflow:auto;padding:4px 16px 14px}
-  .ib .r{display:grid;grid-template-columns:130px minmax(0,1fr);gap:12px;padding:3px 0}
-  .ib .r>span:first-child{color:var(--mute);text-align:right}
-  .ib .r>span:last-child{overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
-  .ib .gap{height:8px}
+  .ib{overflow:auto;padding:6px 16px 16px;display:flex;flex-direction:column;gap:12px}
+  .tiles{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+  .tile{padding:10px 12px;border-radius:10px;background:rgba(255,255,255,.07);min-width:0}
+  .tile b{display:block;font-size:17px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-variant-numeric:tabular-nums}
+  .tile small{display:block;font-size:11.5px;color:var(--mute);margin-top:2px}
+  .ilab{font-size:11.5px;font-weight:600;color:var(--mute);margin-bottom:6px}
+  .itrk{display:flex;align-items:center;gap:10px;padding:6px 10px;border-radius:8px;background:rgba(255,255,255,.05)}
+  .itrk+.itrk{margin-top:6px}
+  .itrk .n{width:16px;color:var(--mute);flex:none}
+  .itrk .t{flex:1;min-width:0;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .itrk .d{color:var(--mute);white-space:nowrap}
+  .ifile{font-size:12px;color:var(--mute);line-height:1.5;overflow-wrap:anywhere}
+  .ilive{display:flex;justify-content:space-between;gap:12px;padding-top:10px;border-top:1px solid rgba(255,255,255,.1);font-size:12.5px;font-variant-numeric:tabular-nums}
+  .ilive span:last-child{color:var(--mute)}
   </style>
 </main>
 
@@ -430,37 +439,34 @@ async function loadProbe(){
 function renderInfo(){
   if(infop.hidden)return;
   const f=files[idx];
-  if(!f){ib.innerHTML='<div class="r"><span></span><span>No video open</span></div>';return}
-  const p=probe,tr=(p&&p.tracks)||[],vt=tr.filter(t=>t.kind==='Video'),at=tr.filter(t=>t.kind==='Audio'),st=tr.filter(t=>t.kind==='Subtitles');
+  if(!f){ib.innerHTML='<div class="ifile">No video open</div>';return}
+  const p=probe,tr=(p&&p.tracks)||[],vt=tr.find(t=>t.kind==='Video'),at=tr.filter(t=>t.kind==='Audio');
   const dur=isFinite(v.duration)?v.duration:(p&&p.duration);
-  const rows=[['File',f.name],['Folder',dirOf(f.path)],['Size',size(f.size)+' ('+f.size.toLocaleString()+' bytes)'],['Modified',new Date(f.lastModified).toLocaleString()],null];
-  if(p&&p.container)rows.push(['Container',p.container]);
-  if(dur)rows.push(['Duration',fmtLong(dur)]);
-  if(dur&&f.size)rows.push(['Overall bitrate',(f.size*8/dur/1e6).toFixed(2)+' Mbps']);
-  vt.forEach((t,i)=>rows.push(['Video'+(vt.length>1?' '+(i+1):''),[t.codec,t.width&&t.height?t.width+'×'+t.height:null,t.fps?fpsStr(t.fps)+' fps':null].filter(Boolean).join(' · ')]));
-  if(!vt.length&&v.videoWidth)rows.push(['Video',v.videoWidth+'×'+v.videoHeight]);
-  const cf=vt[0]&&vt[0].fps;
-  if(dur&&(cf||fd))rows.push(['Total frames','≈ '+Math.round(dur*(cf||1/fd)).toLocaleString()]);
-  at.forEach((t,i)=>rows.push(['Audio'+(at.length>1?' '+(i+1):''),[t.codec,t.sample_rate?+(t.sample_rate/1000).toFixed(1)+' kHz':null,chans(t.channels),t.name].filter(Boolean).join(' · ')]));
-  if(st.length)rows.push(['Subtitles',st.length+' track'+(st.length>1?'s':'')]);
-  if(p&&p.app)rows.push(['Muxed by',p.app]);
-  if(!p)rows.push(['Details','Reading…']);
-  else if(p.error)rows.push(['Details',"Couldn't read: "+p.error]);
-  rows.push(null);
-  const live=[['Position','ipos'],['Measured fps','ifps'],['Dropped frames','idrop']];
-  ib.innerHTML=rows.map(r=>r?`<div class="r"><span>${esc(r[0])}</span><span>${esc(r[1])}</span></div>`:'<div class="gap"></div>').join('')+live.map(([k,id])=>`<div class="r"><span>${k}</span><span id="${id}"></span></div>`).join('');
+  const fps=(vt&&vt.fps)||(fd?1/fd:0),h=(vt&&vt.height)||v.videoHeight;
+  const codec=vt?vt.codec.replace(' (AVC)','').replace('H.265 (HEVC)','HEVC'):'–';
+  const cont=p&&p.container?p.container.replace(/^Matroska \(MKV\)$/,'MKV').replace(/^QuickTime \(MOV\)$/,'MOV'):(f.name.split('.').pop()||'').toUpperCase();
+  const tile=(big,small)=>`<div class="tile"><b>${esc(big)}</b><small>${esc(small)}</small></div>`;
+  let out='<div class="tiles">'+
+    tile(h?h+'p'+(fps?Math.round(fps):''):'–','Resolution')+tile(codec,'Video codec')+tile(dur&&f.size?(f.size*8/dur/1e6).toFixed(1):'–','Mbps')+
+    tile(dur?fmt(dur):'–','Length')+tile(size(f.size),'Size')+tile(cont||'–','Container')+'</div>';
+  if(at.length)out+='<div><div class="ilab">Audio tracks</div>'+at.map((t,i)=>`<div class="itrk"><span class="n">${i+1}</span><span class="t">${esc(t.name||'Track '+(i+1))}</span><span class="d">${esc([t.codec,t.sample_rate?+(t.sample_rate/1000).toFixed(1)+' kHz':null,chans(t.channels)].filter(Boolean).join(' · '))}</span></div>`).join('')+'</div>';
+  const app=p&&p.app?(/obs/i.test(p.app)?'OBS':p.app):null;
+  out+=`<div class="ifile">${esc(f.path)}<br>Modified ${esc(new Date(f.lastModified).toLocaleString([],{month:'short',day:'numeric',year:'numeric',hour:'numeric',minute:'2-digit'}))}${app?' · muxed by '+esc(app):''}${!p?' · reading…':p.error?' · couldn\'t read details':''}</div>`;
+  out+='<div class="ilive"><span id="ipos"></span><span id="idrop"></span></div>';
+  ib.innerHTML=out;
   liveInfo();
 }
 function liveInfo(t){
   if(infop.hidden||!$('#ipos'))return;
   if(t==null)t=v.currentTime;
-  $('#ipos').textContent=fmtLong(t)+(fd?' · frame '+Math.round(t/fd).toLocaleString():'');
-  $('#ifps').textContent=fd?fpsText()+' fps':'–';
+  const p=probe,vt=p&&(p.tracks||[]).find(x=>x.kind==='Video'),f=(vt&&vt.fps)?1/vt.fps:fd,d=v.duration;
+  $('#ipos').textContent=f&&d?`Frame ${Math.round(t/f).toLocaleString()} of ${Math.round(d/f).toLocaleString()}`:fmt(t);
   const q=v.getVideoPlaybackQuality&&v.getVideoPlaybackQuality();
-  $('#idrop').textContent=q?q.droppedVideoFrames.toLocaleString()+' of '+q.totalVideoFrames.toLocaleString():'–';
+  $('#idrop').textContent=q?q.droppedVideoFrames.toLocaleString()+' dropped':'';
 }
 async function showInfo(on){
   if(typeof on!=='boolean')on=infop.hidden;
+  if(on){if(clip.busy)return;closeOthers('info')}
   infop.hidden=!on;$('#inf').classList.toggle('on',on);
   if(on){renderInfo();await loadProbe();renderInfo()}
 }
@@ -548,7 +554,7 @@ function fsUI(){const on=fsOn;$('#fs').innerHTML=icon(on?'fsx':'fs');$('#fs').da
 let osdT,idleT;
 function osd(t){const o=$('#osd');o.textContent=t;o.classList.add('on');clearTimeout(osdT);osdT=setTimeout(()=>o.classList.remove('on'),700)}
 function flash(id){const f=$('#flash');f.innerHTML=icon(id);f.classList.remove('go');void f.offsetWidth;f.classList.add('go')}
-function idleKick(){P.classList.remove('idle');clearTimeout(idleT);idleT=setTimeout(()=>{if(!v.paused&&!scrub&&!menu.classList.contains('on')&&!clip.on){P.classList.add('idle');tipHide()}},2500)}
+function idleKick(){P.classList.remove('idle');clearTimeout(idleT);idleT=setTimeout(()=>{if(!v.paused&&!scrub&&!menu.classList.contains('on')&&!clip.on&&infop.hidden){P.classList.add('idle');tipHide()}},2500)}
 
 /* ---------- video events ---------- */
 v.addEventListener('loadeddata',arm);
@@ -570,10 +576,17 @@ vol.oninput=()=>{v.volume=+vol.value;v.muted=+vol.value===0;vol.style.setPropert
 $('#fs').onclick=()=>fullscreen();
 $('#inf').onclick=()=>showInfo();
 $('#infx').onclick=()=>showInfo(false);
-const side=on=>$('#app').classList.toggle('showside',on);
+/* only one of: info panel, clip box, speed menu, up next list */
+function closeOthers(keep){
+  if(keep!=='info'&&!infop.hidden)showInfo(false);
+  if(keep!=='clip'&&clip.on)clipOpen(false);
+  if(keep!=='speed')menu.classList.remove('on');
+  if(keep!=='side')$('#app').classList.remove('showside');
+}
+const side=on=>{if(typeof on!=='boolean')on=!$('#app').classList.contains('showside');if(on){if(clip.busy)return;closeOthers('side')}$('#app').classList.toggle('showside',on)};
 $('#lst').onclick=e=>{e.stopPropagation();side()};
 $('#sclose').onclick=()=>side(false);
-$('#spd').onclick=e=>{e.stopPropagation();menu.classList.toggle('on')};
+$('#spd').onclick=e=>{e.stopPropagation();const on=!menu.classList.contains('on');if(on){if(clip.busy)return;closeOthers('speed')}menu.classList.toggle('on',on)};
 menu.onclick=e=>{const b=e.target.closest('[data-r]');if(b){setRate(+b.dataset.r);menu.classList.remove('on')}};
 document.addEventListener('click',e=>{if(!e.target.closest('#menu,#spd'))menu.classList.remove('on')});
 document.addEventListener('fullscreenchange',fsUI);
@@ -709,6 +722,7 @@ function clipOpen(on){
   if(idx<0)return;
   if(typeof on!=='boolean')on=!clip.on;
   if(!on&&clip.busy)return;
+  if(on)closeOthers('clip');
   clip.on=on;P.classList.toggle('clipping',on);cbox.hidden=!on;$('#clipb').classList.toggle('on',on);
   if(on){
     if(clip.file!==files[idx].path)clipResetRange();
