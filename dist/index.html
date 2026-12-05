@@ -676,7 +676,7 @@ P.addEventListener('pointerleave',tipHide);
 P.addEventListener('pointerdown',e=>{if(!e.target.closest('[data-tip]'))tipHide()});
 
 /* ---------- clip ---------- */
-const clip={on:false,s:0,e:0,drag:null,busy:false,file:null,aSel:null,solo:-1,enc:null,last:null};
+const clip={fmt:null,on:false,s:0,e:0,drag:null,busy:false,file:null,aSel:null,solo:-1,enc:null,last:null};
 const cbox=$('#clipbox');
 const RES=[2160,1440,1080,720,480,360,240];
 const FPSO=[60,50,30,25,24,15,10];
@@ -687,25 +687,25 @@ function clipSrc(){
   return {h:v.videoHeight||(vt&&vt.height)||1080,w:v.videoWidth||(vt&&vt.width)||1920,fps:(vt&&vt.fps)||(fd?1/fd:60),codec:(vt&&vt.codec)||''};
 }
 function curFmt(){
-  const u=S.get('clipFmt',null);if(u)return u;
+  if(clip.fmt)return clip.fmt;
   const c=clipSrc().codec;return c.includes('HEVC')?'hevc':c==='AV1'?'av1':'h264';
 }
 function defaultAudio(){
   const a=audTracks(),n=a.length;
-  if(n<=2)return a.map((_,i)=>i);
-  return a.every(t=>t.name)?a.map((_,i)=>i):[0];
+  if(n<=1)return a.map((_,i)=>i);
+  // ShadowPlay's separate tracks are game + mic with no mix track, so both belong in the clip
+  if(n===2&&/\.DVR\./i.test(files[idx].name)&&!a.some(t=>t.name))return [0,1];
+  // otherwise follow the file's own default flags; if they don't single anything out, use track 1
+  const flagged=a.map((t,i)=>t.default?i:-1).filter(i=>i>=0);
+  return flagged.length&&flagged.length<n?flagged:[0];
 }
 function clipInitFile(){
-  if(clip.aSel!=null)return;
-  const n=audTracks().length,rem=S.get('clipAudio',null);
-  let sel=Array.isArray(rem)?rem.filter(i=>i<n):null;
-  if(!sel||(rem.length&&!sel.length))sel=defaultAudio();
-  clip.aSel=sel;
+  if(clip.aSel==null)clip.aSel=defaultAudio();
 }
 function clipResetRange(){
   const d=v.duration||0,t=cur!=null?cur:v.currentTime;
   clip.s=Math.max(0,Math.min(t,d-1));clip.e=Math.min(d,clip.s+10);
-  clip.file=files[idx].path;clip.aSel=null;
+  clip.file=files[idx].path;clip.aSel=null;clip.fmt=null;
 }
 function clipOpen(on){
   if(idx<0)return;
@@ -924,7 +924,7 @@ async function clipExport(){
   }
 }
 $('#clipb').onclick=()=>clipOpen();
-$('#cfmt').onclick=e=>{const b=e.target.closest('[data-f]');if(!b)return;S.set('clipFmt',b.dataset.f);clipRender()};
+$('#cfmt').onclick=e=>{const b=e.target.closest('[data-f]');if(!b)return;clip.fmt=b.dataset.f;clipRender()};
 $('#cmb').addEventListener('input',e=>{const n=parseFloat(e.target.value.replace(',','.'));if(n>0)S.set('clipMb',n);clipRender()});
 $('#cmb').addEventListener('keydown',e=>{if(e.key==='Escape'||e.key==='Enter'){e.stopPropagation();e.target.blur()}});
 [['cres','clipRes'],['cfps','clipFps']].forEach(([id,key])=>{
@@ -938,7 +938,7 @@ $('#caud').addEventListener('change',e=>{
   if(t.id==='caud1')clip.aSel=t.checked?[0]:[];
   else if(t.dataset.a!=null){const n=+t.dataset.a;clip.aSel=t.checked?[...new Set([...(clip.aSel||[]),n])].sort((a,b)=>a-b):(clip.aSel||[]).filter(x=>x!==n)}
   else return;
-  S.set('clipAudio',clip.aSel);clipRender();
+  clipRender();
 });
 $('#cexp').onclick=clipExport;
 $('#ccancel').onclick=()=>invoke('clip_cancel');

@@ -15,6 +15,8 @@ pub struct TrackInfo {
     pub sample_rate: Option<f64>,
     pub channels: Option<u64>,
     pub name: Option<String>,
+    /// The container's "play this by default" flag (MKV Default+Enabled, MP4 tkhd enabled).
+    pub default: Option<bool>,
 }
 
 #[derive(Serialize, Default)]
@@ -85,6 +87,7 @@ fn mkv(path: &str) -> Result<Probe, String> {
             .into(),
             codec: codec_name(&t.codec_id),
             name: t.name.clone().filter(|n| !n.trim().is_empty()),
+            default: Some(t.default && t.enabled),
             ..Default::default()
         };
         match &t.settings {
@@ -233,7 +236,8 @@ fn mp4(path: &str) -> Result<Probe, String> {
             .and_then(|s| s.get(12..16))
             .map(|c| String::from_utf8_lossy(c).to_string())
             .unwrap_or_default();
-        let mut ti = TrackInfo { codec: codec_name(&fourcc), name: track_name(trak, mdia), ..Default::default() };
+        let enabled = child(trak, b"tkhd").and_then(|t| t.get(3)).map(|f| f & 1 == 1);
+        let mut ti = TrackInfo { codec: codec_name(&fourcc), name: track_name(trak, mdia), default: enabled, ..Default::default() };
         match handler {
             b"vide" => {
                 ti.kind = "Video".into();
