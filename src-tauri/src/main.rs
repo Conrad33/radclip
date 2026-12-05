@@ -1,0 +1,114 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod probe;
+
+use std::path::{Path, PathBuf};
+use tauri::{Emitter, Manager};
+
+const EXT: &[&str] = &["mp4", "m4v", "mkv", "webm", "mov", "ogv"];
+
+#[derive(serde::Serialize)]
+struct Item {
+    name: String,
+    path: String,
+    size: u64,
+    mtime: f64,
+}
+
+#[derive(serde::Serialize)]
+struct Target {
+    folder: String,
+    files: Vec<Item>,
+    start: Option<String>,
+}
+
+fn is_video(p: &Path) -> bool {
+    p.extension()
+        .and_then(|e| e.to_str())
+        .map(|e| EXT.contains(&e.to_ascii_lowercase().as_str()))
+        .unwrap_or(false)
+}
+
+fn item(p: &Path, m: &std::fs::Metadata) -> Item {
+    let mtime = m
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as f64)
+        .unwrap_or(0.0);
+    Item {
+        name: p.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(),
+        path: p.to_string_lossy().into_owned(),
+        size: m.len(),
+        mtime,
+    }
+}
+
+/// A folder, or a file (opens its folder and starts on that file).
+#[tauri::command]
+fn open_target(app: tauri::AppHandle, path: String) -> Result<Target, String> {
+    let p = PathBuf::from(&path);
+    let meta = std::fs::metadata(&p).map_err(|e| format!("Can't open {path}: {e}"))?;
+    let (dir, start) = if meta.is_dir() {
+        (p.clone(), None)
+    } else {
+        (p.parent().map(Path::to_path_buf).ok_or("That file has no folder")?, Some(path.clone()))
+    };
+    let _ = app.asset_protocol_scope().allow_directory(&dir, false);
+    let mut files = Vec::new();
+    for e in std::fs::read_dir(&dir).map_err(|e| e.to_string())?.flatten() {
+        let fp = e.path();
+        if !is_video(&fp) {
+            continue;
+        }
+        if let Ok(m) = e.metadata() {
+            if m.is_file() {
+                files.push(item(&fp, &m));
+            }
+        }
+    }
+    if let Some(s) = &start {
+        if !files.iter().any(|f| &f.path == s) {
+            let _ = app.asset_protocol_scope().allow_file(&p);
+            files.push(item(&p, &meta));
+        }
+    }
+    let folder = dir
+        .file_name()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| dir.to_string_lossy().into_owned());
+    Ok(Target { folder, files, start })
+}
+
+fn path_arg(args: &[String]) -> Option<String> {
+    args.iter().skip(1).find(|a| !a.starts_with('-')).cloned()
+}
+
+#[tauri::command]
+async fn probe_file(path: String) -> Result<probe::Probe, String> {
+    tauri::async_runtime::spawn_blocking(move || probe::probe(&path))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn initial_path() -> Option<String> {
+    path_arg(&std::env::args().collect::<Vec<_>>())
+}
+
+fn main() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            if let Some(p) = path_arg(&args) {
+                let _ = app.emit("open-path", p);
+            }
+            if let Some(w) = app.get_webview_window("main") {
+                let _ = w.unminimize();
+                let _ = w.set_focus();
+            }
+        }))
+        .plugin(tauri_plugin_dialog::init())
+        .invoke_handler(tauri::generate_handler![open_target, initial_path, probe_file])
+        .run(tauri::generate_context!())
+        .expect("error while running Frame Player");
+}
