@@ -31,6 +31,8 @@ pub struct ClipOpts {
     /// Audio streams to keep, by position among the file's audio streams.
     pub audio: Vec<u32>,
     pub src_height: u32,
+    /// Upper limit for the video bitrate, so short clips aren't encoded far above the source's quality.
+    pub max_video_kbps: Option<f64>,
 }
 
 #[derive(Serialize, Clone)]
@@ -262,6 +264,9 @@ impl ClipState {
         let audio_kbps = if o.audio.is_empty() { 0.0 } else { 128.0 };
         let total_kbps = target as f64 * 8.0 / 1000.0 / dur * 0.96;
         let mut video_kbps = total_kbps - audio_kbps;
+        if let Some(cap) = o.max_video_kbps.filter(|c| *c > 0.0) {
+            video_kbps = video_kbps.min(cap.max(300.0));
+        }
         if video_kbps < 60.0 {
             return Err(format!("{} MB is too small for a {:.1} second clip", o.max_mb, dur));
         }

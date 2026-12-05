@@ -754,6 +754,11 @@ function plan(){
   }
   const aud=clip.aSel&&clip.aSel.length?128:0;
   const vk=maxB*8/1000/dur*0.96-aud;
+  // the source's own video bitrate, scaled for the output's size, frame rate and codec efficiency
+  const eff={h264:1,hevc:0.7,av1:0.6};
+  const srcCodec=src.codec.includes('HEVC')?'hevc':src.codec==='AV1'?'av1':'h264';
+  const nA=audTracks().length,f0=files[idx],sd=v.duration||dur;
+  const srcVk=f0&&sd?Math.max(500,f0.size*8/1000/sd-nA*160):0;
   const th={h264:0.08,hevc:0.055,av1:0.045}[fmt]||0.08;
   let f=fpsSel==='auto'?src.fps:Math.min(+fpsSel,src.fps);
   const bpp=(h,f)=>vk*1000/(h*h*ar*f);
@@ -762,7 +767,10 @@ function plan(){
     h=hs.find(x=>bpp(x,f)>=th)||hs[hs.length-1];
     if(fpsSel==='auto'&&h<480&&src.fps>32){f=30;h=hs.find(x=>bpp(x,f)>=th)||hs[hs.length-1]}
   }else h=Math.min(+resSel,src.h);
-  return {fmt,h,f,est:maxB*0.96,mb,maxB,warn:h<480,warnF:false,ok:maxB>0&&vk>=60};
+  const cap=srcVk?srcVk*(h*h)/(src.h*src.h)*(f/src.fps)*(eff[fmt]||1)/(eff[srcCodec]||1)*1.15:0;
+  const use=cap?Math.min(vk,Math.max(300,cap)):vk;
+  const est=Math.min(maxB*0.97,(use+aud)*1000/8*dur*1.01);
+  return {fmt,h,f,est,mb,maxB,cap:cap?Math.max(300,cap):null,warn:h<480,warnF:false,ok:maxB>0&&vk>=60};
 }
 const ddOpts={};let ddFor=null;
 function setDd(id,opts,val){
@@ -848,7 +856,8 @@ function clipRender(){
   if(!clip.on)return;
   if(!clip.busy){$('#cbdone').hidden=true;$('#cbfoot').hidden=false}
   const pl=plan(),src=clipSrc();
-  $('#crng').textContent=`${fmt3(clip.s)} – ${fmt3(clip.e)} · ${(clip.e-clip.s).toFixed(1)} s`;
+  const len=clip.e-clip.s;
+  $('#crng').textContent=`${fmt3(clip.s)} – ${fmt3(clip.e)} · ${len<60?len.toFixed(1)+' s':fmt3(len)}`;
   const sc=src.codec.replace(' (AVC)','').replace('H.265 (HEVC)','HEVC');
   $('#cfmtl').textContent='Format'+(sc?' · source is '+sc:'');
   document.querySelectorAll('#cfmt button').forEach(b=>{const on=b.dataset.f===pl.fmt;b.classList.toggle('on',on);b.setAttribute('role','radio');b.setAttribute('aria-checked',on)});
@@ -915,7 +924,7 @@ async function clipExport(){
   const opts={path:f.path,start:clip.s,end:clip.e,maxMb:pl.mb,format:pl.fmt,
     height:pl.fmt==='gif'||pl.h<src.h?pl.h:null,
     fps:pl.fmt==='gif'||Math.abs(pl.f-src.fps)>0.01?pl.f:null,
-    audio:pl.fmt==='gif'?[]:(clip.aSel||[]),srcHeight:src.h};
+    audio:pl.fmt==='gif'?[]:(clip.aSel||[]),srcHeight:src.h,maxVideoKbps:pl.fmt==='gif'?null:pl.cap};
   clip.busy=true;closeDd();
   if(!v.paused)v.pause();
   $('#cbform').classList.add('busy');$('#cbfoot').hidden=true;$('#cbdone').hidden=true;$('#cbprog').hidden=false;
