@@ -127,6 +127,49 @@ async fn thumbs(app: tauri::AppHandle, path: String, duration: f64, w: u32, h: u
     Ok(t)
 }
 
+/// Text on the clipboard, for Paste in the app's own right-click menu.
+#[tauri::command]
+fn clipboard_text() -> Result<String, String> {
+    arboard::Clipboard::new().and_then(|mut c| c.get_text()).map_err(|e| e.to_string())
+}
+
+/// Writes a PNG frame the page captured. The bytes arrive as the raw request body
+/// and the destination (from the save dialog) in the x-path header.
+#[tauri::command]
+fn save_frame(request: tauri::ipc::Request<'_>) -> Result<(), String> {
+    let path = request
+        .headers()
+        .get("x-path")
+        .and_then(|v| v.to_str().ok())
+        .map(percent_decode)
+        .ok_or("no path")?;
+    if !path.to_ascii_lowercase().ends_with(".png") {
+        return Err("Frames are saved as .png".into());
+    }
+    match request.body() {
+        tauri::ipc::InvokeBody::Raw(bytes) => std::fs::write(&path, bytes).map_err(|e| format!("Couldn't save: {e}")),
+        _ => Err("no image data".into()),
+    }
+}
+
+fn percent_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() {
+            if let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
+                out.push(v);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 #[tauri::command]
 fn save_clip(from: String, to: String) -> Result<(), String> {
     clip::save_clip(&from, &to)
@@ -155,7 +198,7 @@ fn main() {
         }))
         .plugin(tauri_plugin_dialog::init())
         .manage(clip::ClipState::default())
-        .invoke_handler(tauri::generate_handler![open_target, initial_path, probe_file, clip_encoders, clip_export, clip_cancel, show_in_folder, copy_file, save_clip, thumbs])
+        .invoke_handler(tauri::generate_handler![open_target, initial_path, probe_file, clip_encoders, clip_export, clip_cancel, show_in_folder, copy_file, save_clip, thumbs, clipboard_text, save_frame])
         .run(tauri::generate_context!())
         .expect("error while running Frame Player");
 }

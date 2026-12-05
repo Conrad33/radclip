@@ -88,7 +88,7 @@ kbd{font:500 12px/1 Roboto,sans-serif;background:var(--card);border-radius:4px;p
 <div class="app" id="app">
 <main>
   <div class="player empty max" id="player">
-    <video id="v" playsinline preload="auto"></video>
+    <video id="v" playsinline preload="auto" crossorigin="anonymous"></video>
     <div class="wbar" data-tauri-drag-region>
       <div class="wtitle" id="title"></div>
       <div class="wbtns">
@@ -275,6 +275,16 @@ kbd{font:500 12px/1 Roboto,sans-serif;background:var(--card);border-radius:4px;p
   .cbdone{display:flex;flex-direction:column;gap:10px;font-size:13px;color:#d0d0d0}
   #cbdt{overflow-wrap:anywhere}
   .cbda{display:flex;gap:8px;flex-wrap:wrap}
+  .ctx{display:none;position:fixed;z-index:1000;min-width:210px;padding:6px 0;border-radius:12px;background:#282828;box-shadow:0 10px 30px rgba(0,0,0,.55),inset 0 0 0 1px rgba(255,255,255,.06);font-size:14px;user-select:none}
+  .ctx.on{display:block}
+  .ctx button{display:flex;align-items:center;justify-content:space-between;gap:24px;width:100%;padding:8px 14px 8px 12px;text-align:left;white-space:nowrap}
+  .ctx button:hover:not(:disabled),.ctx button:focus-visible{background:rgba(255,255,255,.1);outline:none}
+  .ctx button:disabled{opacity:.4}
+  .ctx .cl{display:flex;align-items:center;gap:10px;padding-left:22px;position:relative}
+  .ctx .cchk{position:absolute;left:2px;top:50%;width:7px;height:12px;margin-top:-8px;border:solid transparent;border-width:0 2px 2px 0;transform:rotate(45deg)}
+  .ctx .cchk.on{border-color:#f1f1f1}
+  .ctx kbd{background:none;padding:0;margin:0;color:#9a9a9a;font:400 12.5px Roboto,sans-serif}
+  .csep{height:1px;margin:6px 0;background:rgba(255,255,255,.1)}
   .infop{position:absolute;right:14px;bottom:112px;z-index:4;width:400px;max-width:calc(100% - 28px);max-height:calc(100vh - 140px);box-sizing:border-box;display:flex;flex-direction:column;background:rgba(20,20,20,.86);-webkit-backdrop-filter:blur(16px);backdrop-filter:blur(16px);border-radius:16px;box-shadow:inset 0 0 0 1px rgba(255,255,255,.1),0 12px 40px rgba(0,0,0,.45);font-size:13px;cursor:auto;user-select:text;-webkit-user-select:text}
   .infop[hidden]{display:none}
   .ih{display:flex;align-items:center;justify-content:space-between;padding:8px 6px 0 16px;font-size:15px;font-weight:600}
@@ -358,6 +368,7 @@ body.drop::after{content:"Drop to open";position:fixed;inset:12px;border:2px das
 </div>
 
 
+<div class="ctx" id="ctx" role="menu"></div>
 <script>
 {
 const $=s=>document.querySelector(s);
@@ -981,6 +992,102 @@ T.event.listen('clip-progress',e=>{
   $('#cbpt').textContent=(p.attempt>1?'Fitting to size…':'Exporting…')+(pct?' '+pct+'%':'');
 });
 new ResizeObserver(clipDraw).observe(prog);
+
+/* ---------- right-click menus ---------- */
+const ctx=$('#ctx');let ctxItems=[];
+function ctxClose(){ctx.classList.remove('on');ctxItems=[]}
+function ctxOpen(x,y,items){
+  ctxItems=items.filter(Boolean);
+  ctx.innerHTML=ctxItems.map((it,i)=>it==='-'?'<div class="csep"></div>':
+    `<button role="menuitem" data-i="${i}" ${it.disabled?'disabled':''}><span class="cl">${it.check!=null?`<i class="cchk${it.check?' on':''}"></i>`:''}${esc(it.label)}</span>${it.key?`<kbd>${esc(it.key)}</kbd>`:''}</button>`).join('');
+  ctx.classList.add('on');
+  const w=ctx.offsetWidth,h=ctx.offsetHeight;
+  ctx.style.left=Math.max(4,Math.min(x,innerWidth-w-4))+'px';
+  ctx.style.top=Math.max(4,y+h>innerHeight-4?y-h:y)+'px';
+  const first=ctx.querySelector('button:not([disabled])');if(first)first.focus({preventScroll:true});
+}
+ctx.addEventListener('click',e=>{const b=e.target.closest('[data-i]');if(!b||b.disabled)return;const it=ctxItems[+b.dataset.i];ctxClose();if(it&&it.run)it.run()});
+ctx.addEventListener('keydown',e=>{
+  const bs=[...ctx.querySelectorAll('button:not([disabled])')],i=bs.indexOf(document.activeElement);
+  if(e.key==='ArrowDown'||e.key==='ArrowUp'){e.preventDefault();e.stopPropagation();const n=bs[(i+(e.key==='ArrowDown'?1:-1)+bs.length)%bs.length];if(n)n.focus()}
+  else if(e.key==='Escape'){e.preventDefault();e.stopPropagation();ctxClose()}
+});
+addEventListener('pointerdown',e=>{if(!e.target.closest('#ctx'))ctxClose()},true);
+addEventListener('blur',ctxClose);addEventListener('resize',ctxClose);
+
+const fail=e=>osd(String(e&&e.message||e));
+const copyText=t=>navigator.clipboard.writeText(t).then(()=>osd('Copied'),fail);
+function frameCanvas(){
+  const c=document.createElement('canvas');c.width=v.videoWidth;c.height=v.videoHeight;
+  c.getContext('2d').drawImage(v,0,0);return c;
+}
+const frameNo=()=>{const t=cur!=null?cur:v.currentTime;return fd?Math.round(t/fd):Math.round(t*1000)};
+function copyFrame(){
+  if(!v.videoWidth)return;
+  const blob=new Promise((ok,no)=>{try{frameCanvas().toBlob(b=>b?ok(b):no(new Error("Couldn't capture the frame")),'image/png')}catch(e){no(e)}});
+  navigator.clipboard.write([new ClipboardItem({'image/png':blob})]).then(()=>osd('Frame copied'),fail);
+}
+async function saveFrame(){
+  const f=files[idx];if(!f||!v.videoWidth)return;
+  const sep=f.path.includes('\\')?'\\':'/',stem=f.name.replace(/\.[^.]+$/,'');
+  try{
+    const blob=await new Promise((ok,no)=>frameCanvas().toBlob(b=>b?ok(b):no(new Error("Couldn't capture the frame")),'image/png'));
+    const to=await invoke('plugin:dialog|save',{options:{title:'Save frame',defaultPath:dirOf(f.path)+sep+`${stem}_frame${frameNo()}.png`,filters:[{name:'PNG image',extensions:['png']}]}});
+    if(!to)return;
+    await invoke('save_frame',new Uint8Array(await blob.arrayBuffer()),{headers:{'x-path':encodeURIComponent(to)}});
+    osd('Frame saved');
+  }catch(e){fail(e)}
+}
+function textMenu(el,x,y){
+  const sel=el.selectionStart!==el.selectionEnd;
+  const put=t=>{el.focus();el.setRangeText(t,el.selectionStart,el.selectionEnd,'end');el.dispatchEvent(new Event('input',{bubbles:true}))};
+  ctxOpen(x,y,[
+    {label:'Cut',key:'Ctrl+X',disabled:!sel,run:()=>{const t=el.value.slice(el.selectionStart,el.selectionEnd);navigator.clipboard.writeText(t).then(()=>put(''),fail)}},
+    {label:'Copy',key:'Ctrl+C',disabled:!sel,run:()=>navigator.clipboard.writeText(el.value.slice(el.selectionStart,el.selectionEnd)).catch(fail)},
+    {label:'Paste',key:'Ctrl+V',run:()=>invoke('clipboard_text').then(t=>put(el.id==='cmb'?t.replace(/[^\d.,]/g,''):t),fail)},
+    '-',
+    {label:'Select all',key:'Ctrl+A',disabled:!el.value,run:()=>{el.focus();el.select()}},
+  ]);
+}
+addEventListener('contextmenu',e=>{
+  e.preventDefault();
+  const t=e.target,x=e.clientX,y=e.clientY;
+  const input=t.closest('input[type=text],input[type=search],textarea');
+  if(input)return textMenu(input,x,y);
+  const li=t.closest('.it[data-i]');
+  if(li){
+    const f=files[+li.dataset.i];if(!f)return;
+    return ctxOpen(x,y,[
+      {label:'Play',run:()=>load(+li.dataset.i)},
+      '-',
+      {label:'Show in folder',run:()=>invoke('show_in_folder',{path:f.path}).catch(fail)},
+      {label:'Copy file path',run:()=>copyText(f.path)},
+      {label:'Copy file',run:()=>invoke('copy_file',{path:f.path}).then(()=>osd('Copied'),fail)},
+    ]);
+  }
+  if(!P.contains(t)||t.closest('.controls,.clipbox,.infop,.wbar,#ddpop'))return ctxClose();
+  if(idx<0)return ctxOpen(x,y,[
+    {label:'Open file…',run:()=>$('#pickF').click()},
+    {label:'Open folder…',run:()=>$('#pick1').click()},
+  ]);
+  const f=files[idx],ready=!!v.videoWidth;
+  ctxOpen(x,y,[
+    {label:v.paused?'Play':'Pause',key:'K',run:toggle},
+    {label:'Previous frame',key:',',run:()=>step(-1)},
+    {label:'Next frame',key:'.',run:()=>step(1)},
+    '-',
+    {label:'Copy frame',disabled:!ready,run:copyFrame},
+    {label:'Save frame as…',disabled:!ready,run:saveFrame},
+    '-',
+    {label:'Clip',key:'C',check:clip.on,disabled:clip.busy,run:()=>clipOpen()},
+    {label:'Video info',key:'I',check:!infop.hidden,run:()=>showInfo()},
+    '-',
+    {label:'Show in folder',run:()=>invoke('show_in_folder',{path:f.path}).catch(fail)},
+    {label:'Copy file path',run:()=>copyText(f.path)},
+    '-',
+    {label:fsOn?'Exit full screen':'Full screen',key:'F',run:()=>fullscreen()},
+  ]);
+});
 
 /* ---------- keyboard ---------- */
 document.addEventListener('keydown',e=>{
