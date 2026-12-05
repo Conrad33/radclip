@@ -452,7 +452,7 @@ function renderInfo(){
   if(at.length)out+='<div><div class="ilab">Audio tracks</div>'+at.map((t,i)=>`<div class="itrk"><span class="n">${i+1}</span><span class="t">${esc(t.name||'Track '+(i+1))}</span><span class="d">${esc([t.codec,t.sample_rate?+(t.sample_rate/1000).toFixed(1)+' kHz':null,chans(t.channels)].filter(Boolean).join(' · '))}</span></div>`).join('')+'</div>';
   const app=p&&p.app?(/obs/i.test(p.app)?'OBS':p.app):null;
   out+=`<div class="ifile">${esc(f.path)}<br>Modified ${esc(new Date(f.lastModified).toLocaleString([],{month:'short',day:'numeric',year:'numeric',hour:'numeric',minute:'2-digit'}))}${app?' · muxed by '+esc(app):''}${!p?' · reading…':p.error?' · couldn\'t read details':''}</div>`;
-  out+='<div class="ilive"><span id="ipos"></span><span id="idrop"></span></div>';
+  out+='<div class="ilive"><span id="ipos"></span></div>';
   ib.innerHTML=out;
   liveInfo();
 }
@@ -461,8 +461,6 @@ function liveInfo(t){
   if(t==null)t=v.currentTime;
   const p=probe,vt=p&&(p.tracks||[]).find(x=>x.kind==='Video'),f=(vt&&vt.fps)?1/vt.fps:fd,d=v.duration;
   $('#ipos').textContent=f&&d?`Frame ${Math.round(t/f).toLocaleString()} of ${Math.round(d/f).toLocaleString()}`:fmt(t);
-  const q=v.getVideoPlaybackQuality&&v.getVideoPlaybackQuality();
-  $('#idrop').textContent=q?q.droppedVideoFrames.toLocaleString()+' dropped':'';
 }
 async function showInfo(on){
   if(typeof on!=='boolean')on=infop.hidden;
