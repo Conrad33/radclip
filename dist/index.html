@@ -687,7 +687,7 @@ function clipSrc(){
   return {h:v.videoHeight||(vt&&vt.height)||1080,w:v.videoWidth||(vt&&vt.width)||1920,fps:(vt&&vt.fps)||(fd?1/fd:60),codec:(vt&&vt.codec)||''};
 }
 function curFmt(){
-  if(clip.fmt)return clip.fmt;
+  const u=S.get('clipFmt',null);if(u)return u;
   const c=clipSrc().codec;return c.includes('HEVC')?'hevc':c==='AV1'?'av1':'h264';
 }
 function defaultAudio(){
@@ -924,7 +924,7 @@ async function clipExport(){
   }
 }
 $('#clipb').onclick=()=>clipOpen();
-$('#cfmt').onclick=e=>{const b=e.target.closest('[data-f]');if(!b)return;clip.fmt=b.dataset.f;clipRender()};
+$('#cfmt').onclick=e=>{const b=e.target.closest('[data-f]');if(!b)return;S.set('clipFmt',b.dataset.f);clipRender()};
 $('#cmb').addEventListener('input',e=>{const n=parseFloat(e.target.value.replace(',','.'));if(n>0)S.set('clipMb',n);clipRender()});
 $('#cmb').addEventListener('keydown',e=>{if(e.key==='Escape'||e.key==='Enter'){e.stopPropagation();e.target.blur()}});
 [['cres','clipRes'],['cfps','clipFps']].forEach(([id,key])=>{
