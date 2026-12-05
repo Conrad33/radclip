@@ -119,6 +119,15 @@ fn show_in_folder(path: String) -> Result<(), String> {
 }
 
 #[tauri::command]
+async fn thumbs(app: tauri::AppHandle, path: String, duration: f64, w: u32, h: u32) -> Result<clip::Thumbs, String> {
+    let t = tauri::async_runtime::spawn_blocking(move || clip::thumbs(&path, duration, w, h))
+        .await
+        .map_err(|e| e.to_string())??;
+    let _ = app.asset_protocol_scope().allow_file(&t.sheet);
+    Ok(t)
+}
+
+#[tauri::command]
 fn save_clip(from: String, to: String) -> Result<(), String> {
     clip::save_clip(&from, &to)
 }
@@ -146,7 +155,7 @@ fn main() {
         }))
         .plugin(tauri_plugin_dialog::init())
         .manage(clip::ClipState::default())
-        .invoke_handler(tauri::generate_handler![open_target, initial_path, probe_file, clip_encoders, clip_export, clip_cancel, show_in_folder, copy_file, save_clip])
+        .invoke_handler(tauri::generate_handler![open_target, initial_path, probe_file, clip_encoders, clip_export, clip_cancel, show_in_folder, copy_file, save_clip, thumbs])
         .run(tauri::generate_context!())
         .expect("error while running Frame Player");
 }

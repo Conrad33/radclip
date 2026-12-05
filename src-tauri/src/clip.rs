@@ -394,6 +394,69 @@ fn nvenc(name: &str, kbps: u64) -> Vec<String> {
     ]
 }
 
+#[derive(Serialize)]
+pub struct Thumbs {
+    pub sheet: String,
+    pub cols: u32,
+    pub rows: u32,
+    pub count: u32,
+    pub interval: f64,
+    pub w: u32,
+    pub h: u32,
+}
+
+/// Makes (or reuses) a sprite sheet of preview frames for the timeline.
+/// Only keyframes are decoded, so even long files take a few seconds.
+pub fn thumbs(path: &str, duration: f64, src_w: u32, src_h: u32) -> Result<Thumbs, String> {
+    use std::hash::{Hash, Hasher};
+    if !(duration > 0.0) || src_w == 0 || src_h == 0 {
+        return Err("no video".into());
+    }
+    let meta = std::fs::metadata(path).map_err(|e| e.to_string())?;
+    let mut hs = std::collections::hash_map::DefaultHasher::new();
+    path.hash(&mut hs);
+    meta.len().hash(&mut hs);
+    meta.modified().ok().hash(&mut hs);
+    let w = 240u32;
+    let h = ((w as f64 * src_h as f64 / src_w as f64 / 2.0).round() as u32 * 2).max(2);
+    let interval = (duration / 100.0).max(1.0);
+    let count = ((duration / interval).ceil() as u32).clamp(1, 100);
+    let cols = 10u32.min(count);
+    let rows = count.div_ceil(cols);
+    let dir = clip_dir();
+    let _ = std::fs::create_dir_all(&dir);
+    let sheet = dir.join(format!("thumbs_{:016x}.jpg", hs.finish()));
+    let out = Thumbs { sheet: sheet.to_string_lossy().into_owned(), cols, rows, count, interval, w, h };
+    if sheet.exists() {
+        return Ok(out);
+    }
+    let part = sheet.with_extension("jpg.part");
+    let mut cmd = command();
+    #[cfg(windows)]
+    {
+        // below-normal priority so making previews never competes with playback
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000 | 0x0000_4000);
+    }
+    let ok = cmd
+        .args(["-hide_banner", "-nostdin", "-y", "-loglevel", "error", "-skip_frame", "nokey", "-i", path, "-an", "-sn", "-vf"])
+        .arg(format!("fps=1/{interval},scale={w}:{h},tile={cols}x{rows}"))
+        .args(["-frames:v", "1", "-q:v", "4", "-f", "image2"])
+        .arg(&part)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    if !ok {
+        let _ = std::fs::remove_file(&part);
+        return Err("couldn't make previews".into());
+    }
+    std::fs::rename(&part, &sheet).map_err(|e| e.to_string())?;
+    Ok(out)
+}
+
 /// Copies a finished clip from the temp folder to where the user chose.
 pub fn save_clip(from: &str, to: &str) -> Result<(), String> {
     if Path::new(from).parent() != Some(clip_dir().as_path()) {

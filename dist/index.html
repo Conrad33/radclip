@@ -98,7 +98,8 @@ kbd{font:500 12px/1 Roboto,sans-serif;background:var(--card);border-radius:4px;p
     <div class="shade"></div>
     <div class="controls" id="controls">
       <div class="prog" id="prog">
-        <div class="rail"><i class="hov" id="hov"></i><i class="played" id="played"></i></div>
+        <div class="rail"><i class="hov" id="hov"></i><i class="played" id="played"></i><i class="cdim" id="cdl"></i><i class="cdim" id="cdr"></i></div>
+        <div class="thumb" id="thumb" aria-hidden="true"></div>
         <div class="crange" id="crange"></div>
         <div class="ch" id="chs" title="Drag to set the start ([)"></div>
         <div class="ch" id="che" title="Drag to set the end (])"></div>
@@ -159,8 +160,10 @@ kbd{font:500 12px/1 Roboto,sans-serif;background:var(--card);border-radius:4px;p
   .played{background:var(--red)}
   .knob{position:absolute;left:0;width:14px;height:14px;border-radius:50%;background:var(--red);transform:translateX(-50%) scale(0);transition:transform .12s}
   .prog:hover .knob,.prog.drag .knob{transform:translateX(-50%) scale(1)}
-  .tip{position:absolute;bottom:26px;left:0;transform:translateX(-50%);background:rgba(0,0,0,.6);-webkit-backdrop-filter:blur(10px);backdrop-filter:blur(10px);padding:5px 10px;border-radius:8px;font-size:13px;font-weight:500;opacity:0;pointer-events:none;white-space:nowrap;font-variant-numeric:tabular-nums}
+  .tip{position:absolute;bottom:26px;left:0;transform:translateX(-50%);background:rgba(0,0,0,.6);-webkit-backdrop-filter:blur(10px);backdrop-filter:blur(10px);padding:6px 12px;border-radius:14px;font-size:13px;font-weight:500;opacity:0;pointer-events:none;white-space:nowrap;font-variant-numeric:tabular-nums}
   .prog:hover .tip,.prog.drag .tip{opacity:1}
+  .thumb{position:absolute;left:0;bottom:62px;width:240px;height:135px;transform:translateX(-50%);border-radius:12px;background:#000 no-repeat;box-shadow:0 0 0 2px rgba(255,255,255,.9),0 6px 20px rgba(0,0,0,.5);opacity:0;pointer-events:none;transition:opacity .1s}
+  .prog:hover .thumb.ready,.prog.drag .thumb.ready{opacity:1}
   .row{display:flex;align-items:center;gap:8px;height:48px}
   .grow{flex:1}
   .grp{display:flex;align-items:center;height:48px;padding:0 4px;border-radius:24px;background:rgba(0,0,0,.3);-webkit-backdrop-filter:blur(16px) saturate(150%);backdrop-filter:blur(16px) saturate(150%);box-shadow:inset 0 0 0 1px rgba(255,255,255,.1)}
@@ -187,8 +190,9 @@ kbd{font:500 12px/1 Roboto,sans-serif;background:var(--card);border-radius:4px;p
   .ytip.on{opacity:1}
   .ytip kbd{margin:0;padding:2px 6px;border-radius:4px;background:rgba(255,255,255,.18);font:500 12px Roboto,sans-serif;color:#fff}
   .ytip kbd:empty{display:none}
-  .crange,.ch,.clab{display:none}
-  .player.clipping .crange,.player.clipping .ch,.player.clipping .clab{display:block}
+  .crange,.ch,.clab,.cdim{display:none}
+  .player.clipping .ch,.player.clipping .clab,.player.clipping .rail i.cdim{display:block}
+  .rail i.cdim{background:rgba(0,0,0,.62);border-radius:0;z-index:1}
   .crange{position:absolute;top:50%;height:10px;margin-top:-5px;border-radius:2px;box-shadow:inset 0 0 0 2px #ffb020;pointer-events:none}
   .ch{position:absolute;top:0;width:6px;height:20px;margin-left:-3px;border-radius:3px;background:#ffb020;cursor:ew-resize;z-index:2}
   .ch::before{content:"";position:absolute;inset:-4px -8px}
@@ -481,6 +485,7 @@ async function step(n){
   const d=await ensureFd();
   const base=pos!=null?pos:(cur!=null?cur:v.currentTime);
   pos=Math.max(0,Math.min(base+n*d,v.duration-d*0.5));
+  if(clip.on)pos=Math.min(Math.max(pos,clip.s),clip.e);
   v.currentTime=pos+Math.min(0.001,d*0.1);
   ui();
   osd((n>0?'+1':'−1')+' frame');
@@ -488,12 +493,13 @@ async function step(n){
 
 /* ---------- transport ---------- */
 function toggle(){if(idx<0)return;if(v.paused){pos=null;if(clip.on&&(cur!=null?cur:v.currentTime)>=clip.e-(fd||0.02))v.currentTime=clip.s;v.play().catch(()=>{})}else v.pause()}
-function seekTo(t){if(idx<0||!isFinite(v.duration))return;pos=null;v.currentTime=Math.max(0,Math.min(t,v.duration))}
+const clampT=t=>clip.on&&!clip.drag?Math.min(Math.max(t,clip.s),clip.e):t;
+function seekTo(t){if(idx<0||!isFinite(v.duration))return;pos=null;v.currentTime=clampT(Math.max(0,Math.min(t,v.duration)))}
 /* while dragging: the bar follows the pointer, and only the newest position is fetched (no queue of seeks) */
 let scrubT=null,seekNext=null,scrubDone=false;
 function scrubSeek(t){
   if(idx<0||!isFinite(v.duration))return;
-  t=Math.max(0,Math.min(t,v.duration));scrubT=t;pos=null;ui();
+  t=clampT(Math.max(0,Math.min(t,v.duration)));scrubT=t;pos=null;ui();
   if(v.seeking){seekNext=t;return}
   v.currentTime=t;
 }
@@ -531,7 +537,7 @@ function idleKick(){P.classList.remove('idle');clearTimeout(idleT);idleT=setTime
 
 /* ---------- video events ---------- */
 v.addEventListener('loadeddata',arm);
-v.addEventListener('loadedmetadata',()=>{info();ui();renderInfo()});
+v.addEventListener('loadedmetadata',()=>{info();ui();renderInfo();th=null;thumb.classList.remove('ready');loadThumbs()});
 v.addEventListener('timeupdate',()=>{if(!hasRVFC||v.paused)ui()});
 v.addEventListener('seeked',()=>{if(seekNext!=null){const t=seekNext;seekNext=null;v.currentTime=t;return}if(scrubDone){scrubDone=false;scrubT=null}if(!hasRVFC){cur=v.currentTime;pos=null}ui()});
 v.addEventListener('play',()=>{if(probing)return;btnState();flash('play');idleKick()});
@@ -567,6 +573,7 @@ prog.addEventListener('pointermove',e=>{
   hov.style.width=f*100+'%';
   tip.style.left=Math.min(Math.max(f*r.width,32),r.width-32)+'px';
   tip.textContent=fmt(f*(v.duration||0));
+  thumbAt(f,r.width);
   if(clip.drag){clipDragTo(f*v.duration);return}
   if(scrub)scrubSeek(f*v.duration);
 });
@@ -600,6 +607,30 @@ T.event.listen('tauri://drag-leave',()=>document.body.classList.remove('drop'));
 T.event.listen('tauri://drag-drop',e=>{document.body.classList.remove('drop');const p=e.payload&&e.payload.paths;if(p&&p.length)openPath(p[0])});
 T.event.listen('open-path',e=>openPath(e.payload));
 invoke('initial_path').then(p=>{if(p)openPath(p)});
+
+/* ---------- timeline previews ---------- */
+const thumb=$('#thumb');let th=null;
+function thumbAt(f,W){
+  if(!th||!files[idx]||th.file!==files[idx].path){thumb.classList.remove('ready');return}
+  const i=Math.min(th.count-1,Math.floor(f*(v.duration||0)/th.interval));
+  thumb.style.backgroundPosition=`${-(i%th.cols)*th.w}px ${-Math.floor(i/th.cols)*th.h}px`;
+  thumb.style.left=Math.min(Math.max(f*W,th.w/2),W-th.w/2)+'px';
+}
+function loadThumbs(){
+  const f=files[idx];if(!f||!v.videoWidth||!isFinite(v.duration))return;
+  const path=f.path;
+  setTimeout(()=>{
+    if(!files[idx]||files[idx].path!==path)return;
+    invoke('thumbs',{path,duration:v.duration,w:v.videoWidth,h:v.videoHeight}).then(t=>{
+      if(!files[idx]||files[idx].path!==path)return;
+      th={...t,file:path};
+      thumb.style.width=t.w+'px';thumb.style.height=t.h+'px';
+      thumb.style.backgroundImage=`url("${T.core.convertFileSrc(t.sheet)}")`;
+      thumb.style.backgroundSize=`${t.cols*t.w}px ${t.rows*t.h}px`;
+      thumb.classList.add('ready');
+    }).catch(()=>{});
+  },400);
+}
 
 /* ---------- tooltips ---------- */
 const ytip=$('#ytip');let tipEl=null;
@@ -727,15 +758,20 @@ function setExtras(n){
   extras.splice(0).forEach(x=>{x.pause();x.removeAttribute('src');x.load()});
   for(let k=0;k<n;k++){
     const a=document.createElement('audio');a.preload='auto';a.src=v.currentSrc;a.muted=true;a.dataset.on='';
-    a.addEventListener('loadedmetadata',()=>{const at=a.audioTracks;if(at)for(let i=0;i<at.length;i++)at[i].enabled=i===k;syncExtras(true)},{once:true});
+    a.addEventListener('loadedmetadata',()=>{const at=a.audioTracks;if(at)for(let i=0;i<at.length;i++)at[i].enabled=i===k;a.currentTime=v.currentTime;syncExtras(false)},{once:true});
     extras.push(a);
   }
 }
-function syncExtras(force){
+/* keep the extra track players on the video's clock: jump only after a real seek or a big gap,
+   otherwise correct small drift by playing slightly faster or slower (pitch is preserved) */
+function syncExtras(seek){
   for(const a of extras){
-    a.volume=v.volume;a.muted=v.muted||!a.dataset.on;a.playbackRate=v.playbackRate;
+    a.volume=v.volume;a.muted=v.muted||!a.dataset.on;
     if(a.readyState<1)continue;
-    if(Math.abs(a.currentTime-v.currentTime)>(force?0.02:0.12))a.currentTime=v.currentTime;
+    const d=a.currentTime-v.currentTime;
+    if(seek||Math.abs(d)>0.3){if(Math.abs(d)>0.01)a.currentTime=v.currentTime;a.playbackRate=v.playbackRate}
+    else if(!v.paused&&Math.abs(d)>0.03)a.playbackRate=v.playbackRate*(d>0?0.96:1.04);
+    else a.playbackRate=v.playbackRate;
     if(v.paused&&!a.paused)a.pause();
     if(!v.paused&&a.paused)a.play().catch(()=>{});
   }
@@ -754,13 +790,14 @@ function applyPreviewAudio(){
   }
   const sel=curFmt()==='gif'?[]:(clip.aSel||[]);
   extras.forEach((a,i)=>{a.dataset.on=sel.includes(i)?'1':''});
-  syncExtras(true);
+  syncExtras(false);
 }
-['play','pause','seeked','ratechange','volumechange'].forEach(ev=>v.addEventListener(ev,()=>{if(extras.length)syncExtras(true)}));
+v.addEventListener('seeked',()=>{if(extras.length)syncExtras(true)});
+['play','pause','ratechange','volumechange'].forEach(ev=>v.addEventListener(ev,()=>{if(extras.length)syncExtras(false)}));
 function clipDraw(){
   if(!clip.on)return;const d=v.duration;if(!d)return;
   const a=clip.s/d*100,b=clip.e/d*100;
-  const cr=$('#crange');cr.style.left=a+'%';cr.style.width=Math.max(0,b-a)+'%';
+  const l=$('#cdl'),r=$('#cdr');l.style.left='0';l.style.width=a+'%';r.style.left=b+'%';r.style.width=Math.max(0,100-b)+'%';
   $('#chs').style.left=a+'%';$('#che').style.left=b+'%';
   const ls=$('#cls'),le=$('#cle');ls.textContent=fmt3(clip.s);le.textContent=fmt3(clip.e);
   const W=prog.clientWidth,half=34;

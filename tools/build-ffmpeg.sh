@@ -89,13 +89,13 @@ cd ffmpeg
   --enable-ffnvcodec --enable-nvenc \
   --enable-decoder=h264,hevc,libdav1d,vp8,vp9,mpeg4,prores,mjpeg,aac,aac_latm,opus,mp3,ac3,eac3,flac,vorbis,pcm_s16le,pcm_s24le,pcm_s32le,pcm_f32le \
   --enable-demuxer=mov,matroska,avi,mpegts,flv,ogg,wav,lavfi \
-  --enable-muxer=mp4,mov,gif,null \
-  --enable-encoder=libx264,libx265,libsvtav1,h264_nvenc,hevc_nvenc,av1_nvenc,aac,gif,wrapped_avframe \
+  --enable-muxer=mp4,mov,gif,image2,null \
+  --enable-encoder=libx264,libx265,libsvtav1,h264_nvenc,hevc_nvenc,av1_nvenc,aac,gif,mjpeg,wrapped_avframe \
   --enable-parser=h264,hevc,av1,vp8,vp9,mpeg4video,aac,aac_latm,opus,mpegaudio,ac3,flac,vorbis \
   --enable-bsfs \
   --enable-protocol=file,pipe \
   --enable-indev=lavfi \
-  --enable-filter=scale,fps,format,split,palettegen,paletteuse,amix,aresample,aformat,amerge,pan,volume,null,anull,copy,setpts,asetpts,trim,atrim,color,anullsrc,aevalsrc \
+  --enable-filter=scale,fps,format,split,palettegen,paletteuse,amix,aresample,aformat,amerge,pan,volume,null,anull,copy,setpts,asetpts,trim,atrim,color,anullsrc,aevalsrc,tile,thumbnail \
   --extra-cflags="-I$P/include" --extra-ldflags="-L$P/lib -static" \
   --extra-libs="-lstdc++ -lpthread" >/tmp/ff-configure.log
 make -j$J >/dev/null && make install >/dev/null
