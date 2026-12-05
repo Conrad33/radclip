@@ -155,6 +155,25 @@ fn time_box(b: &[u8]) -> Option<(u64, u64)> {
     }
 }
 
+/// A track's name from udta/name, or a hdlr name that isn't a generic placeholder.
+fn track_name(trak: &[u8], mdia: &[u8]) -> Option<String> {
+    let clean = |b: &[u8]| {
+        let s = String::from_utf8_lossy(b).trim_matches(|c: char| c == '\0' || c.is_whitespace()).to_string();
+        (!s.is_empty()).then_some(s)
+    };
+    if let Some(n) = child(trak, b"udta").and_then(|u| child(u, b"name")).and_then(clean) {
+        return Some(n);
+    }
+    let h = child(mdia, b"hdlr")?;
+    let raw = h.get(24..)?;
+    // QuickTime stores a length-prefixed string, MP4 a null-terminated one
+    let raw = if !raw.is_empty() && raw[0] as usize == raw.len() - 1 { &raw[1..] } else { raw };
+    let n = clean(raw)?;
+    const GENERIC: &[&str] = &["SoundHandler", "VideoHandler", "SoundHandle", "VideoHandle", "Core Media Audio", "Core Media Video",
+        "Apple Sound Media Handler", "Apple Video Media Handler", "Mainconcept MP4 Sound Media Handler", "ISO Media file produced by Google Inc.", "L-SMASH Audio Handler", "GPAC ISO Audio Handler"];
+    (!GENERIC.iter().any(|g| n.eq_ignore_ascii_case(g)) && !n.to_ascii_lowercase().contains("handler")).then_some(n)
+}
+
 fn mp4(path: &str) -> Result<Probe, String> {
     let mut f = File::open(path).map_err(|e| e.to_string())?;
     let len = f.metadata().map_err(|e| e.to_string())?.len();
@@ -214,7 +233,7 @@ fn mp4(path: &str) -> Result<Probe, String> {
             .and_then(|s| s.get(12..16))
             .map(|c| String::from_utf8_lossy(c).to_string())
             .unwrap_or_default();
-        let mut ti = TrackInfo { codec: codec_name(&fourcc), ..Default::default() };
+        let mut ti = TrackInfo { codec: codec_name(&fourcc), name: track_name(trak, mdia), ..Default::default() };
         match handler {
             b"vide" => {
                 ti.kind = "Video".into();
