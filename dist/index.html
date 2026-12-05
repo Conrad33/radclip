@@ -83,6 +83,7 @@ kbd{font:500 12px/1 Roboto,sans-serif;background:var(--card);border-radius:4px;p
     <div class="top" id="title"></div>
     <div class="flash" id="flash"></div>
     <div class="osd" id="osd"></div>
+    <div class="ddm" id="ddpop" role="menu"></div>
     <div class="ytip" id="ytip" aria-hidden="true"><span id="ytt"></span><kbd id="ytk"></kbd></div>
     <div class="err" id="err" hidden>This file's format isn't supported.</div>
     <div class="empty-state">
@@ -136,8 +137,8 @@ kbd{font:500 12px/1 Roboto,sans-serif;background:var(--card);border-radius:4px;p
             <div class="g1"><div class="cbl" id="cfmtl">Format</div><div class="cseg" id="cfmt" role="radiogroup" aria-label="Format"><button data-f="h264">H.264</button><button data-f="hevc">HEVC</button><button data-f="av1">AV1</button><button data-f="gif">GIF</button></div></div>
           </div>
           <div class="cbrow">
-            <div class="g1"><div class="cbl">Resolution</div><div class="dd"><button class="ddb" id="cres"></button><div class="ddm" id="cresm"></div></div></div>
-            <div class="g1"><div class="cbl">Frame rate</div><div class="dd"><button class="ddb" id="cfps"></button><div class="ddm" id="cfpsm"></div></div></div>
+            <div class="g1"><div class="cbl">Resolution</div><div class="dd"><button class="ddb" id="cres" aria-haspopup="menu"></button></div></div>
+            <div class="g1"><div class="cbl">Frame rate</div><div class="dd"><button class="ddb" id="cfps" aria-haspopup="menu"></button></div></div>
           </div>
           <div id="caud"></div>
         </div>
@@ -215,7 +216,7 @@ kbd{font:500 12px/1 Roboto,sans-serif;background:var(--card);border-radius:4px;p
   .ddb{width:100%;height:40px;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:0 8px 0 12px;border-radius:10px;background:rgba(255,255,255,.08);font-size:14px;text-align:left;white-space:nowrap}
   .ddb svg{width:22px;height:22px;color:#b5b5b5;flex:none}
   .ddb span{overflow:hidden;text-overflow:ellipsis}
-  .ddm{display:none;position:absolute;left:0;right:0;bottom:46px;z-index:6;background:#282828;border-radius:12px;padding:6px 0;box-shadow:0 8px 24px rgba(0,0,0,.5);max-height:260px;overflow:auto}
+  .ddm{display:none;position:absolute;left:0;top:0;z-index:9;box-sizing:border-box;background:#282828;border-radius:12px;padding:6px 0;box-shadow:0 8px 24px rgba(0,0,0,.5);overflow:auto;cursor:auto}
   .ddm.on{display:block}
   .ddm button{display:block;width:100%;text-align:left;padding:8px 14px 8px 32px;font-size:14px;position:relative;white-space:nowrap}
   .ddm button:hover{background:rgba(255,255,255,.1)}
@@ -693,13 +694,23 @@ function plan(){
   }else h=Math.min(+resSel,src.h);
   return {fmt,h,f,est:maxB*0.96,mb,maxB,warn:h<480,warnF:false,ok:maxB>0&&vk>=60};
 }
+const ddOpts={};let ddFor=null;
 function setDd(id,opts,val){
-  const b=$('#'+id),m=$('#'+id+'m');
   const c=opts.find(o=>o[0]===val)||opts[0];
-  b.innerHTML=`<span>${esc(c[1])}</span>`+icon('down');
-  m.innerHTML=opts.map(o=>`<button data-v="${esc(o[0])}" class="${o[0]===c[0]?'on':''}">${esc(o[1])}</button>`).join('');
+  ddOpts[id]={opts,val:c[0]};
+  $('#'+id).innerHTML=`<span>${esc(c[1])}</span>`+icon('down');
 }
-function closeDd(){document.querySelectorAll('.ddm.on').forEach(m=>m.classList.remove('on'))}
+function openDd(id,key){
+  const m=$('#ddpop'),b=$('#'+id),o=ddOpts[id];if(!o)return;
+  ddFor=key;
+  m.innerHTML=o.opts.map(x=>`<button role="menuitemradio" aria-checked="${x[0]===o.val}" data-v="${esc(x[0])}" class="${x[0]===o.val?'on':''}">${esc(x[1])}</button>`).join('');
+  const pr=P.getBoundingClientRect(),r=b.getBoundingClientRect();
+  const above=r.top-pr.top-12,below=pr.bottom-r.bottom-12,up=above>below;
+  m.style.width=r.width+'px';m.style.maxHeight=Math.max(120,up?above:below)+'px';m.classList.add('on');
+  const h=m.offsetHeight;
+  m.style.transform=`translate(${r.left-pr.left}px,${up?r.top-pr.top-6-h:r.bottom-pr.top+6}px)`;
+}
+function closeDd(){ddFor=null;$('#ddpop').classList.remove('on')}
 function renderAud(fmt){
   const box=$('#caud'),a=audTracks(),sel=clip.aSel||[];
   if(fmt==='gif'||!a.length){box.innerHTML='';return}
@@ -851,10 +862,11 @@ $('#cfmt').onclick=e=>{const b=e.target.closest('[data-f]');if(!b)return;S.set('
 $('#cmb').addEventListener('input',e=>{const n=parseFloat(e.target.value.replace(',','.'));if(n>0)S.set('clipMb',n);clipRender()});
 $('#cmb').addEventListener('keydown',e=>{if(e.key==='Escape'||e.key==='Enter'){e.stopPropagation();e.target.blur()}});
 [['cres','clipRes'],['cfps','clipFps']].forEach(([id,key])=>{
-  $('#'+id).onclick=e=>{e.stopPropagation();const m=$('#'+id+'m'),was=m.classList.contains('on');closeDd();if(!was)m.classList.add('on')};
-  $('#'+id+'m').onclick=e=>{const b=e.target.closest('[data-v]');if(!b)return;S.set(key,b.dataset.v);closeDd();clipRender()};
+  $('#'+id).onclick=e=>{e.stopPropagation();const was=ddFor===key;closeDd();if(!was)openDd(id,key)};
 });
-document.addEventListener('click',e=>{if(!e.target.closest('.dd'))closeDd()});
+$('#ddpop').onclick=e=>{e.stopPropagation();const b=e.target.closest('[data-v]');if(!b||!ddFor)return;S.set(ddFor,b.dataset.v);closeDd();clipRender()};
+document.addEventListener('click',e=>{if(!e.target.closest('.dd,#ddpop'))closeDd()});
+cbox.addEventListener('scroll',closeDd);addEventListener('resize',closeDd);
 $('#caud').addEventListener('change',e=>{
   const t=e.target;
   if(t.id==='caud1')clip.aSel=t.checked?[0]:[];
@@ -915,7 +927,7 @@ document.addEventListener('keydown',e=>{
     case 'c':clipOpen();break;
     case '[':clipSet('s');break;
     case ']':clipSet('e');break;
-    case 'Escape':if(smenu.classList.contains('on'))smenu.classList.remove('on');else if(document.querySelector('.ddm.on'))closeDd();else if(!infop.hidden)showInfo(false);else if(clip.on&&!clip.busy)clipOpen(false);else if($('#app').classList.contains('showside'))side(false);else if(fsOn)fullscreen(false);else h=false;break;
+    case 'Escape':if(smenu.classList.contains('on'))smenu.classList.remove('on');else if(ddFor)closeDd();else if(!infop.hidden)showInfo(false);else if(clip.on&&!clip.busy)clipOpen(false);else if($('#app').classList.contains('showside'))side(false);else if(fsOn)fullscreen(false);else h=false;break;
     default:if(/^[0-9]$/.test(k)&&isFinite(v.duration))seekTo(v.duration*(+k)/10);else h=false;
   }
   if(h){e.preventDefault();idleKick()}
