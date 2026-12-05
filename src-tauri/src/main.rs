@@ -119,6 +119,11 @@ fn show_in_folder(path: String) -> Result<(), String> {
 }
 
 #[tauri::command]
+fn save_clip(from: String, to: String) -> Result<(), String> {
+    clip::save_clip(&from, &to)
+}
+
+#[tauri::command]
 fn copy_file(path: String) -> Result<(), String> {
     clip::copy_file(&path)
 }
@@ -141,7 +146,7 @@ fn main() {
         }))
         .plugin(tauri_plugin_dialog::init())
         .manage(clip::ClipState::default())
-        .invoke_handler(tauri::generate_handler![open_target, initial_path, probe_file, clip_encoders, clip_export, clip_cancel, show_in_folder, copy_file])
+        .invoke_handler(tauri::generate_handler![open_target, initial_path, probe_file, clip_encoders, clip_export, clip_cancel, show_in_folder, copy_file, save_clip])
         .run(tauri::generate_context!())
         .expect("error while running Frame Player");
 }

@@ -115,8 +115,31 @@ pub fn encoders() -> Encoders {
         .clone()
 }
 
+fn clip_dir() -> PathBuf {
+    std::env::temp_dir().join("Frame Player Clips")
+}
+
+/// Removes finished clips older than a day from the temp folder.
+fn clean_clip_dir() {
+    let Ok(rd) = std::fs::read_dir(clip_dir()) else { return };
+    let day = std::time::Duration::from_secs(24 * 3600);
+    for e in rd.flatten() {
+        let old = e
+            .metadata()
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.elapsed().ok())
+            .map(|age| age > day)
+            .unwrap_or(false);
+        if old {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
+}
+
 fn output_path(src: &Path, ext: &str) -> PathBuf {
-    let dir = src.parent().map(Path::to_path_buf).unwrap_or_default();
+    let dir = clip_dir();
+    let _ = std::fs::create_dir_all(&dir);
     let stem = src.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "clip".into());
     let mut p = dir.join(format!("{stem}_clip.{ext}"));
     let mut n = 2;
@@ -202,6 +225,7 @@ impl ClipState {
             return Err("Enter a size above 0 MB".into());
         }
         let target = (o.max_mb * 1_000_000.0) as u64;
+        clean_clip_dir();
         let gif = o.format == "gif";
         let out = output_path(&src, if gif { "gif" } else { "mp4" });
         let part = out.with_extension(if gif { "gif.part" } else { "mp4.part" });
@@ -368,6 +392,14 @@ fn nvenc(name: &str, kbps: u64) -> Vec<String> {
         "-maxrate".into(), format!("{}k", kbps * 5 / 4),
         "-bufsize".into(), format!("{}k", kbps * 2),
     ]
+}
+
+/// Copies a finished clip from the temp folder to where the user chose.
+pub fn save_clip(from: &str, to: &str) -> Result<(), String> {
+    if Path::new(from).parent() != Some(clip_dir().as_path()) {
+        return Err("Not a clip".into());
+    }
+    std::fs::copy(from, to).map(|_| ()).map_err(|e| format!("Couldn't save: {e}"))
 }
 
 pub fn show_in_folder(path: &str) -> Result<(), String> {
