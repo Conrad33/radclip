@@ -1,14 +1,14 @@
 Unicode true
 !include "MUI2.nsh"
 
-!define APP "Frame Player"
-!define VERSION "1.11.1"
-!define EXE "Frame Player.exe"
-!define PROGID "FramePlayer.Video"
-!define UNKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\FramePlayer"
+!define APP "RadClip"
+!define VERSION "1.12.0"
+!define EXE "RadClip.exe"
+!define PROGID "RadClip.Video"
+!define UNKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\RadClip"
 
 Name "${APP}"
-OutFile "Frame-Player-Setup-${VERSION}.exe"
+OutFile "RadClip-Setup-${VERSION}.exe"
 InstallDir "$LOCALAPPDATA\Programs\${APP}"
 RequestExecutionLevel user
 SetCompressor /SOLID lzma
@@ -37,7 +37,34 @@ VIAddVersionKey "LegalCopyright" " "
 !macro Assoc EXT
   WriteRegStr HKCU "Software\Classes\.${EXT}\OpenWithProgids" "${PROGID}" ""
   WriteRegStr HKCU "Software\Classes\Applications\${EXE}\SupportedTypes" ".${EXT}" ""
-  WriteRegStr HKCU "Software\FramePlayer\Capabilities\FileAssociations" ".${EXT}" "${PROGID}"
+  WriteRegStr HKCU "Software\RadClip\Capabilities\FileAssociations" ".${EXT}" "${PROGID}"
+!macroend
+
+; the app used to be called Frame Player: take that install away so there aren't two
+!macro OldUnassoc EXT
+  DeleteRegValue HKCU "Software\Classes\.${EXT}\OpenWithProgids" "FramePlayer.Video"
+!macroend
+!macro RemoveOldFramePlayer
+  nsExec::Exec 'taskkill /F /IM "Frame Player.exe"'
+  nsExec::Exec `powershell -NoProfile -NonInteractive -Command "Get-Process ffmpeg -EA 0 | ? Path -eq '$LOCALAPPDATA\Programs\Frame Player\ffmpeg.exe' | Stop-Process -Force"`
+  Sleep 300
+  Delete "$LOCALAPPDATA\Programs\Frame Player\Frame Player.exe"
+  Delete "$LOCALAPPDATA\Programs\Frame Player\WebView2Loader.dll"
+  Delete "$LOCALAPPDATA\Programs\Frame Player\ffmpeg.exe"
+  Delete "$LOCALAPPDATA\Programs\Frame Player\Uninstall.exe"
+  RMDir "$LOCALAPPDATA\Programs\Frame Player"
+  Delete "$SMPROGRAMS\Frame Player.lnk"
+  !insertmacro OldUnassoc mp4
+  !insertmacro OldUnassoc m4v
+  !insertmacro OldUnassoc mkv
+  !insertmacro OldUnassoc webm
+  !insertmacro OldUnassoc mov
+  !insertmacro OldUnassoc ogv
+  DeleteRegKey HKCU "Software\Classes\FramePlayer.Video"
+  DeleteRegKey HKCU "Software\Classes\Applications\Frame Player.exe"
+  DeleteRegKey HKCU "Software\FramePlayer"
+  DeleteRegValue HKCU "Software\RegisteredApplications" "Frame Player"
+  DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\FramePlayer"
 !macroend
 
 !macro Unassoc EXT
@@ -45,11 +72,11 @@ VIAddVersionKey "LegalCopyright" " "
 !macroend
 
 Section
+  !insertmacro RemoveOldFramePlayer
   nsExec::Exec 'taskkill /F /IM "${EXE}"'
   ; also end this app's own ffmpeg (only the copy in the install folder) so it can be replaced
   nsExec::Exec `powershell -NoProfile -NonInteractive -Command "Get-Process ffmpeg -EA 0 | ? Path -eq '$INSTDIR\ffmpeg.exe' | Stop-Process -Force"`
   Sleep 400
-  Sleep 300
 
   SetOutPath "$INSTDIR"
   File "${EXE}"
@@ -65,9 +92,9 @@ Section
   WriteRegStr HKCU "Software\Classes\Applications\${EXE}" "FriendlyAppName" "${APP}"
   WriteRegStr HKCU "Software\Classes\Applications\${EXE}\shell\open\command" "" '"$INSTDIR\${EXE}" "%1"'
 
-  WriteRegStr HKCU "Software\FramePlayer\Capabilities" "ApplicationName" "${APP}"
-  WriteRegStr HKCU "Software\FramePlayer\Capabilities" "ApplicationDescription" "Video player"
-  WriteRegStr HKCU "Software\RegisteredApplications" "${APP}" "Software\FramePlayer\Capabilities"
+  WriteRegStr HKCU "Software\RadClip\Capabilities" "ApplicationName" "${APP}"
+  WriteRegStr HKCU "Software\RadClip\Capabilities" "ApplicationDescription" "Video player"
+  WriteRegStr HKCU "Software\RegisteredApplications" "${APP}" "Software\RadClip\Capabilities"
 
   !insertmacro Assoc mp4
   !insertmacro Assoc m4v
@@ -94,7 +121,6 @@ Section "Uninstall"
   ; also end this app's own ffmpeg (only the copy in the install folder) so it can be replaced
   nsExec::Exec `powershell -NoProfile -NonInteractive -Command "Get-Process ffmpeg -EA 0 | ? Path -eq '$INSTDIR\ffmpeg.exe' | Stop-Process -Force"`
   Sleep 400
-  Sleep 300
 
   Delete "$INSTDIR\${EXE}"
   Delete "$INSTDIR\WebView2Loader.dll"
@@ -111,7 +137,7 @@ Section "Uninstall"
   !insertmacro Unassoc ogv
   DeleteRegKey HKCU "Software\Classes\${PROGID}"
   DeleteRegKey HKCU "Software\Classes\Applications\${EXE}"
-  DeleteRegKey HKCU "Software\FramePlayer"
+  DeleteRegKey HKCU "Software\RadClip"
   DeleteRegValue HKCU "Software\RegisteredApplications" "${APP}"
   DeleteRegKey HKCU "${UNKEY}"
 

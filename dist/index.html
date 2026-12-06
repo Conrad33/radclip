@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Frame Player</title>
+<title>RadClip</title>
 <style>
 :root{color-scheme:dark;--bg:#0f0f0f;--card:#272727;--card2:#3a3a3a;--ink:#f1f1f1;--mute:#aaa;--red:#f00}
 *{box-sizing:border-box;min-width:0}
@@ -451,7 +451,7 @@ function load(i,play=true){
   P.classList.remove('empty');$('#err').hidden=true;
   v.defaultPlaybackRate=rate;v.src=T.core.convertFileSrc(f.path);v.playbackRate=rate;
   if(play)v.play().catch(()=>{});
-  $('#title').textContent=f.name;document.title=f.name+' - Frame Player';win.setTitle(f.name+' - Frame Player').catch(()=>{});
+  $('#title').textContent=f.name;document.title=f.name+' - RadClip';win.setTitle(f.name+' - RadClip').catch(()=>{});
   renderList();btnState();ui();
   probe=null;probeFor=null;if(!infop.hidden){renderInfo();loadProbe().then(renderInfo)}
   clipFileChanged();
@@ -1053,7 +1053,7 @@ function clipRender(){
     renderAud(pl.fmt);
   }
   // result, or an error in its place
-  const noFf=clip.enc&&!clip.enc.ffmpeg,err=noFf?["Can't export",'ffmpeg.exe missing · reinstall Frame Player']:clip.err;
+  const noFf=clip.enc&&!clip.enc.ffmpeg,err=noFf?["Can't export",'ffmpeg.exe missing · reinstall RadClip']:clip.err;
   $('#cerr').hidden=!err;$('#cresult').hidden=!!err;
   if(err){$('#cerrt').textContent=err[0];$('#cerrs').textContent=err[1]}
   $('#crbig').textContent=`${pl.h}p · ${fpsStr(pl.f)} fps`;

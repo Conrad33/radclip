@@ -155,7 +155,7 @@ pub fn encoders() -> Encoders {
 }
 
 fn clip_dir() -> PathBuf {
-    std::env::temp_dir().join("Frame Player Clips")
+    std::env::temp_dir().join("RadClip Clips")
 }
 
 /// Removes finished clips older than a day from the temp folder.

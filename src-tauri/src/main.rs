@@ -197,7 +197,33 @@ fn initial_path() -> Option<String> {
     path_arg(&std::env::args().collect::<Vec<_>>())
 }
 
+/// The app used to be called Frame Player. Its settings live in WebView2's data folder, which is named
+/// after the app identifier, so on the first run under the new name copy the old folder across.
+#[cfg(windows)]
+fn migrate_old_settings() {
+    fn copy_dir(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
+        std::fs::create_dir_all(to)?;
+        for e in std::fs::read_dir(from)? {
+            let e = e?;
+            let t = to.join(e.file_name());
+            if e.file_type()?.is_dir() {
+                copy_dir(&e.path(), &t)?;
+            } else {
+                let _ = std::fs::copy(e.path(), t);
+            }
+        }
+        Ok(())
+    }
+    let Some(base) = std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from) else { return };
+    let (old, new) = (base.join("com.conrad.frameplayer"), base.join("com.conrad.radclip"));
+    if old.is_dir() && !new.exists() {
+        let _ = copy_dir(&old, &new);
+    }
+}
+
 fn main() {
+    #[cfg(windows)]
+    migrate_old_settings();
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
             if let Some(p) = path_arg(&args) {
@@ -212,5 +238,5 @@ fn main() {
         .manage(clip::ClipState::default())
         .invoke_handler(tauri::generate_handler![open_target, initial_path, probe_file, clip_encoders, clip_export, clip_cancel, show_in_folder, copy_file, save_clip, thumbs, frame_times, clipboard_text, save_frame])
         .run(tauri::generate_context!())
-        .expect("error while running Frame Player");
+        .expect("error while running RadClip");
 }

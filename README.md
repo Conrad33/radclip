@@ -1,4 +1,4 @@
-# Frame Player
+# RadClip
 
 A lightweight Windows video player with frame-by-frame stepping, built with Tauri.
 
@@ -17,7 +17,7 @@ cd src-tauri
 cargo build --release
 ```
 
-On Windows this produces `src-tauri/target/release/frame-player.exe`. Ship it alongside `WebView2Loader.dll` (from the `webview2-com-sys` crate) if building for the GNU target.
+On Windows this produces `src-tauri/target/release/radclip.exe`. Ship it alongside `WebView2Loader.dll` (from the `webview2-com-sys` crate) if building for the GNU target.
 
 ## ffmpeg
 
@@ -25,7 +25,7 @@ The clip tool runs a trimmed static `ffmpeg.exe` that sits next to the app. `too
 
 ## Installer
 
-The installer is built with NSIS. Put `Frame Player.exe`, `WebView2Loader.dll` and `ffmpeg.exe` in `installer/`, then:
+The installer is built with NSIS. Put `RadClip.exe`, `WebView2Loader.dll` and `ffmpeg.exe` in `installer/`, then:
 
 ```sh
 makensis installer/installer.nsi

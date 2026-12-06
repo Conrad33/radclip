@@ -1,12 +1,12 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Frame Player",
-  "version": "1.11.1",
-  "identifier": "com.conrad.frameplayer",
+  "productName": "RadClip",
+  "version": "1.12.0",
+  "identifier": "com.conrad.radclip",
   "build": { "frontendDist": "../dist" },
   "app": {
     "withGlobalTauri": true,
-    "windows": [{ "label": "main", "title": "Frame Player", "width": 1280, "height": 800, "minWidth": 480, "minHeight": 320, "backgroundColor": "#0f0f0f", "decorations": false, "shadow": true, "additionalBrowserArgs": "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --enable-blink-features=AudioVideoTracks" }],
+    "windows": [{ "label": "main", "title": "RadClip", "width": 1280, "height": 800, "minWidth": 480, "minHeight": 320, "backgroundColor": "#0f0f0f", "decorations": false, "shadow": true, "additionalBrowserArgs": "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --enable-blink-features=AudioVideoTracks" }],
     "security": { "csp": null, "assetProtocol": { "enable": true, "scope": [] } }
   },
   "bundle": { "active": false, "icon": ["icons/32x32.png", "icons/128x128.png", "icons/icon.png", "icons/icon.ico"] }
