@@ -14,6 +14,8 @@ button:disabled{opacity:.35;cursor:default}
 svg{fill:currentColor}
 kbd{font:500 12px/1 Roboto,sans-serif;background:var(--card);border-radius:4px;padding:3px 6px;margin-right:4px}
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+/* the working bar is a status indicator, so it keeps moving (slower) even with animations off */
+@media (prefers-reduced-motion:reduce){.cbbar.ind i{animation:ind 1.8s ease-in-out infinite!important}}
 </style>
 </head>
 <body>

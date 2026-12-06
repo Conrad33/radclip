@@ -2,7 +2,7 @@
 //! of a video so the result fits under a target size.
 
 use serde::{Deserialize, Serialize};
-use std::io::{BufRead, BufReader, Read};
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -194,10 +194,32 @@ fn fmt_t(t: f64) -> String {
 }
 
 impl ClipState {
-    fn run(&self, app: &AppHandle, args: Vec<String>, dur: f64, attempt: u32) -> Result<(), String> {
+    /// Run one ffmpeg pass, reporting progress. For a GIF (`gif` true), ffmpeg first reads the whole clip
+    /// to build the palette and only then writes frames, so per-frame log lines from a `showinfo` branch
+    /// report that first phase (0-60%) and the output time reports the writing phase (60-100%).
+    fn run(&self, app: &AppHandle, mut args: Vec<String>, dur: f64, attempt: u32, gif: bool) -> Result<(), String> {
         if self.cancelled.load(Ordering::SeqCst) {
             return Err("cancelled".into());
         }
+        // start every pass (and every fit-to-size retry) from an empty bar
+        let _ = app.emit("clip-progress", Progress { pct: 0.0, attempt });
+        if gif {
+            if let Some(i) = args.iter().position(|a| a == "error") {
+                args[i] = "info".into();
+            }
+        }
+        let best = std::sync::Arc::new(Mutex::new(0.0f64));
+        let report = {
+            let app = app.clone();
+            let best = best.clone();
+            move |pct: f64| {
+                let mut b = best.lock().unwrap();
+                if pct > *b + 0.004 {
+                    *b = pct;
+                    let _ = app.emit("clip-progress", Progress { pct, attempt });
+                }
+            }
+        };
         let mut child = command()
             .args(&args)
             .stdin(Stdio::null())
@@ -210,10 +232,25 @@ impl ClipState {
         let mut stderr = child.stderr.take();
         *self.child.lock().unwrap() = Some(child);
 
+        let err_report = report.clone();
         let err_reader = std::thread::spawn(move || {
             let mut s = String::new();
-            if let Some(e) = stderr.as_mut() {
-                let _ = e.read_to_string(&mut s);
+            if let Some(e) = stderr.take() {
+                for line in BufReader::new(e).lines().map_while(Result::ok) {
+                    if gif {
+                        if line.contains("Parsed_showinfo") {
+                            if let Some(t) = line.split("pts_time:").nth(1).and_then(|x| x.split_whitespace().next()).and_then(|x| x.parse::<f64>().ok()) {
+                                err_report(0.6 * (t / dur).clamp(0.0, 1.0));
+                            }
+                            continue;
+                        }
+                        if line.starts_with(' ') || line.starts_with("Input #") || line.starts_with("Output #") || line.starts_with("Stream mapping") || line.starts_with("Press [q]") {
+                            continue;
+                        }
+                    }
+                    s.push_str(&line);
+                    s.push('\n');
+                }
             }
             s
         });
@@ -222,7 +259,11 @@ impl ClipState {
                 if let Some(v) = line.strip_prefix("out_time_us=").or_else(|| line.strip_prefix("out_time_ms=")) {
                     if let Ok(us) = v.trim().parse::<f64>() {
                         let pct = (us / 1e6 / dur).clamp(0.0, 1.0);
-                        let _ = app.emit("clip-progress", Progress { pct, attempt });
+                        if !gif {
+                            report(pct);
+                        } else if pct > 0.0 {
+                            report(0.6 + 0.4 * pct);
+                        }
                     }
                 }
             }
@@ -293,7 +334,8 @@ impl ClipState {
             .iter()
             .map(|s| s.to_string())
             .collect();
-        a.extend(["-ss".into(), fmt_t(o.start), "-i".into(), o.path.clone(), "-t".into(), fmt_t(dur)]);
+        // -t before -i limits reading, so nothing past the clip is decoded (the GIF palette pass would otherwise read to the end of the file)
+        a.extend(["-ss".into(), fmt_t(o.start), "-t".into(), fmt_t(dur), "-i".into(), o.path.clone()]);
         a
     }
 
@@ -361,7 +403,7 @@ impl ClipState {
             a.extend(sv(&["-movflags", "+faststart", "-f", "mp4"]));
             a.push(part.to_string_lossy().into_owned());
 
-            self.run(app, a, dur, attempt)?;
+            self.run(app, a, dur, attempt, false)?;
             let size = std::fs::metadata(part).map(|m| m.len()).unwrap_or(0);
             if size <= target || attempt == 3 {
                 if size > target {
@@ -385,7 +427,7 @@ impl ClipState {
             a.extend([
                 "-filter_complex".into(),
                 format!(
-                    "[0:v:0]fps={fps},scale=-2:{h}:flags=lanczos,split[a][b];[a]palettegen=max_colors=256:stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=4:diff_mode=rectangle[out]"
+                    "[0:v:0]fps={fps},scale=-2:{h}:flags=lanczos,split=3[a][b][c];[a]palettegen=max_colors=256:stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=4:diff_mode=rectangle[out];[c]showinfo,nullsink"
                 ),
                 "-map".into(),
                 "[out]".into(),
@@ -396,7 +438,7 @@ impl ClipState {
                 "gif".into(),
                 part.to_string_lossy().into_owned(),
             ]);
-            self.run(app, a, dur, attempt)?;
+            self.run(app, a, dur, attempt, true)?;
             let size = std::fs::metadata(part).map(|m| m.len()).unwrap_or(0);
             if size <= target {
                 return Ok(());
