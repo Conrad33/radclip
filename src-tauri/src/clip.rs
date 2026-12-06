@@ -438,15 +438,17 @@ impl ClipState {
                 let mut p1 = head(false);
                 p1.extend(enc_args(1));
                 p1.extend(sv(&["-f", "null", null]));
-                self.run(app, p1, dur, attempt, false, (0.0, 0.35), Some(&dir))?;
-                let mut p2 = head(true);
-                p2.extend(enc_args(2));
-                tail(&mut p2);
-                let r2 = self.run(app, p2, dur, attempt, false, (0.35, 1.0), Some(&dir));
-                for f in ["fp2pass-0.log", "fp2pass-0.log.mbtree", "fp2pass.log", "fp2pass.log.cutree"] {
+                let res = self.run(app, p1, dur, attempt, false, (0.0, 0.35), Some(&dir)).and_then(|_| {
+                    let mut p2 = head(true);
+                    p2.extend(enc_args(2));
+                    tail(&mut p2);
+                    self.run(app, p2, dur, attempt, false, (0.35, 1.0), Some(&dir))
+                });
+                // the stats files go whether it finished, failed or was cancelled
+                for f in ["fp2pass-0.log", "fp2pass-0.log.mbtree", "fp2pass-0.log.temp", "fp2pass.log", "fp2pass.log.cutree", "fp2pass.log.temp"] {
                     let _ = std::fs::remove_file(dir.join(f));
                 }
-                r2?;
+                res?;
             } else {
                 let mut a = head(true);
                 match o.format.as_str() {
