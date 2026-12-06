@@ -950,7 +950,7 @@ function clipRender(){
   if(!clip.busy)$('#cbdone').hidden=true;
   const pl=plan(),src=clipSrc();
   const len=clip.e-clip.s;
-  $('#crng').textContent=`${fmt3(clip.s)} – ${fmt3(clip.e)} · ${len<60?len.toFixed(1)+' s':fmt3(len)}`;
+  $('#crng').textContent=len<60?len.toFixed(1)+' s':fmt3(len);
   const sc=src.codec.replace(' (AVC)','').replace('H.265 (HEVC)','HEVC');
   $('#cfmtl').textContent='Format'+(sc?' · source is '+sc:'');
   document.querySelectorAll('#cfmt button').forEach(b=>{const on=b.dataset.f===pl.fmt;b.classList.toggle('on',on);b.setAttribute('role','radio');b.setAttribute('aria-checked',on)});
