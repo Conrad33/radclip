@@ -95,7 +95,7 @@ cd ffmpeg
   --enable-bsfs \
   --enable-protocol=file,pipe \
   --enable-indev=lavfi \
-  --enable-filter=scale,fps,format,split,palettegen,paletteuse,amix,aresample,aformat,amerge,pan,volume,null,anull,copy,setpts,asetpts,trim,atrim,color,anullsrc,aevalsrc,tile,thumbnail \
+  --enable-filter=scale,fps,format,split,palettegen,paletteuse,amix,aresample,aformat,amerge,pan,volume,null,anull,copy,setpts,asetpts,trim,atrim,color,anullsrc,aevalsrc,tile,thumbnail,showinfo,nullsink \
   --extra-cflags="-I$P/include" --extra-ldflags="-L$P/lib -static" \
   --extra-libs="-lstdc++ -lpthread" >/tmp/ff-configure.log
 make -j$J >/dev/null && make install >/dev/null
