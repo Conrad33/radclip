@@ -1,37 +1,32 @@
+<img src="src-tauri/icons/128x128.png" width="72" align="left" alt="">
+
 # RadClip
 
-A lightweight Windows video player with frame-by-frame stepping, built with Tauri.
+A video player for Windows with a YouTube-style interface and a clip tool that exports under a size limit. Made for game replays (OBS, NVIDIA), works with any video.
 
-- Plays a folder of videos in order, with previous/next and an up-next list
-- Frame stepping (`,` / `.`, hold to keep stepping), exact even on variable-frame-rate recordings
-- Video info panel (`i`): codecs, resolution, frame rate, audio tracks, bitrate
-- Clip tool (`c`): trim on the timeline and export under a max size (or with no limit). Auto picks resolution and frame rate for the size; Customize lets you choose H.264, HEVC, AV1 or GIF, resolution, frame rate and audio tracks. Exports fit the size on the first try (two-pass on the CPU, capped bitrate on NVENC). Uses NVENC when an NVIDIA GPU is present
-- Opens files from Explorer and registers as a video player
+**[Download the latest version](https://github.com/Conrad33/radclip/releases/latest)** (Windows 10 and 11, 64-bit)
 
-## Build
+![RadClip playing a video](docs/player.png)
 
-Requires Rust and the Tauri 2 prerequisites.
+## Features
 
-```sh
-cd src-tauri
-cargo build --release
-```
+- **Familiar player.** YouTube-style controls, timeline previews, speed control, full screen, and a list of the other videos in the folder with autoplay.
+- **Clip tool** (`C`). Mark a range on the timeline, type a max size (or leave it empty for no limit) and export. RadClip picks the resolution and frame rate that fit. Open Customize to choose the format (H.264, HEVC, AV1 or GIF), resolution, frame rate and audio tracks. Exports fit the size on the first try, using your NVIDIA GPU when there is one. Copy the result straight to the clipboard to paste into Discord.
+- **Frame stepping** (`,` and `.`, hold to keep going). Exact even on variable frame rate recordings.
+- **Video info** (`I`). Resolution, codecs, bitrate, audio tracks and the current frame number.
+- **Updates itself.** Checks GitHub once a day (you can turn it off in About) and installs signed updates.
 
-On Windows this produces `src-tauri/target/release/radclip.exe`. Ship it alongside `WebView2Loader.dll` (from the `webview2-com-sys` crate) if building for the GNU target.
+| Clip tool | Customize |
+| --- | --- |
+| ![Clip tool](docs/clip.png) | ![Clip tool customize](docs/clip-custom.png) |
+| **Video info** | **Up next** |
+| ![Video info](docs/info.png) | ![Up next list](docs/upnext.png) |
 
-## ffmpeg
+## Installing
 
-The clip tool runs a trimmed static `ffmpeg.exe` that sits next to the app. `tools/build-ffmpeg.sh` cross-compiles it on Linux with MinGW (x264, x265, SVT-AV1, dav1d, NVENC, AAC and the filters the app uses only). Copy the result to `installer/`.
+Download `RadClip-Setup-x.y.z.exe` from the [latest release](https://github.com/Conrad33/radclip/releases/latest) and run it. It installs for your user only (no admin needed) and adds RadClip to Default apps, so you can make it your video player in Windows Settings → Default apps.
 
-## Installer
-
-The installer is built with NSIS. Put `RadClip.exe`, `WebView2Loader.dll` and `ffmpeg.exe` in `installer/`, then:
-
-```sh
-makensis installer/installer.nsi
-```
-
-It installs per user (no admin), adds a Start menu shortcut and an uninstall entry, and registers .mp4, .m4v, .mkv, .webm, .mov and .ogv so the player can be picked in Default apps.
+The installer isn't code-signed yet, so Windows may show "Windows protected your PC". Click **More info → Run anyway**.
 
 ## Keyboard
 
@@ -48,3 +43,22 @@ It installs per user (no admin), adds a Start menu shortcut and an uninstall ent
 | I | Video info |
 | F | Full screen |
 | M | Mute |
+
+## Building
+
+Requires Rust and the Tauri 2 prerequisites.
+
+```sh
+cd src-tauri
+cargo build --release
+```
+
+This produces `src-tauri/target/release/radclip.exe`. Ship it with `WebView2Loader.dll` (from the `webview2-com-sys` crate) if building for the GNU target.
+
+The clip tool runs a trimmed static `ffmpeg.exe` next to the app. `tools/build-ffmpeg.sh` cross-compiles it on Linux with MinGW (x264, x265, SVT-AV1, dav1d, NVENC, AAC and only the filters the app uses).
+
+The installer is built with NSIS: put `RadClip.exe`, `WebView2Loader.dll`, `ffmpeg.exe` and the three licence files in `installer/`, then run `makensis installer/installer.nsi`. Release installers are signed with an Ed25519 key (`<installer>.sig`), and the app only installs updates whose signature matches.
+
+## Licence
+
+RadClip is MIT licensed, see [LICENSE](LICENSE). The bundled ffmpeg is GPLv3; its full source and build script are attached to every release as `radclip-ffmpeg-sources.tar.xz`. See [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt) for everything else.

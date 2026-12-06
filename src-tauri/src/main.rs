@@ -2,6 +2,7 @@
 
 mod clip;
 mod probe;
+mod update;
 
 use std::path::{Path, PathBuf};
 use tauri::{Emitter, Manager};
@@ -197,6 +198,47 @@ fn initial_path() -> Option<String> {
     path_arg(&std::env::args().collect::<Vec<_>>())
 }
 
+#[tauri::command]
+fn app_version() -> &'static str {
+    env!("CARGO_PKG_VERSION")
+}
+
+#[tauri::command]
+async fn check_update() -> Result<Option<update::UpdateInfo>, String> {
+    tauri::async_runtime::spawn_blocking(update::check).await.map_err(|e| e.to_string())?
+}
+
+/// Downloads and verifies the update, starts its installer, then closes the app so it can be replaced.
+#[tauri::command]
+async fn install_update(app: tauri::AppHandle, info: update::UpdateInfo) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || update::install(&info)).await.map_err(|e| e.to_string())??;
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        app.exit(0);
+    });
+    Ok(())
+}
+
+/// Opens the project page or the licence notices that ship next to the exe. Nothing else.
+#[tauri::command]
+fn open_external(what: String) -> Result<(), String> {
+    let target = match what.as_str() {
+        "github" => "https://github.com/Conrad33/radclip".to_string(),
+        "releases" => "https://github.com/Conrad33/radclip/releases".to_string(),
+        "notices" => std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(|d| d.join("THIRD-PARTY-NOTICES.txt")))
+            .map(|p| p.to_string_lossy().into_owned())
+            .ok_or("Not found")?,
+        _ => return Err("Not allowed".into()),
+    };
+    std::process::Command::new(if cfg!(windows) { "explorer.exe" } else { "xdg-open" })
+        .arg(target)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
 /// The app used to be called Frame Player. Its settings live in WebView2's data folder, which is named
 /// after the app identifier, so on the first run under the new name copy the old folder across.
 #[cfg(windows)]
@@ -236,7 +278,7 @@ fn main() {
         }))
         .plugin(tauri_plugin_dialog::init())
         .manage(clip::ClipState::default())
-        .invoke_handler(tauri::generate_handler![open_target, initial_path, probe_file, clip_encoders, clip_export, clip_cancel, show_in_folder, copy_file, save_clip, thumbs, frame_times, clipboard_text, save_frame])
+        .invoke_handler(tauri::generate_handler![open_target, initial_path, probe_file, clip_encoders, clip_export, clip_cancel, show_in_folder, copy_file, save_clip, thumbs, frame_times, clipboard_text, save_frame, app_version, check_update, install_update, open_external])
         .run(tauri::generate_context!())
         .expect("error while running RadClip");
 }

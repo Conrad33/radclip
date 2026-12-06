@@ -2,7 +2,7 @@ Unicode true
 !include "MUI2.nsh"
 
 !define APP "RadClip"
-!define VERSION "1.12.0"
+!define VERSION "1.13.0"
 !define EXE "RadClip.exe"
 !define PROGID "RadClip.Video"
 !define UNKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\RadClip"
@@ -82,6 +82,9 @@ Section
   File "${EXE}"
   File "WebView2Loader.dll"
   File "ffmpeg.exe"
+  File "LICENSE.txt"
+  File "THIRD-PARTY-NOTICES.txt"
+  File "COPYING.GPLv3.txt"
   WriteUninstaller "$INSTDIR\Uninstall.exe"
   CreateShortcut "$SMPROGRAMS\${APP}.lnk" "$INSTDIR\${EXE}"
 
@@ -116,6 +119,12 @@ Section
   System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
 SectionEnd
 
+; an update runs this installer silently (/S): start the new version when it's done
+Function .onInstSuccess
+  IfSilent 0 +2
+  Exec '"$INSTDIR\${EXE}"'
+FunctionEnd
+
 Section "Uninstall"
   nsExec::Exec 'taskkill /F /IM "${EXE}"'
   ; also end this app's own ffmpeg (only the copy in the install folder) so it can be replaced
@@ -125,6 +134,9 @@ Section "Uninstall"
   Delete "$INSTDIR\${EXE}"
   Delete "$INSTDIR\WebView2Loader.dll"
   Delete "$INSTDIR\ffmpeg.exe"
+  Delete "$INSTDIR\LICENSE.txt"
+  Delete "$INSTDIR\THIRD-PARTY-NOTICES.txt"
+  Delete "$INSTDIR\COPYING.GPLv3.txt"
   Delete "$INSTDIR\Uninstall.exe"
   RMDir "$INSTDIR"
   Delete "$SMPROGRAMS\${APP}.lnk"
