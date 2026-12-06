@@ -197,12 +197,14 @@ impl ClipState {
     /// Run one ffmpeg pass, reporting progress. For a GIF (`gif` true), ffmpeg first reads the whole clip
     /// to build the palette and only then writes frames, so per-frame log lines from a `showinfo` branch
     /// report that first phase (0-60%) and the output time reports the writing phase (60-100%).
-    fn run(&self, app: &AppHandle, mut args: Vec<String>, dur: f64, attempt: u32, gif: bool) -> Result<(), String> {
+    /// `span` maps this pass onto part of the bar (two-pass exports use 0-35% and 35-100%); `cwd` is the
+    /// working folder, where two-pass encoders keep their stats file.
+    fn run(&self, app: &AppHandle, mut args: Vec<String>, dur: f64, attempt: u32, gif: bool, span: (f64, f64), cwd: Option<&Path>) -> Result<(), String> {
         if self.cancelled.load(Ordering::SeqCst) {
             return Err("cancelled".into());
         }
-        // start every pass (and every fit-to-size retry) from an empty bar
-        let _ = app.emit("clip-progress", Progress { pct: 0.0, attempt });
+        // start every pass from the beginning of its part of the bar
+        let _ = app.emit("clip-progress", Progress { pct: span.0, attempt });
         if gif {
             if let Some(i) = args.iter().position(|a| a == "error") {
                 args[i] = "info".into();
@@ -213,6 +215,7 @@ impl ClipState {
             let app = app.clone();
             let best = best.clone();
             move |pct: f64| {
+                let pct = span.0 + (span.1 - span.0) * pct;
                 let mut b = best.lock().unwrap();
                 if pct > *b + 0.004 {
                     *b = pct;
@@ -220,7 +223,11 @@ impl ClipState {
                 }
             }
         };
-        let mut child = command()
+        let mut cmd = command();
+        if let Some(d) = cwd {
+            cmd.current_dir(d);
+        }
+        let mut child = cmd
             .args(&args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -302,10 +309,8 @@ impl ClipState {
         if dur <= 0.05 {
             return Err("The selection is too short".into());
         }
-        if !(o.max_mb > 0.0) {
-            return Err("Enter a size above 0 MB".into());
-        }
-        let target = (o.max_mb * 1_000_000.0) as u64;
+        // 0 means no size limit
+        let target = if o.max_mb > 0.0 { (o.max_mb * 1_000_000.0) as u64 } else { 0 };
         clean_clip_dir();
         let gif = o.format == "gif";
         let out = output_path(&src, if gif { "gif" } else { "mp4" });
@@ -339,84 +344,127 @@ impl ClipState {
         a
     }
 
+    /// Video export. With a size limit the first try is made to fit: two-pass on the CPU encoders (the
+    /// first pass measures the clip, so the second spends bits where they're needed and lands on the size),
+    /// and on NVIDIA a peak cap equal to the average. A smaller retry stays only as a safety net. With no
+    /// limit, it encodes at about the recording's own bitrate (`max_video_kbps`).
     fn export_video(&self, app: &AppHandle, o: &ClipOpts, dur: f64, target: u64, part: &Path) -> Result<(), String> {
         let enc = encoders();
         let audio_kbps = if o.audio.is_empty() { 0.0 } else { 128.0 };
-        let total_kbps = target as f64 * 8.0 / 1000.0 / dur * 0.96;
-        let mut video_kbps = total_kbps - audio_kbps;
-        if let Some(cap) = o.max_video_kbps.filter(|c| *c > 0.0) {
-            video_kbps = video_kbps.min(cap.max(300.0));
-        }
-        if video_kbps < 60.0 {
-            return Err(format!("{} MB is too small for a {:.1} second clip", o.max_mb, dur));
-        }
         let height = o.height.unwrap_or(o.src_height);
+        let limited = target > 0;
+        let mut video_kbps = if limited {
+            let v = target as f64 * 8.0 / 1000.0 / dur * 0.97 - audio_kbps;
+            match o.max_video_kbps.filter(|c| *c > 0.0) {
+                Some(cap) => v.min(cap.max(300.0)),
+                None => v,
+            }
+        } else {
+            o.max_video_kbps.filter(|c| *c > 0.0).unwrap_or_else(|| {
+                let w = height as f64 * 16.0 / 9.0;
+                w * height as f64 * o.fps.unwrap_or(60.0) * 0.1 / 1000.0
+            })
+        }
+        .max(30.0);
+        let dir = clip_dir();
+        let null = if cfg!(windows) { "NUL" } else { "/dev/null" };
         for attempt in 1..=3u32 {
-            let mut a = self.base_args(o, dur);
-            a.extend(["-map".into(), "0:v:0".into()]);
-            match o.audio.len() {
-                0 => a.push("-an".into()),
-                1 => a.extend(["-map".into(), format!("0:a:{}", o.audio[0])]),
-                n => {
-                    let ins: String = o.audio.iter().map(|i| format!("[0:a:{i}]")).collect();
-                    a.extend([
-                        "-filter_complex".into(),
-                        format!("{ins}amix=inputs={n}:normalize=0:dropout_transition=0[aout]"),
-                        "-map".into(),
-                        "[aout]".into(),
-                    ]);
-                }
-            }
-            let mut vf = vec![];
-            if let Some(f) = o.fps {
-                vf.push(format!("fps={f}"));
-            }
-            if o.height.is_some() && height < o.src_height {
-                vf.push(format!("scale=-2:{height}:flags=lanczos"));
-            }
-            vf.push("format=yuv420p".into());
-            a.extend(["-vf".into(), vf.join(",")]);
-
             let b = video_kbps.round() as u64;
-            let rate = |k: f64| format!("{}k", (b as f64 * k).round() as u64);
-            match o.format.as_str() {
-                "hevc" if enc.hevc_nvenc => a.extend(nvenc("hevc_nvenc", b)),
-                "hevc" => a.extend(sv(&["-c:v", "libx265", "-preset", "medium", "-x265-params", "log-level=error"]).into_iter().chain([
-                    "-b:v".into(), format!("{b}k"), "-maxrate".into(), rate(1.25), "-bufsize".into(), rate(2.0),
-                ])),
-                "av1" if enc.av1_nvenc => a.extend(nvenc("av1_nvenc", b)),
-                "av1" => a.extend(sv(&["-c:v", "libsvtav1", "-preset", "8"]).into_iter().chain(["-b:v".into(), format!("{b}k")])),
-                _ if enc.h264_nvenc => {
-                    a.extend(nvenc("h264_nvenc", b));
+            let k = |f: f64| format!("{}k", (b as f64 * f).round().max(1.0) as u64);
+            // everything before the encoder: input, stream selection, filters
+            let head = |with_audio: bool| {
+                let mut a = self.base_args(o, dur);
+                a.extend(["-map".into(), "0:v:0".into()]);
+                match (with_audio, o.audio.len()) {
+                    (false, _) | (_, 0) => a.push("-an".into()),
+                    (true, 1) => a.extend(["-map".into(), format!("0:a:{}", o.audio[0])]),
+                    (true, n) => {
+                        let ins: String = o.audio.iter().map(|i| format!("[0:a:{i}]")).collect();
+                        a.extend([
+                            "-filter_complex".into(),
+                            format!("{ins}amix=inputs={n}:normalize=0:dropout_transition=0[aout]"),
+                            "-map".into(),
+                            "[aout]".into(),
+                        ]);
+                    }
+                }
+                let mut vf = vec![];
+                if let Some(f) = o.fps {
+                    vf.push(format!("fps={f}"));
+                }
+                if o.height.is_some() && height < o.src_height {
+                    vf.push(format!("scale=-2:{height}:flags=lanczos"));
+                }
+                vf.push("format=yuv420p".into());
+                a.extend(["-vf".into(), vf.join(",")]);
+                a
+            };
+            let tail = |a: &mut Vec<String>| {
+                if o.format == "hevc" {
+                    a.extend(sv(&["-tag:v", "hvc1"]));
+                }
+                if !o.audio.is_empty() {
+                    a.extend(sv(&["-c:a", "aac", "-b:a", "128k"]));
+                }
+                a.extend(sv(&["-movflags", "+faststart", "-f", "mp4"]));
+                a.push(part.to_string_lossy().into_owned());
+            };
+            let nv = match o.format.as_str() {
+                "hevc" if enc.hevc_nvenc => Some("hevc_nvenc"),
+                "av1" if enc.av1_nvenc => Some("av1_nvenc"),
+                "h264" if enc.h264_nvenc => Some("h264_nvenc"),
+                _ => None,
+            };
+            if let Some(name) = nv {
+                let mut a = head(true);
+                a.extend(nvenc(name, b, limited));
+                if name == "h264_nvenc" {
                     a.extend(sv(&["-profile:v", "high"]));
                 }
-                _ => a.extend(sv(&["-c:v", "libx264", "-preset", "medium"]).into_iter().chain([
-                    "-b:v".into(), format!("{b}k"), "-maxrate".into(), rate(1.25), "-bufsize".into(), rate(2.0),
-                ])),
-            }
-            if o.format == "hevc" {
-                a.extend(sv(&["-tag:v", "hvc1"]));
-            }
-            if !o.audio.is_empty() {
-                a.extend(sv(&["-c:a", "aac", "-b:a", "128k"]));
-            }
-            a.extend(sv(&["-movflags", "+faststart", "-f", "mp4"]));
-            a.push(part.to_string_lossy().into_owned());
-
-            self.run(app, a, dur, attempt, false)?;
-            let size = std::fs::metadata(part).map(|m| m.len()).unwrap_or(0);
-            if size <= target || attempt == 3 {
-                if size > target {
-                    return Err("Couldn't get the clip under that size. Try a lower resolution or a bigger size.".into());
+                tail(&mut a);
+                self.run(app, a, dur, attempt, false, (0.0, 1.0), None)?;
+            } else if limited && (o.format == "h264" || o.format == "hevc") {
+                // two passes; the stats file sits in the clip folder (a relative name, since x265's
+                // option string can't hold a Windows drive colon)
+                let enc_args = |pass: u32| -> Vec<String> {
+                    if o.format == "hevc" {
+                        sv(&["-c:v", "libx265", "-preset", "medium", "-b:v", &format!("{b}k"),
+                            "-x265-params", &format!("log-level=error:pass={pass}:stats=fp2pass.log")])
+                    } else {
+                        sv(&["-c:v", "libx264", "-preset", "medium", "-b:v", &format!("{b}k"),
+                            "-pass", &pass.to_string(), "-passlogfile", "fp2pass"])
+                    }
+                };
+                let mut p1 = head(false);
+                p1.extend(enc_args(1));
+                p1.extend(sv(&["-f", "null", null]));
+                self.run(app, p1, dur, attempt, false, (0.0, 0.35), Some(&dir))?;
+                let mut p2 = head(true);
+                p2.extend(enc_args(2));
+                tail(&mut p2);
+                let r2 = self.run(app, p2, dur, attempt, false, (0.35, 1.0), Some(&dir));
+                for f in ["fp2pass-0.log", "fp2pass-0.log.mbtree", "fp2pass.log", "fp2pass.log.cutree"] {
+                    let _ = std::fs::remove_file(dir.join(f));
                 }
+                r2?;
+            } else {
+                let mut a = head(true);
+                match o.format.as_str() {
+                    "hevc" => a.extend(sv(&["-c:v", "libx265", "-preset", "medium", "-x265-params", "log-level=error", "-b:v", &format!("{b}k"), "-maxrate", &k(1.5), "-bufsize", &k(2.0)])),
+                    "av1" => a.extend(sv(&["-c:v", "libsvtav1", "-preset", "8", "-b:v", &format!("{b}k")])),
+                    _ => a.extend(sv(&["-c:v", "libx264", "-preset", "medium", "-b:v", &format!("{b}k"), "-maxrate", &k(1.5), "-bufsize", &k(2.0)])),
+                }
+                tail(&mut a);
+                self.run(app, a, dur, attempt, false, (0.0, 1.0), None)?;
+            }
+            let size = std::fs::metadata(part).map(|m| m.len()).unwrap_or(0);
+            // over the limit after the last try: keep it (the app shows how much over)
+            if !limited || size <= target || attempt == 3 || video_kbps <= 30.0 {
                 return Ok(());
             }
-            video_kbps *= target as f64 / size as f64 * 0.94;
-            if video_kbps < 60.0 {
-                return Err(format!("{} MB is too small for a {:.1} second clip", o.max_mb, dur));
-            }
+            video_kbps = (video_kbps * target as f64 / size as f64 * 0.95).max(30.0);
         }
-        unreachable!()
+        Ok(())
     }
 
     fn export_gif(&self, app: &AppHandle, o: &ClipOpts, dur: f64, target: u64, part: &Path) -> Result<(), String> {
@@ -438,9 +486,9 @@ impl ClipState {
                 "gif".into(),
                 part.to_string_lossy().into_owned(),
             ]);
-            self.run(app, a, dur, attempt, true)?;
+            self.run(app, a, dur, attempt, true, (0.0, 1.0), None)?;
             let size = std::fs::metadata(part).map(|m| m.len()).unwrap_or(0);
-            if size <= target {
+            if target == 0 || size <= target {
                 return Ok(());
             }
             // GIF size scales roughly with pixel count and frame count.
@@ -460,7 +508,8 @@ impl ClipState {
                 break;
             }
         }
-        Err("Couldn't fit the GIF under that size. Try a shorter clip or a bigger size.".into())
+        // still over at the smallest size: keep the last one (the app shows how much over)
+        Ok(())
     }
 }
 
@@ -468,7 +517,10 @@ fn sv(x: &[&str]) -> Vec<String> {
     x.iter().map(|s| s.to_string()).collect()
 }
 
-fn nvenc(name: &str, kbps: u64) -> Vec<String> {
+/// NVIDIA encoder settings. With a size limit the peak is capped at the average (1 s buffer), so the file
+/// can't come out bigger than the bitrate allows; the encoder's own multipass still places the bits.
+fn nvenc(name: &str, kbps: u64, limited: bool) -> Vec<String> {
+    let (max, buf) = if limited { (kbps, kbps) } else { (kbps * 3 / 2, kbps * 2) };
     vec![
         "-c:v".into(), name.into(),
         "-preset".into(), "p5".into(),
@@ -477,8 +529,8 @@ fn nvenc(name: &str, kbps: u64) -> Vec<String> {
         "-multipass".into(), "fullres".into(),
         "-spatial-aq".into(), "1".into(),
         "-b:v".into(), format!("{kbps}k"),
-        "-maxrate".into(), format!("{}k", kbps * 5 / 4),
-        "-bufsize".into(), format!("{}k", kbps * 2),
+        "-maxrate".into(), format!("{max}k"),
+        "-bufsize".into(), format!("{buf}k"),
     ]
 }
 

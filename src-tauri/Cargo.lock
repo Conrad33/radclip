@@ -1039,7 +1039,7 @@ dependencies = [
 
 [[package]]
 name = "frame-player"
-version = "1.10.5"
+version = "1.11.0"
 dependencies = [
  "arboard",
  "matroska",
