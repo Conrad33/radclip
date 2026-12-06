@@ -247,7 +247,6 @@ kbd{font:500 12px/1 Roboto,sans-serif;background:var(--card);border-radius:4px;p
   .trks{}
   .cbfoot{display:flex;align-items:center;justify-content:space-between;gap:14px}
   #cest{font-size:13px;color:#b5b5b5;font-variant-numeric:tabular-nums}
-  #cest em{font-style:normal;color:#ffb020}
   #cest.err{color:#ff8a80}
   .lq{display:inline-block;margin-left:8px;padding:1px 7px;border-radius:5px;background:rgba(255,176,32,.16);color:#ffb020;font-size:12px;font-weight:600}
   .cbbar.ind i{width:30%!important;animation:ind 1.1s ease-in-out infinite}
@@ -763,6 +762,10 @@ const clip={on:false,s:0,e:0,drag:null,busy:false,file:null,aSel:null,enc:null,l
 const cbox=$('#clipbox');
 const RES=[2160,1440,1080,720,480,360,240];
 const FPSO=[60,50,30,25,24,15,10];
+// GIF stores frame delays in hundredths of a second, so only 100/n rates play evenly (15 is close enough)
+const GIFR=[50,25,20,15,10];
+const fpsKey=()=>curFmt()==='gif'?'clipFpsGif':'clipFps';
+const gifRates=sf=>{const l=GIFR.filter(x=>x<=sf+0.5);return l.length?l:[Math.round(sf)]};
 const fmt3=t=>{t=Math.max(0,t||0);const m=Math.floor(t/60),s=Math.floor((t-m*60)*10)/10;return m+':'+s.toFixed(1).padStart(4,'0')};
 const audTracks=()=>((probe&&probe.tracks)||[]).filter(t=>t.kind==='Audio');
 function clipSrc(){
@@ -812,18 +815,22 @@ function clipFileChanged(){
 function plan(){
   const fmt=curFmt(),src=clipSrc(),dur=Math.max(0.05,clip.e-clip.s);
   const mb=parseFloat(String($('#cmb').value).replace(',','.')),maxB=(mb>0?mb:0)*1e6,ar=src.w/src.h;
-  const resSel=S.get('clipRes','auto'),fpsSel=S.get('clipFps','auto');
+  const resSel=S.get('clipRes','auto'),fpsSel=String(S.get(fpsKey(),'auto'));
   const hs=[src.h,...RES.filter(h=>h<src.h)];
   if(fmt==='gif'){
-    let h=resSel==='auto'?Math.min(src.h,480):Math.min(+resSel,src.h);
-    let f=fpsSel==='auto'?Math.min(15,src.fps):Math.min(+fpsSel,src.fps);
+    const gl=gifRates(src.fps);
+    const h0=resSel==='auto'?Math.min(src.h,480):Math.min(+resSel,src.h);
+    const f0=fpsSel==='auto'?Math.min(15,gl[0]):(gl.find(x=>x<=+fpsSel)||gl[gl.length-1]);
+    let h=h0,f=f0;
     const est=(h,f)=>h*h*ar*f*dur*0.1;
     for(let i=0;i<16&&est(h,f)>maxB*0.92;i++){
-      if(fpsSel==='auto'&&f>8&&(resSel!=='auto'||h<=360))f=Math.max(6,Math.round(f*0.75));
+      if(fpsSel==='auto'&&f>gl[gl.length-1]&&(resSel!=='auto'||h<=360))f=gl.find(x=>x<f)||f;
       else if(resSel==='auto'&&h>120)h=Math.max(120,Math.round(h*0.85/2)*2);
       else break;
     }
-    return {fmt,h,f,est:Math.min(est(h,f),maxB),mb,maxB,warn:h<360||f<12,warnF:f<12,ok:maxB>0};
+    // tag only when the size forced a big drop from what was asked for; "clean" = what was asked for
+    const low=maxB>0&&(h<h0*0.75||f<f0*0.6);
+    return {fmt,h,f,est:Math.min(est(h,f),maxB),mb,maxB,low,clean:low?Math.ceil(est(h0,f0)/0.92/1e6):0,fpsLocked:fpsSel!=='auto',ok:maxB>0};
   }
   const aud=clip.aSel&&clip.aSel.length?128:0;
   const vk=maxB*8/1000/dur*0.96-aud;
@@ -843,7 +850,11 @@ function plan(){
   const cap=srcVk?srcVk*(h*h)/(src.h*src.h)*(f/src.fps)*(eff[fmt]||1)/(eff[srcCodec]||1)*1.15:0;
   const use=cap?Math.min(vk,Math.max(300,cap)):vk;
   const est=Math.min(maxB*0.97,(use+aud)*1000/8*dur*1.01);
-  return {fmt,h,f,est,mb,maxB,cap:cap?Math.max(300,cap):null,warn:h<480,warnF:false,ok:maxB>0&&vk>=60};
+  // tag only when the size limit (not the source) leaves too few bits per pixel at the chosen resolution/fps
+  const needVk=th*h*h*ar*f/1000,sizeLimited=!cap||vk<cap;
+  const low=maxB>0&&sizeLimited&&vk<needVk*0.7;
+  const clean=low?Math.ceil((Math.min(needVk,cap||needVk)+aud)*1000/8*dur/0.96/1e6):0;
+  return {fmt,h,f,est,mb,maxB,cap:cap?Math.max(300,cap):null,low,clean,ok:maxB>0&&vk>=60};
 }
 const ddOpts={};let ddFor=null;
 function setDd(id,opts,val){
@@ -934,11 +945,12 @@ function clipRender(){
   const sc=src.codec.replace(' (AVC)','').replace('H.265 (HEVC)','HEVC');
   $('#cfmtl').textContent='Format'+(sc?' · source is '+sc:'');
   document.querySelectorAll('#cfmt button').forEach(b=>{const on=b.dataset.f===pl.fmt;b.classList.toggle('on',on);b.setAttribute('role','radio');b.setAttribute('aria-checked',on)});
-  const resSel=String(S.get('clipRes','auto')),fpsSel=String(S.get('clipFps','auto'));
+  const resSel=String(S.get('clipRes','auto')),fpsSel=String(S.get(fpsKey(),'auto'));
   const hs=[src.h,...RES.filter(h=>h<src.h)];
   setDd('cres',[['auto','Auto · '+pl.h+'p'],...hs.map(h=>[String(h),h+'p'+(h===src.h?' (original)':'')])],resSel);
-  const so=Math.round(src.fps),fl=[so,...FPSO.filter(x=>x<so-0.5)];
-  setDd('cfps',[['auto','Auto · '+fpsStr(pl.f)+' fps'],...fl.map(x=>[String(x),x+' fps'+(x===so?' (original)':'')])],fpsSel);
+  const so=Math.round(src.fps);
+  if(pl.fmt==='gif')setDd('cfps',[['auto','Auto · '+fpsStr(pl.f)+' fps'],...gifRates(src.fps).map(x=>[String(x),x+' fps'])],fpsSel);
+  else{const fl=[so,...FPSO.filter(x=>x<so-0.5)];setDd('cfps',[['auto','Auto · '+fpsStr(pl.f)+' fps'],...fl.map(x=>[String(x),x+' fps'+(x===so?' (original)':'')])],fpsSel)}
   renderAud(pl.fmt);
   const e=$('#cest');
   if(clip.enc&&!clip.enc.ffmpeg){e.className='err';e.textContent='ffmpeg is missing. Reinstall Frame Player.'}
@@ -946,9 +958,7 @@ function clipRender(){
   else if(!pl.ok){e.className='err';e.textContent='Too small for this length'}
   else{
     e.className='';
-    const r=pl.warn&&!(pl.fmt==='gif'&&pl.h>=360)?`<em>${pl.h}p</em>`:pl.h+'p';
-    const fr=pl.warnF?`<em>${fpsStr(pl.f)} fps</em>`:fpsStr(pl.f)+' fps';
-    e.innerHTML=`Estimated ${(pl.est/1e6).toFixed(1)} MB · ${r} · ${fr}`+(pl.warn||pl.warnF?'<span class="lq">Low quality</span>':'');
+    e.innerHTML=`Estimated ${(pl.est/1e6).toFixed(1)} MB · ${pl.h}p · ${fpsStr(pl.f)} fps`+(pl.low?`<span class="lq" data-tip="Clean at ${pl.clean} MB">Low quality</span>`:'');
   }
   applyPreviewAudio();
   $('#cexp').disabled=!pl.ok||clip.e-clip.s<0.05||!!(clip.enc&&!clip.enc.ffmpeg);
@@ -997,7 +1007,7 @@ async function clipExport(){
   const opts={path:f.path,start:clip.s,end:clip.e,maxMb:pl.mb,format:pl.fmt,
     height:pl.fmt==='gif'||pl.h<src.h?pl.h:null,
     fps:pl.fmt==='gif'||Math.abs(pl.f-src.fps)>0.01?pl.f:null,
-    audio:pl.fmt==='gif'?[]:(clip.aSel||[]),srcHeight:src.h,maxVideoKbps:pl.fmt==='gif'?null:pl.cap};
+    audio:pl.fmt==='gif'?[]:(clip.aSel||[]),fpsLocked:!!pl.fpsLocked,srcHeight:src.h,maxVideoKbps:pl.fmt==='gif'?null:pl.cap};
   clip.busy=true;closeDd();
   if(!v.paused)v.pause();
   $('#cbform').classList.add('busy');$('#cbfoot').hidden=true;$('#cbdone').hidden=true;$('#cbprog').hidden=false;
@@ -1019,8 +1029,8 @@ $('#clipb').onclick=()=>clipOpen();
 $('#cfmt').onclick=e=>{const b=e.target.closest('[data-f]');if(!b)return;S.set('clipFmt',b.dataset.f);clipRender()};
 $('#cmb').addEventListener('input',e=>{const n=parseFloat(e.target.value.replace(',','.'));if(n>0)S.set('clipMb',n);clipRender()});
 $('#cmb').addEventListener('keydown',e=>{if(e.key==='Escape'||e.key==='Enter'){e.stopPropagation();e.target.blur()}});
-[['cres','clipRes'],['cfps','clipFps']].forEach(([id,key])=>{
-  $('#'+id).onclick=e=>{e.stopPropagation();const was=ddFor===key;closeDd();if(!was)openDd(id,key)};
+[['cres',()=>'clipRes'],['cfps',fpsKey]].forEach(([id,kf])=>{
+  $('#'+id).onclick=e=>{e.stopPropagation();const key=kf();const was=ddFor===key;closeDd();if(!was)openDd(id,key)};
 });
 $('#ddpop').onclick=e=>{e.stopPropagation();const b=e.target.closest('[data-v]');if(!b||!ddFor)return;S.set(ddFor,b.dataset.v);closeDd();clipRender()};
 document.addEventListener('click',e=>{if(!e.target.closest('.dd,#ddpop'))closeDd()});

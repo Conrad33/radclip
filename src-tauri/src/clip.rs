@@ -33,6 +33,9 @@ pub struct ClipOpts {
     pub src_height: u32,
     /// Upper limit for the video bitrate, so short clips aren't encoded far above the source's quality.
     pub max_video_kbps: Option<f64>,
+    /// The user picked the GIF frame rate, so fitting the size only lowers the resolution.
+    #[serde(default)]
+    pub fps_locked: bool,
 }
 
 #[derive(Serialize, Clone)]
@@ -401,14 +404,17 @@ impl ClipState {
             // GIF size scales roughly with pixel count and frame count.
             let ratio = target as f64 / size as f64 * 0.92;
             let s = ratio.sqrt();
-            if s < 0.8 && fps > 8.0 {
-                fps = (fps * 0.7).round().max(6.0);
-                h = ((h as f64) * (ratio / 0.7).sqrt().min(1.0)) as u32;
+            // step down through GIF-safe rates (100/n per second), never below 10
+            let lower = [25.0, 20.0, 15.0, 10.0].into_iter().find(|&x| x < fps - 0.5);
+            if s < 0.8 && !o.fps_locked && lower.is_some() {
+                let next = lower.unwrap();
+                h = ((h as f64) * (ratio * fps / next).sqrt().min(1.0)) as u32;
+                fps = next;
             } else {
                 h = ((h as f64) * s) as u32;
             }
             h = (h / 2 * 2).max(64);
-            if h <= 64 && fps <= 6.0 {
+            if h <= 64 && (fps <= 10.5 || o.fps_locked) {
                 break;
             }
         }
