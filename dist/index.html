@@ -368,7 +368,7 @@ const RATES=[0.25,0.5,0.75,1,1.25,1.5,1.75,2];
 const STD=[23.976,24,25,29.97,30,48,50,59.94,60,72,90,100,119.88,120,144,165,240];
 const hasRVFC='requestVideoFrameCallback' in HTMLVideoElement.prototype;
 let files=[],idx=-1,folder='',vfc=0;
-let ft=null,ftFor=null,fd=0,samples=[],lastMT=null,lastPF=0,cur=null,pos=null,probing=false,scrub=false;
+let fIdx=null,fIdxT=null,ft=null,ftFor=null,fd=0,samples=[],lastMT=null,lastPF=0,cur=null,pos=null,probing=false,scrub=false;
 let rate=S.get('rate',1),sort=S.get('sort','name'),auto=S.get('auto',true);
 v.volume=S.get('vol',1);v.muted=S.get('muted',false);
 
@@ -411,7 +411,7 @@ function renderList(){
 function load(i,play=true){
   if(i<0||i>=files.length)return;
   idx=i;const f=files[i];
-  fd=0;samples=[];lastMT=null;cur=null;pos=null;ft=null;ftFor=null;
+  fd=0;samples=[];lastMT=null;cur=null;pos=null;ft=null;ftFor=null;fIdx=null;
   P.classList.remove('empty');$('#err').hidden=true;
   v.defaultPlaybackRate=rate;v.src=T.core.convertFileSrc(f.path);v.playbackRate=rate;
   if(play)v.play().catch(()=>{});
@@ -463,13 +463,21 @@ async function loadFrameTimes(){
 function frameAt(t){let lo=0,hi=ft.length-1;while(lo<hi){const m=(lo+hi+1)>>1;if(ft[m]<=t)lo=m;else hi=m-1}
   if(lo+1<ft.length&&ft[lo+1]-t<(ft[lo+1]-ft[lo])/2)lo++;return lo}
 const vfr=()=>{if(!ft||ft.length<10)return false;const g=[];for(let i=1;i<ft.length;i++)g.push(ft[i]-ft[i-1]);const m=[...g].sort((a,b)=>a-b)[g.length>>1];return g.filter(x=>Math.abs(x-m)>m*0.25).length>g.length*0.02};
+// frame number from a time: real timestamps once loaded, else time ÷ frame length
+function idxFromTime(t){
+  if(ft)return frameAt(t);
+  const p=probe,vt=p&&(p.tracks||[]).find(x=>x.kind==='Video'),f=fd||((vt&&vt.fps)?1/vt.fps:0);
+  return f?Math.round(t/f):null;
+}
 function liveInfo(t,force){
   if(infop.hidden||!$('#ipos'))return;
   if(stepping&&!force)return;
   if(t==null)t=v.paused&&cur!=null&&pos==null?cur:v.currentTime;
-  const p=probe,vt=p&&(p.tracks||[]).find(x=>x.kind==='Video'),f=(vt&&vt.fps)?1/vt.fps:fd,d=v.duration;
-  if(ft){$('#ipos').textContent=`Frame ${(frameAt(t)+1).toLocaleString()} of ${ft.length.toLocaleString()}`;return}
-  $('#ipos').textContent=f&&d?`Frame ${(Math.round(t/f)+1).toLocaleString()} of ${Math.round(d/f).toLocaleString()}`:fmt(t);
+  const p=probe,vt=p&&(p.tracks||[]).find(x=>x.kind==='Video'),f=fd||((vt&&vt.fps)?1/vt.fps:0),d=v.duration;
+  // after a frame step the counter follows the step itself, so each new frame is exactly ±1
+  const i=(fIdx!=null&&Math.abs(t-fIdxT)<1e-4)?fIdx:idxFromTime(t);
+  const n=ft?ft.length:(f&&d?Math.round(d/f):0);
+  $('#ipos').textContent=i!=null&&n?`Frame ${(Math.min(Math.max(i,0),n-1)+1).toLocaleString()} of ${n.toLocaleString()}`:fmt(t);
 }
 async function showInfo(on){
   if(typeof on!=='boolean')on=infop.hidden;
@@ -545,19 +553,26 @@ function seekFrame(t){
     pos=t;v.currentTime=t;ui();
   });
 }
+function noteStep(t0,mt,dir){
+  const base=(fIdx!=null&&Math.abs(t0-fIdxT)<1e-4)?fIdx:idxFromTime(t0);
+  if(base==null){fIdx=null;return}
+  fIdx=Math.max(0,base+dir);fIdxT=mt;
+}
 async function stepOne(dir){
   const d=fd||1/30,lo=clip.on?clip.s:0,hi=clip.on?clip.e:v.duration;
   const t0=cur!=null?cur:v.currentTime;
   if(dir<0){
     if(t0<=lo+0.0005)return false;
-    liveInfo(await seekFrame(Math.max(lo,t0-0.0005)),true);
+    const mt=await seekFrame(Math.max(lo,t0-0.0005));
+    if(mt<t0-0.0001)noteStep(t0,mt,-1);
+    liveInfo(mt,true);
     return true;
   }
   let t=t0+d+0.001,mt=t0;
   for(let k=0;k<10;k++){
     if(t>=hi){if(hi<v.duration)await seekFrame(hi);return false}
     mt=await seekFrame(t);
-    if(mt>t0+0.0001){liveInfo(mt,true);return true}
+    if(mt>t0+0.0001){noteStep(t0,mt,1);liveInfo(mt,true);return true}
     t+=d*0.5;
   }
   return mt>t0+0.0001;
@@ -1067,7 +1082,7 @@ function frameCanvas(){
   const c=document.createElement('canvas');c.width=v.videoWidth;c.height=v.videoHeight;
   c.getContext('2d').drawImage(v,0,0);return c;
 }
-const frameNo=()=>{const t=cur!=null?cur:v.currentTime;if(ft)return frameAt(t)+1;return fd?Math.round(t/fd):Math.round(t*1000)};
+const frameNo=()=>{const t=cur!=null?cur:v.currentTime;if(fIdx!=null&&Math.abs(t-fIdxT)<1e-4)return fIdx+1;if(ft)return frameAt(t)+1;return fd?Math.round(t/fd):Math.round(t*1000)};
 function copyFrame(){
   if(!v.videoWidth)return;
   const blob=new Promise((ok,no)=>{try{frameCanvas().toBlob(b=>b?ok(b):no(new Error("Couldn't capture the frame")),'image/png')}catch(e){no(e)}});
