@@ -2,7 +2,7 @@ Unicode true
 !include "MUI2.nsh"
 
 !define APP "Frame Player"
-!define VERSION "1.9.2"
+!define VERSION "1.9.3"
 !define EXE "Frame Player.exe"
 !define PROGID "FramePlayer.Video"
 !define UNKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\FramePlayer"
@@ -46,6 +46,9 @@ VIAddVersionKey "LegalCopyright" " "
 
 Section
   nsExec::Exec 'taskkill /F /IM "${EXE}"'
+  ; also end this app's own ffmpeg (only the copy in the install folder) so it can be replaced
+  nsExec::Exec `powershell -NoProfile -NonInteractive -Command "Get-Process ffmpeg -EA 0 | ? Path -eq '$INSTDIR\ffmpeg.exe' | Stop-Process -Force"`
+  Sleep 400
   Sleep 300
 
   SetOutPath "$INSTDIR"
@@ -88,6 +91,9 @@ SectionEnd
 
 Section "Uninstall"
   nsExec::Exec 'taskkill /F /IM "${EXE}"'
+  ; also end this app's own ffmpeg (only the copy in the install folder) so it can be replaced
+  nsExec::Exec `powershell -NoProfile -NonInteractive -Command "Get-Process ffmpeg -EA 0 | ? Path -eq '$INSTDIR\ffmpeg.exe' | Stop-Process -Force"`
+  Sleep 400
   Sleep 300
 
   Delete "$INSTDIR\${EXE}"

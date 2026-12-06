@@ -368,7 +368,7 @@ const RATES=[0.25,0.5,0.75,1,1.25,1.5,1.75,2];
 const STD=[23.976,24,25,29.97,30,48,50,59.94,60,72,90,100,119.88,120,144,165,240];
 const hasRVFC='requestVideoFrameCallback' in HTMLVideoElement.prototype;
 let files=[],idx=-1,folder='',vfc=0;
-let fd=0,samples=[],lastMT=null,lastPF=0,cur=null,pos=null,probing=false,scrub=false;
+let ft=null,ftFor=null,fd=0,samples=[],lastMT=null,lastPF=0,cur=null,pos=null,probing=false,scrub=false;
 let rate=S.get('rate',1),sort=S.get('sort','name'),auto=S.get('auto',true);
 v.volume=S.get('vol',1);v.muted=S.get('muted',false);
 
@@ -411,7 +411,7 @@ function renderList(){
 function load(i,play=true){
   if(i<0||i>=files.length)return;
   idx=i;const f=files[i];
-  fd=0;samples=[];lastMT=null;cur=null;pos=null;
+  fd=0;samples=[];lastMT=null;cur=null;pos=null;ft=null;ftFor=null;
   P.classList.remove('empty');$('#err').hidden=true;
   v.defaultPlaybackRate=rate;v.src=T.core.convertFileSrc(f.path);v.playbackRate=rate;
   if(play)v.play().catch(()=>{});
@@ -443,7 +443,7 @@ function renderInfo(){
   const cont=p&&p.container?p.container.replace(/^Matroska \(MKV\)$/,'MKV').replace(/^QuickTime \(MOV\)$/,'MOV'):(f.name.split('.').pop()||'').toUpperCase();
   const tile=(big,small)=>`<div class="tile"><b>${esc(big)}</b><small>${esc(small)}</small></div>`;
   let out='<div class="tiles">'+
-    tile(h?h+'p'+(fps?Math.round(fps):''):'–','Resolution')+tile(codec,'Video codec')+tile(dur&&f.size?(f.size*8/dur/1e6).toFixed(1):'–','Mbps')+
+    tile(h?h+'p'+(fps?Math.round(ft&&vfr()?(ft.length-1)/ft[ft.length-1]:fps):''):'–',ft&&vfr()?'Resolution · variable fps':'Resolution')+tile(codec,'Video codec')+tile(dur&&f.size?(f.size*8/dur/1e6).toFixed(1):'–','Mbps')+
     tile(dur?fmt(dur):'–','Length')+tile(size(f.size),'Size')+tile(cont||'–','Container')+'</div>';
   if(at.length)out+='<div><div class="ilab">Audio tracks</div>'+at.map((t,i)=>`<div class="itrk"><span class="n">${i+1}</span><span class="t">${esc(t.name||'Track '+(i+1))}</span><span class="d">${esc([t.codec,t.sample_rate?+(t.sample_rate/1000).toFixed(1)+' kHz':null,chans(t.channels)].filter(Boolean).join(' · '))}</span></div>`).join('')+'</div>';
   const app=p&&p.app?(/obs/i.test(p.app)?'OBS':p.app):null;
@@ -452,17 +452,27 @@ function renderInfo(){
   ib.innerHTML=out;
   liveInfo();
 }
+/* Real frame start times, read from the file when the info panel opens, so the frame
+   counter is exact even when frames aren't evenly spaced. */
+async function loadFrameTimes(){
+  const f=files[idx];if(!f||!f.path||ftFor===f.path)return;
+  ftFor=f.path;
+  try{const r=await invoke('frame_times',{path:f.path});if(files[idx]===f&&r.length>1)ft=r}catch(e){}
+}
+function frameAt(t){let lo=0,hi=ft.length-1;t+=0.0005;while(lo<hi){const m=(lo+hi+1)>>1;if(ft[m]<=t)lo=m;else hi=m-1}return lo}
+const vfr=()=>{if(!ft||ft.length<10)return false;const g=[];for(let i=1;i<ft.length;i++)g.push(ft[i]-ft[i-1]);const m=[...g].sort((a,b)=>a-b)[g.length>>1];return g.filter(x=>Math.abs(x-m)>m*0.25).length>g.length*0.02};
 function liveInfo(t){
   if(infop.hidden||!$('#ipos'))return;
-  if(t==null)t=v.currentTime;
+  if(t==null)t=v.paused&&cur!=null&&pos==null?cur:v.currentTime;
   const p=probe,vt=p&&(p.tracks||[]).find(x=>x.kind==='Video'),f=(vt&&vt.fps)?1/vt.fps:fd,d=v.duration;
-  $('#ipos').textContent=f&&d?`Frame ${Math.round(t/f).toLocaleString()} of ${Math.round(d/f).toLocaleString()}`:fmt(t);
+  if(ft){$('#ipos').textContent=`Frame ${(frameAt(t)+1).toLocaleString()} of ${ft.length.toLocaleString()}`;return}
+  $('#ipos').textContent=f&&d?`Frame ${(Math.round(t/f)+1).toLocaleString()} of ${Math.round(d/f).toLocaleString()}`:fmt(t);
 }
 async function showInfo(on){
   if(typeof on!=='boolean')on=infop.hidden;
   if(on){if(clip.busy)return;closeOthers('info')}
   infop.hidden=!on;$('#inf').classList.toggle('on',on);
-  if(on){renderInfo();await loadProbe();renderInfo()}
+  if(on){renderInfo();await Promise.all([loadProbe(),loadFrameTimes()]);if(!infop.hidden)renderInfo()}
 }
 
 /* ---------- frame tracking ---------- */
@@ -1037,7 +1047,7 @@ function frameCanvas(){
   const c=document.createElement('canvas');c.width=v.videoWidth;c.height=v.videoHeight;
   c.getContext('2d').drawImage(v,0,0);return c;
 }
-const frameNo=()=>{const t=cur!=null?cur:v.currentTime;return fd?Math.round(t/fd):Math.round(t*1000)};
+const frameNo=()=>{const t=cur!=null?cur:v.currentTime;if(ft)return frameAt(t)+1;return fd?Math.round(t/fd):Math.round(t*1000)};
 function copyFrame(){
   if(!v.videoWidth)return;
   const blob=new Promise((ok,no)=>{try{frameCanvas().toBlob(b=>b?ok(b):no(new Error("Couldn't capture the frame")),'image/png')}catch(e){no(e)}});

@@ -133,6 +133,11 @@ async fn thumbs(app: tauri::AppHandle, path: String, duration: f64, w: u32, h: u
     Ok(t)
 }
 
+#[tauri::command]
+async fn frame_times(path: String) -> Result<Vec<f64>, String> {
+    tauri::async_runtime::spawn_blocking(move || clip::frame_times(&path)).await.map_err(|e| e.to_string())?
+}
+
 /// Text on the clipboard, for Paste in the app's own right-click menu.
 #[tauri::command]
 fn clipboard_text() -> Result<String, String> {
@@ -205,7 +210,7 @@ fn main() {
         }))
         .plugin(tauri_plugin_dialog::init())
         .manage(clip::ClipState::default())
-        .invoke_handler(tauri::generate_handler![open_target, initial_path, probe_file, clip_encoders, clip_export, clip_cancel, show_in_folder, copy_file, save_clip, thumbs, clipboard_text, save_frame])
+        .invoke_handler(tauri::generate_handler![open_target, initial_path, probe_file, clip_encoders, clip_export, clip_cancel, show_in_folder, copy_file, save_clip, thumbs, frame_times, clipboard_text, save_frame])
         .run(tauri::generate_context!())
         .expect("error while running Frame Player");
 }

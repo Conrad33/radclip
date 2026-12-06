@@ -79,29 +79,65 @@ fn command() -> Command {
     c
 }
 
+/// ffmpeg processes are put in a job that Windows closes when the app exits, however it exits,
+/// so a thumbnail or export run can never outlive the app and lock ffmpeg.exe during an update.
+#[cfg(windows)]
+fn track(child: &std::process::Child) {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::System::JobObjects::*;
+    static JOB: OnceLock<usize> = OnceLock::new();
+    let job = *JOB.get_or_init(|| unsafe {
+        let h = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+        if h.is_null() {
+            return 0;
+        }
+        let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        SetInformationJobObject(
+            h,
+            JobObjectExtendedLimitInformation,
+            &info as *const _ as *const _,
+            std::mem::size_of_val(&info) as u32,
+        );
+        h as usize
+    });
+    if job != 0 {
+        unsafe {
+            AssignProcessToJobObject(job as _, child.as_raw_handle() as _);
+        }
+    }
+}
+#[cfg(not(windows))]
+fn track(_: &std::process::Child) {}
+
+/// Run ffmpeg to completion and report success.
+fn run(c: &mut Command) -> bool {
+    match c.spawn() {
+        Ok(mut child) => {
+            track(&child);
+            child.wait().map(|s| s.success()).unwrap_or(false)
+        }
+        Err(_) => false,
+    }
+}
+
 static ENCODERS: OnceLock<Encoders> = OnceLock::new();
 
 fn try_encoder(name: &str) -> bool {
-    command()
+    run(command()
         .args(["-hide_banner", "-nostdin", "-loglevel", "error", "-f", "lavfi", "-i", "color=c=black:s=256x144:d=0.1", "-frames:v", "1", "-c:v", name, "-f", "null", "-"])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false)
+        .stderr(Stdio::null()))
 }
 
 pub fn encoders() -> Encoders {
     ENCODERS
         .get_or_init(|| {
-            let ffmpeg = command()
+            let ffmpeg = run(command()
                 .arg("-version")
                 .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status()
-                .map(|s| s.success())
-                .unwrap_or(false);
+                .stderr(Stdio::null()));
             if !ffmpeg {
                 return Encoders::default();
             }
@@ -166,6 +202,7 @@ impl ClipState {
             .stderr(Stdio::piped())
             .spawn()
             .map_err(|e| format!("Couldn't start ffmpeg: {e}"))?;
+        track(&child);
         let stdout = child.stdout.take();
         let mut stderr = child.stderr.take();
         *self.child.lock().unwrap() = Some(child);
@@ -441,17 +478,14 @@ pub fn thumbs(path: &str, duration: f64, src_w: u32, src_h: u32) -> Result<Thumb
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x0800_0000 | 0x0000_4000);
     }
-    let ok = cmd
+    let ok = run(cmd
         .args(["-hide_banner", "-nostdin", "-y", "-loglevel", "error", "-skip_frame", "nokey", "-i", path, "-an", "-sn", "-vf"])
         .arg(format!("fps=1/{interval},scale={w}:{h},tile={cols}x{rows}"))
         .args(["-frames:v", "1", "-q:v", "4", "-f", "image2"])
         .arg(&part)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false);
+        .stderr(Stdio::null()));
     if !ok {
         let _ = std::fs::remove_file(&part);
         return Err("couldn't make previews".into());
@@ -504,4 +538,54 @@ pub fn copy_file(path: &str) -> Result<(), String> {
         let _ = path;
         Err("Only on Windows".into())
     }
+}
+
+/// Start time of every video frame, in seconds from the first one, read from the file's packet
+/// timestamps without decoding. Lets the app count real frames in variable-frame-rate recordings.
+pub fn frame_times(path: &str) -> Result<Vec<f64>, String> {
+    let mut cmd = command();
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000 | 0x0000_4000);
+    }
+    let child = cmd
+        .args(["-hide_banner", "-nostdin", "-loglevel", "error", "-i", path, "-map", "0:v:0", "-c", "copy", "-f", "framecrc", "-"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    track(&child);
+    let out = child.wait_with_output().map_err(|e| e.to_string())?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let (mut num, mut den) = (1.0f64, 1000.0f64);
+    let mut pts = Vec::new();
+    for line in text.lines() {
+        if let Some(tb) = line.strip_prefix("#tb 0:") {
+            if let Some((a, b)) = tb.trim().split_once('/') {
+                num = a.trim().parse().unwrap_or(1.0);
+                den = b.trim().parse().unwrap_or(1000.0);
+            }
+            continue;
+        }
+        if line.starts_with('#') {
+            continue;
+        }
+        let mut f = line.split(',').map(str::trim);
+        if f.next() != Some("0") {
+            continue;
+        }
+        f.next(); // dts
+        if let Some(Ok(p)) = f.next().map(str::parse::<i64>) {
+            pts.push(p);
+        }
+    }
+    if pts.len() < 2 {
+        return Err("no frames".into());
+    }
+    pts.sort_unstable();
+    pts.dedup();
+    let p0 = pts[0];
+    Ok(pts.into_iter().map(|p| (p - p0) as f64 * num / den).collect())
 }
