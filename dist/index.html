@@ -231,6 +231,11 @@ kbd{font:500 12px/1 Roboto,sans-serif;background:var(--card);border-radius:4px;p
   .ddb{width:100%;height:40px;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:0 8px 0 12px;border-radius:10px;background:rgba(255,255,255,.08);font-size:14px;text-align:left;white-space:nowrap}
   .ddb svg{width:22px;height:22px;color:#b5b5b5;flex:none}
   .ddb span{overflow:hidden;text-overflow:ellipsis}
+  .ddb .ddsp{flex:1}
+  .ddauto{flex:none;padding:1px 6px;border-radius:5px;background:rgba(62,166,255,.18);color:#7cc0ff;font:600 11px Roboto,system-ui,sans-serif;font-style:normal;letter-spacing:.02em}
+  .ddx{flex:none;width:28px;height:28px;margin-right:-4px;display:flex;align-items:center;justify-content:center;border-radius:14px;cursor:pointer}
+  .ddx:hover{background:rgba(255,255,255,.12)}
+  .ddx svg{width:18px!important;height:18px!important}
   .ddm{display:none;position:absolute;left:0;top:0;z-index:9;box-sizing:border-box;background:#282828;border-radius:12px;padding:6px 0;box-shadow:0 8px 24px rgba(0,0,0,.5);overflow:auto;cursor:auto}
   .ddm.on{display:block}
   .ddm button{display:block;width:100%;text-align:left;padding:8px 14px 8px 32px;font-size:14px;position:relative;white-space:nowrap}
@@ -862,7 +867,9 @@ const ddOpts={};let ddFor=null;
 function setDd(id,opts,val){
   const c=opts.find(o=>o[0]===val)||opts[0];
   ddOpts[id]={opts,val:c[0]};
-  $('#'+id).innerHTML=`<span>${esc(c[1])}</span>`+icon('down');
+  // Auto: the value the size picked plus an AUTO badge. Set by hand: the value plus an × that goes back to Auto.
+  if(c[0]==='auto')$('#'+id).innerHTML=`<span>${esc(c[1].replace(/^Auto · /,''))}</span><i class="ddauto">AUTO</i><b class="ddsp"></b>`+icon('down');
+  else $('#'+id).innerHTML=`<span>${esc(c[1].replace(/ \(original\)$/,''))}</span><b class="ddsp"></b><i class="ddx" data-clear data-tip="Back to Auto">${icon('x')}</i>`;
 }
 function openDd(id,key){
   const m=$('#ddpop'),b=$('#'+id),o=ddOpts[id];if(!o)return;
@@ -1032,7 +1039,9 @@ $('#cfmt').onclick=e=>{const b=e.target.closest('[data-f]');if(!b)return;S.set('
 $('#cmb').addEventListener('input',e=>{const n=parseFloat(e.target.value.replace(',','.'));if(n>0)S.set('clipMb',n);clipRender()});
 $('#cmb').addEventListener('keydown',e=>{if(e.key==='Escape'||e.key==='Enter'){e.stopPropagation();e.target.blur()}});
 [['cres',()=>'clipRes'],['cfps',fpsKey]].forEach(([id,kf])=>{
-  $('#'+id).onclick=e=>{e.stopPropagation();const key=kf();const was=ddFor===key;closeDd();if(!was)openDd(id,key)};
+  $('#'+id).onclick=e=>{e.stopPropagation();const key=kf();
+    if(e.target.closest('[data-clear]')){closeDd();tipHide();S.set(key,'auto');clipRender();return}
+    const was=ddFor===key;closeDd();if(!was)openDd(id,key)};
 });
 $('#ddpop').onclick=e=>{e.stopPropagation();const b=e.target.closest('[data-v]');if(!b||!ddFor)return;S.set(ddFor,b.dataset.v);closeDd();clipRender()};
 document.addEventListener('click',e=>{if(!e.target.closest('.dd,#ddpop'))closeDd()});
