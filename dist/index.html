@@ -533,20 +533,50 @@ function step(n){
   if(!stepping)runSteps();
 }
 /* Holding the key or button: one step right away, then keep stepping (each waiting for its frame)
-   until released. Repeats aren't queued, so it stops the moment you let go. */
-let held=0,repeat=0,holdT=0;
+   until released. Repeats aren't queued, so it stops the moment you let go.
+   Forward: after the first step, play slowly (about 12 frames a second, muted). Playing decodes frames in
+   order, so the pace is steady; stepping would re-decode from the last keyframe every frame, getting slower
+   the further from it. Back can't play in reverse, so it steps at a steady pace set by the slowest recent step. */
+let held=0,repeat=0,holdT=0,hp=null,hpT=0;
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 function holdStart(dir){
   if(held===dir)return;
   held=dir;step(dir);clearTimeout(holdT);
-  holdT=setTimeout(()=>{if(held===dir){repeat=dir;if(!stepping)runSteps()}},300);
+  holdT=setTimeout(()=>{if(held!==dir)return;if(dir>0&&hasRVFC)holdPlay();else{repeat=dir;if(!stepping)runSteps()}},300);
 }
-function holdEnd(){held=0;repeat=0;clearTimeout(holdT)}
+function holdEnd(){held=0;repeat=0;clearTimeout(holdT);stopHoldPlay()}
+async function holdPlay(){
+  while(stepping)await sleep(10);
+  if(held!==1||hp)return;
+  await ensureFd();
+  if(held!==1)return;
+  const hi=clip.on?clip.e:v.duration,end=()=>(cur!=null?cur:v.currentTime)>=hi-(fd||0.02)*1.5;
+  if(end())return;
+  hp={muted:v.muted,rate:v.playbackRate};probing=true;fIdx=null;
+  v.muted=true;v.playbackRate=Math.min(1,Math.max(0.0625,12*(fd||1/30)));
+  v.play().catch(()=>{});
+  hpT=setInterval(()=>{if(end())stopHoldPlay()},15);
+}
+function stopHoldPlay(){
+  if(!hp)return;
+  clearInterval(hpT);v.pause();v.muted=hp.muted;v.playbackRate=hp.rate;hp=null;pos=null;
+  setTimeout(()=>{probing=false;ui()},0);
+}
 addEventListener('blur',holdEnd);
 async function runSteps(){
   stepping=true;
   try{
+    loadFrameTimes();
     await ensureFd();
-    while(stepQ!==0||repeat){const dir=stepQ?Math.sign(stepQ):repeat;if(stepQ)stepQ-=dir;if(!await stepOne(dir)){stepQ=0;repeat=0;break}}
+    const durs=[];
+    while(stepQ!==0||repeat){
+      const dir=stepQ?Math.sign(stepQ):repeat;if(stepQ)stepQ-=dir;
+      const st=performance.now(),ok=await stepOne(dir),el=performance.now()-st;
+      if(!ok){stepQ=0;repeat=0;break}
+      durs.push(el);if(durs.length>6)durs.shift();
+      // held back: keep an even pace instead of speeding up and slowing down with keyframe distance
+      if(repeat&&!stepQ){const w=Math.max(83,...durs)-el;if(w>0)await sleep(w)}
+    }
   }finally{stepping=false;pos=null;ui()}
 }
 function seekFrame(t){
@@ -555,7 +585,7 @@ function seekFrame(t){
     let done=false,seeked=false,mt=null;
     const finish=x=>{if(done)return;done=true;res(x)};
     if(hasRVFC)v.requestVideoFrameCallback((now,md)=>{mt=md.mediaTime;if(seeked)finish(mt)});
-    v.addEventListener('seeked',()=>{seeked=true;if(mt!=null||!hasRVFC)finish(mt!=null?mt:v.currentTime);else setTimeout(()=>finish(cur!=null?cur:v.currentTime),150)},{once:true});
+    v.addEventListener('seeked',()=>{seeked=true;if(mt!=null||!hasRVFC)finish(mt!=null?mt:v.currentTime);else setTimeout(()=>finish(cur!=null?cur:v.currentTime),60)},{once:true});
     pos=t;v.currentTime=t;ui();
   });
 }
@@ -564,24 +594,40 @@ function noteStep(t0,mt,dir){
   if(base==null){fIdx=null;return}
   fIdx=Math.max(0,base+dir);fIdxT=mt;
 }
+// exact time to seek to for the neighbouring frame, from the file's frame list (null if not loaded)
+function ftTarget(t0,dir){
+  if(!ft)return null;
+  const i=frameAt(t0),off=t0-ft[i],j=i+dir;
+  if(j<0||j>=ft.length)return null;
+  const g=(j+1<ft.length?ft[j+1]:ft[j]+(fd||1/30))-ft[j];
+  if(Math.abs(off)>g/2)return null;
+  return ft[j]+off+Math.min(0.001,g/4);
+}
 async function stepOne(dir){
   const d=fd||1/30,lo=clip.on?clip.s:0,hi=clip.on?clip.e:v.duration;
   const t0=cur!=null?cur:v.currentTime;
+  const moved=mt=>dir>0?mt>t0+0.0001:mt<t0-0.0001;
+  const done=mt=>{noteStep(t0,mt,dir);liveInfo(mt,true);return true};
+  if(dir<0&&t0<=lo+0.0005)return false;
+  const tg=ftTarget(t0,dir);
+  if(tg!=null&&(dir<0||tg<hi)){const mt=await seekFrame(Math.max(lo,tg));if(moved(mt))return done(mt)}
   if(dir<0){
-    if(t0<=lo+0.0005)return false;
-    const mt=await seekFrame(Math.max(lo,t0-0.0005));
-    if(mt<t0-0.0001)noteStep(t0,mt,-1);
-    liveInfo(mt,true);
-    return true;
+    // just before this frame's start; if that still shows this frame (timestamp rounding), reach further back
+    for(const back of [0.0005,d*0.25,d*0.5,d,d*2]){
+      const mt=await seekFrame(Math.max(lo,t0-back));
+      if(moved(mt))return done(mt);
+      if(t0-back<=lo)break;
+    }
+    return false;
   }
   let t=t0+d+0.001,mt=t0;
   for(let k=0;k<10;k++){
     if(t>=hi){if(hi<v.duration)await seekFrame(hi);return false}
     mt=await seekFrame(t);
-    if(mt>t0+0.0001){noteStep(t0,mt,1);liveInfo(mt,true);return true}
+    if(moved(mt))return done(mt);
     t+=d*0.5;
   }
-  return mt>t0+0.0001;
+  return false;
 }
 
 /* ---------- transport ---------- */
