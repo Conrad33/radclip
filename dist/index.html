@@ -459,10 +459,13 @@ async function loadFrameTimes(){
   ftFor=f.path;
   try{const r=await invoke('frame_times',{path:f.path});if(files[idx]===f&&r.length>1)ft=r}catch(e){}
 }
-function frameAt(t){let lo=0,hi=ft.length-1;t+=0.0005;while(lo<hi){const m=(lo+hi+1)>>1;if(ft[m]<=t)lo=m;else hi=m-1}return lo}
+// nearest frame start, so small timestamp rounding or offset differences between the file and the player don't land on the frame before
+function frameAt(t){let lo=0,hi=ft.length-1;while(lo<hi){const m=(lo+hi+1)>>1;if(ft[m]<=t)lo=m;else hi=m-1}
+  if(lo+1<ft.length&&ft[lo+1]-t<(ft[lo+1]-ft[lo])/2)lo++;return lo}
 const vfr=()=>{if(!ft||ft.length<10)return false;const g=[];for(let i=1;i<ft.length;i++)g.push(ft[i]-ft[i-1]);const m=[...g].sort((a,b)=>a-b)[g.length>>1];return g.filter(x=>Math.abs(x-m)>m*0.25).length>g.length*0.02};
-function liveInfo(t){
+function liveInfo(t,force){
   if(infop.hidden||!$('#ipos'))return;
+  if(stepping&&!force)return;
   if(t==null)t=v.paused&&cur!=null&&pos==null?cur:v.currentTime;
   const p=probe,vt=p&&(p.tracks||[]).find(x=>x.kind==='Video'),f=(vt&&vt.fps)?1/vt.fps:fd,d=v.duration;
   if(ft){$('#ipos').textContent=`Frame ${(frameAt(t)+1).toLocaleString()} of ${ft.length.toLocaleString()}`;return}
@@ -508,7 +511,7 @@ async function ensureFd(){
    Back: seek to just before the current frame's start, which always shows the previous frame.
    Forward: seek ahead one typical frame; if the same frame is still showing, creep forward until a new one appears.
    Presses queue up and each waits for its frame to be shown, so fast clicks never land on the same frame. */
-let stepQ=0,stepping=false;
+var stepQ=0,stepping=false;
 function step(n){
   if(idx<0||!isFinite(v.duration))return;
   if(!v.paused)v.pause();
@@ -524,9 +527,11 @@ async function runSteps(){
 }
 function seekFrame(t){
   return new Promise(res=>{
-    let done=false;const finish=mt=>{if(done)return;done=true;res(mt)};
-    if(hasRVFC)v.requestVideoFrameCallback((now,md)=>finish(md.mediaTime));
-    v.addEventListener('seeked',()=>setTimeout(()=>finish(cur!=null?cur:v.currentTime),150),{once:true});
+    // done only once the seek has finished AND the new frame is painted (either can come first)
+    let done=false,seeked=false,mt=null;
+    const finish=x=>{if(done)return;done=true;res(x)};
+    if(hasRVFC)v.requestVideoFrameCallback((now,md)=>{mt=md.mediaTime;if(seeked)finish(mt)});
+    v.addEventListener('seeked',()=>{seeked=true;if(mt!=null||!hasRVFC)finish(mt!=null?mt:v.currentTime);else setTimeout(()=>finish(cur!=null?cur:v.currentTime),150)},{once:true});
     pos=t;v.currentTime=t;ui();
   });
 }
@@ -535,14 +540,14 @@ async function stepOne(dir){
   const t0=cur!=null?cur:v.currentTime;
   if(dir<0){
     if(t0<=lo+0.0005)return false;
-    await seekFrame(Math.max(lo,t0-0.0005));
+    liveInfo(await seekFrame(Math.max(lo,t0-0.0005)),true);
     return true;
   }
   let t=t0+d+0.001,mt=t0;
   for(let k=0;k<10;k++){
     if(t>=hi){if(hi<v.duration)await seekFrame(hi);return false}
     mt=await seekFrame(t);
-    if(mt>t0+0.0001)return true;
+    if(mt>t0+0.0001){liveInfo(mt,true);return true}
     t+=d*0.5;
   }
   return mt>t0+0.0001;
