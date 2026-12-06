@@ -515,14 +515,24 @@ var stepQ=0,stepping=false;
 function step(n){
   if(idx<0||!isFinite(v.duration))return;
   if(!v.paused)v.pause();
-  stepQ+=n;osd((n>0?'+1':'−1')+' frame');
+  stepQ=Math.max(-3,Math.min(3,stepQ+n));
   if(!stepping)runSteps();
 }
+/* Holding the key or button: one step right away, then keep stepping (each waiting for its frame)
+   until released. Repeats aren't queued, so it stops the moment you let go. */
+let held=0,repeat=0,holdT=0;
+function holdStart(dir){
+  if(held===dir)return;
+  held=dir;step(dir);clearTimeout(holdT);
+  holdT=setTimeout(()=>{if(held===dir){repeat=dir;if(!stepping)runSteps()}},300);
+}
+function holdEnd(){held=0;repeat=0;clearTimeout(holdT)}
+addEventListener('blur',holdEnd);
 async function runSteps(){
   stepping=true;
   try{
     await ensureFd();
-    while(stepQ!==0){const dir=Math.sign(stepQ);stepQ-=dir;if(!await stepOne(dir)){stepQ=0;break}}
+    while(stepQ!==0||repeat){const dir=stepQ?Math.sign(stepQ):repeat;if(stepQ)stepQ-=dir;if(!await stepOne(dir)){stepQ=0;repeat=0;break}}
   }finally{stepping=false;pos=null;ui()}
 }
 function seekFrame(t){
@@ -611,7 +621,12 @@ v.addEventListener('error',()=>{if(v.getAttribute('src'))$('#err').hidden=false}
 /* ---------- controls ---------- */
 $('#play').onclick=toggle;
 $('#prev').onclick=()=>go(-1);$('#next').onclick=()=>go(1);
-$('#fb').onclick=()=>step(-1);$('#ff').onclick=()=>step(1);
+for(const [id,dir] of [['#fb',-1],['#ff',1]]){
+  const b=$(id);
+  b.addEventListener('pointerdown',e=>{if(e.button===0){b.setPointerCapture(e.pointerId);holdStart(dir)}});
+  for(const ev of ['pointerup','pointercancel','lostpointercapture'])b.addEventListener(ev,holdEnd);
+  b.onclick=e=>{if(e.detail===0)step(dir)};  // Enter/Space on the focused button
+}
 $('#mute').onclick=()=>{v.muted=!v.muted;if(!v.muted&&v.volume===0)v.volume=.5};
 vol.oninput=()=>{v.volume=+vol.value;v.muted=+vol.value===0;vol.style.setProperty('--v',vol.value*100+'%')};
 $('#fs').onclick=()=>fullscreen();
@@ -1123,6 +1138,7 @@ addEventListener('contextmenu',e=>{
 
 /* ---------- keyboard ---------- */
 addEventListener('pointerup',e=>{if(e.pointerType!=='mouse')return;const b=document.activeElement;if(b&&b.matches('.controls button,.wb,.side button,.clipbox button'))b.blur()});
+document.addEventListener('keyup',e=>{if((e.key===','&&held<0)||(e.key==='.'&&held>0))holdEnd()});
 document.addEventListener('keydown',e=>{
   if(e.ctrlKey||e.metaKey||e.altKey)return;
   const tg=e.target;
@@ -1138,8 +1154,8 @@ document.addEventListener('keydown',e=>{
     case 'ArrowRight':seekBy(5);break;
     case 'ArrowUp':v.muted=false;v.volume=Math.min(1,v.volume+.05);osd(Math.round(v.volume*100)+'%');break;
     case 'ArrowDown':v.volume=Math.max(0,v.volume-.05);osd(Math.round(v.volume*100)+'%');break;
-    case ',':step(-1);break;
-    case '.':step(1);break;
+    case ',':if(!e.repeat)holdStart(-1);break;
+    case '.':if(!e.repeat)holdStart(1);break;
     case '<':bumpRate(-1);break;
     case '>':bumpRate(1);break;
     case 'n':go(1);break;
