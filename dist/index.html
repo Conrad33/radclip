@@ -494,16 +494,48 @@ async function ensureFd(){
   setTimeout(()=>probing=false,0);
   return fd;
 }
-async function step(n){
+/* Frame stepping by real frames, so it also works when frames aren't evenly spaced (variable frame rate).
+   Back: seek to just before the current frame's start, which always shows the previous frame.
+   Forward: seek ahead one typical frame; if the same frame is still showing, creep forward until a new one appears.
+   Presses queue up and each waits for its frame to be shown, so fast clicks never land on the same frame. */
+let stepQ=0,stepping=false;
+function step(n){
   if(idx<0||!isFinite(v.duration))return;
   if(!v.paused)v.pause();
-  const d=await ensureFd();
-  const base=pos!=null?pos:(cur!=null?cur:v.currentTime);
-  pos=Math.max(0,Math.min(base+n*d,v.duration-d*0.5));
-  if(clip.on)pos=Math.min(Math.max(pos,clip.s),clip.e);
-  v.currentTime=pos+Math.min(0.001,d*0.1);
-  ui();
-  osd((n>0?'+1':'−1')+' frame');
+  stepQ+=n;osd((n>0?'+1':'−1')+' frame');
+  if(!stepping)runSteps();
+}
+async function runSteps(){
+  stepping=true;
+  try{
+    await ensureFd();
+    while(stepQ!==0){const dir=Math.sign(stepQ);stepQ-=dir;if(!await stepOne(dir)){stepQ=0;break}}
+  }finally{stepping=false;pos=null;ui()}
+}
+function seekFrame(t){
+  return new Promise(res=>{
+    let done=false;const finish=mt=>{if(done)return;done=true;res(mt)};
+    if(hasRVFC)v.requestVideoFrameCallback((now,md)=>finish(md.mediaTime));
+    v.addEventListener('seeked',()=>setTimeout(()=>finish(cur!=null?cur:v.currentTime),150),{once:true});
+    pos=t;v.currentTime=t;ui();
+  });
+}
+async function stepOne(dir){
+  const d=fd||1/30,lo=clip.on?clip.s:0,hi=clip.on?clip.e:v.duration;
+  const t0=cur!=null?cur:v.currentTime;
+  if(dir<0){
+    if(t0<=lo+0.0005)return false;
+    await seekFrame(Math.max(lo,t0-0.0005));
+    return true;
+  }
+  let t=t0+d+0.001,mt=t0;
+  for(let k=0;k<10;k++){
+    if(t>=hi){if(hi<v.duration)await seekFrame(hi);return false}
+    mt=await seekFrame(t);
+    if(mt>t0+0.0001)return true;
+    t+=d*0.5;
+  }
+  return mt>t0+0.0001;
 }
 
 /* ---------- transport ---------- */
