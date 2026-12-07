@@ -6,8 +6,17 @@ import { buildParts, buildText, buildBadge } from './lib/build.js';
 
 const $=s=>document.querySelector(s);
 const T=window.__TAURI__,invoke=T.core.invoke,win=T.window.getCurrentWindow();
-// first thing: the page is up, so the app's startup watchdog doesn't restart it
+// first thing: the page is up (a restarted copy that fails before this stops instead of restarting again)
 invoke('page_ready').catch(()=>{});
+// uncaught errors go to the app, which reports them if the user agreed to crash reports
+const pageErrs=new Set();
+function pageError(e){
+  const x=e.reason||e.error||{},message=String(x.message||e.message||x);
+  if(pageErrs.size>=10||pageErrs.has(message))return;
+  pageErrs.add(message);
+  invoke('report_page_error',{name:String(x.name||'Error'),message,stack:String(x.stack||'')}).catch(()=>{});
+}
+addEventListener('error',pageError);addEventListener('unhandledrejection',pageError);
 const v=$('#v'),P=$('#player'),prog=$('#prog'),played=$('#played'),hov=$('#hov'),knob=$('#knob'),tip=$('#tip'),timeEl=$('#time'),list=$('#items'),menu=$('#menu'),vol=$('#vol');
 const S={get(k,d){try{const x=localStorage.getItem('fp.'+k);return x==null?d:JSON.parse(x)}catch(e){return d}},set(k,x){try{localStorage.setItem('fp.'+k,JSON.stringify(x))}catch(e){}}};
 const RATES=[0.25,0.5,0.75,1,1.25,1.5,1.75,2];
@@ -494,14 +503,25 @@ T.event.listen('tauri://drag-drop',e=>{document.body.classList.remove('drop');co
 T.event.listen('open-path',e=>openPath(e.payload));
 // after a restart, reopen what was open and say why; otherwise the file the app was started with, if any
 let snackT;
-function snack(text){
-  $('#snackt').textContent=text;$('#snack').hidden=false;
-  clearTimeout(snackT);snackT=setTimeout(()=>{$('#snack').hidden=true},10000);
+const snackHide=()=>{clearTimeout(snackT);$('#snack').hidden=true};
+// buttons: [label, onclick] pairs. A question stays until answered; anything else fades after 10 s.
+function snack(text,buttons,question){
+  $('#snackt').textContent=text;
+  const b=$('#snackb');b.textContent='';
+  for(const [label,fn] of buttons){const el=document.createElement('button');el.textContent=label;el.onclick=fn;b.append(el)}
+  $('#snack').hidden=false;clearTimeout(snackT);
+  if(!question)snackT=setTimeout(snackHide,10000);
 }
-$('#snacka').onclick=()=>invoke('open_crash_log').catch(fail);
-$('#snackx').onclick=()=>{clearTimeout(snackT);$('#snack').hidden=true};
-invoke('recovery').then(r=>{
-  if(r.cause)snack(r.cause==='hang'?'RadClip restarted after it stopped responding':'RadClip restarted after a crash');
+$('#snackx').onclick=snackHide;
+const setReporting=on=>invoke('set_reporting',{on}).catch(fail);
+invoke('recovery').then(async r=>{
+  if(r.cause){
+    const what=r.cause==='hang'?'RadClip restarted after it stopped responding':'RadClip restarted after a crash';
+    // the first crash asks about crash reports; after that it only offers the log
+    if(await invoke('reporting').catch(()=>'off')==='ask')
+      snack(what+'. Send crash reports?',[['Send',()=>{setReporting(true);snackHide()}],["Don't send",()=>{setReporting(false);snackHide()}]],true);
+    else snack(what,[['Open crash logs',()=>invoke('open_crash_log').catch(fail)]]);
+  }
   if(r.resume){resumeAt=r.resume;openPath(r.resume.path)}
   else return invoke('initial_path').then(p=>{if(p)openPath(p)});
 }).catch(()=>{});
@@ -872,13 +892,14 @@ async function updInstall(){
 }
 function aboutOpen(on){
   $('#about').hidden=!on;diagShow(false);
-  if(on){closeOthers('about');$('#aauto').checked=S.get('autoUpdate',true)!==false;if(!updBusy){updStat('','');updShow()}}
+  if(on){closeOthers('about');$('#aauto').checked=S.get('autoUpdate',true)!==false;invoke('reporting').then(c=>{$('#areport').checked=c==='on'}).catch(()=>{});if(!updBusy){updStat('','');updShow()}}
 }
 $('#wupd').onclick=()=>aboutOpen(true);
 $('#abx').onclick=()=>aboutOpen(false);
 $('#about').addEventListener('click',e=>{if(e.target.id==='about')aboutOpen(false)});
 $('#about').addEventListener('keydown',e=>{if(e.key==='Escape'){e.stopPropagation();aboutOpen(false)}});
 $('#aauto').onchange=e=>S.set('autoUpdate',e.target.checked);
+$('#areport').onchange=e=>setReporting(e.target.checked);
 $('#acheck').onclick=()=>upd?updInstall():updCheck(true);
 $('#agh').onclick=()=>invoke('open_external',{what:'github'}).catch(fail);
 $('#alic').onclick=()=>invoke('open_external',{what:'notices'}).catch(fail);

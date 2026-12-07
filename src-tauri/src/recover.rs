@@ -119,6 +119,11 @@ impl State {
         }
     }
 
+    /// Whether this copy was started by a recovery.
+    pub fn restarted(&self) -> bool {
+        self.cause.is_some()
+    }
+
     pub fn last(&self) -> Option<Resume> {
         lock(&self.last).clone()
     }
@@ -193,8 +198,21 @@ pub fn prepend(path: &Path, entry: &str) -> std::io::Result<()> {
     std::fs::write(path, text)
 }
 
+/// The newest entry's values, as (name, value) pairs, e.g. ("exit code", "0xC0000005").
+pub fn latest_entry(path: &Path) -> Vec<(String, String)> {
+    let text = std::fs::read_to_string(path).unwrap_or_default();
+    text.lines()
+        .skip(1)
+        .take_while(|l| !l.trim().is_empty())
+        .filter_map(|l| {
+            let (k, v) = l.trim_start().split_once("  ")?;
+            Some((k.to_string(), v.trim().to_string()))
+        })
+        .collect()
+}
+
 /// Where WebView2 writes its crash dumps for this app.
-fn dump_dir(app: &tauri::AppHandle) -> Option<PathBuf> {
+pub fn dump_dir(app: &tauri::AppHandle) -> Option<PathBuf> {
     let dir = tauri::Manager::path(app).app_local_data_dir().ok()?.join("EBWebView").join("Crashpad").join("reports");
     dir.is_dir().then_some(dir)
 }
@@ -464,6 +482,24 @@ mod tests {
         // unknown values are left out
         let bare = entry("t", &Report { kind: "RENDER_PROCESS_UNRESPONSIVE", ..Report::default() }, "stop", None, None, None);
         assert_eq!(bare, format!("t\n  kind        RENDER_PROCESS_UNRESPONSIVE\n  action      stop\n  radclip     {label}\n"));
+    }
+
+    #[test]
+    fn the_latest_entry_reads_back() {
+        let dir = std::env::temp_dir().join(format!("radclip-test-{}-entry", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let log = dir.join("crash-log.txt");
+        assert_eq!(latest_entry(&log), vec![]);
+        let r = Report { kind: "RENDER_PROCESS_EXITED", exit_code: Some(1), ..Report::default() };
+        prepend(&log, &entry("old", &r, "restart", None, None, None)).unwrap();
+        let r = Report { kind: "BROWSER_PROCESS_EXITED", exit_code: Some(-1_073_741_819), ..Report::default() };
+        prepend(&log, &entry("new", &r, "restart", None, Some("158.0"), None)).unwrap();
+        let e = latest_entry(&log);
+        let get = |k: &str| e.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
+        assert_eq!(get("kind"), Some("BROWSER_PROCESS_EXITED"));
+        assert_eq!(get("exit code"), Some("0xC0000005"));
+        assert_eq!(get("webview2"), Some("158.0"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
