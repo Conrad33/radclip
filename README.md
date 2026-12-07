@@ -57,7 +57,7 @@ This produces `src-tauri/target/release/radclip.exe`. Ship it with `WebView2Load
 
 The clip tool runs a trimmed static `ffmpeg.exe` next to the app. `tools/build-ffmpeg.sh` cross-compiles it on Linux with MinGW (x264, x265, SVT-AV1, dav1d, NVENC, AAC and only the filters the app uses).
 
-The installer is built with NSIS: put `RadClip.exe`, `WebView2Loader.dll`, `ffmpeg.exe` and the three licence files in `installer/`, then run `makensis installer/installer.nsi`. Release installers are signed with an Ed25519 key (`<installer>.sig`), and the app only installs updates whose signature matches.
+The installer is built with NSIS: put `RadClip.exe`, `WebView2Loader.dll`, `ffmpeg.exe` and the three licence files in `installer/`, then run `makensis installer/installer.nsi`. Release installers are signed with an Ed25519 key, and the app only installs updates whose signature matches. Signing happens in GitHub Actions (`.github/workflows/sign-release.yml`) when a release is published: it adds `<installer>.sig` using the key stored in the `RADCLIP_UPDATE_KEY` secret.
 
 ## Licence
 
