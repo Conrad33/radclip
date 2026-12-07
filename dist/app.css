@@ -50,6 +50,7 @@ kbd{font:500 12px/1 Roboto,sans-serif;background:var(--card);border-radius:4px;p
 .err[hidden]{display:none}
 .snack{position:absolute;left:14px;bottom:86px;z-index:5;display:flex;align-items:center;gap:4px;max-width:calc(100% - 28px);padding:6px 6px 6px 14px;border-radius:8px;background:#f1f1f1;color:#0f0f0f;font-size:13.5px}
 .snack[hidden]{display:none}
+.snackb{display:flex}
 .snack button{flex:none;padding:6px 8px;border-radius:4px;background:none;color:#065fd4;font:500 13.5px Roboto,system-ui,sans-serif;cursor:pointer}
 .snack button:hover{background:rgba(6,95,212,.1)}
 .snack .snackx{display:grid;place-items:center;width:30px;height:30px;padding:0;color:#555}

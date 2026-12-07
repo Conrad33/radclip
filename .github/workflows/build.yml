@@ -82,6 +82,8 @@ jobs:
       RADCLIP_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
       RADCLIP_RUN_NUMBER: ${{ github.run_number }}
       RADCLIP_RUN_ID: ${{ github.run_id }}
+      # for uploading debug symbols; empty where the secret isn't available
+      SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
@@ -89,6 +91,14 @@ jobs:
         with:
           workspaces: src-tauri
       - run: cargo build --release --locked
+        working-directory: src-tauri
+      # crash reports from this build show function names: Sentry gets radclip.pdb (and the exe it
+      # belongs to), with the source files it points at
+      - name: Upload debug symbols to Sentry
+        if: env.SENTRY_AUTH_TOKEN != ''
+        env:
+          SENTRY_PROJECT: conrad-7a/radclip
+        run: npx -y @sentry/cli@4.6.0 debug-files upload --include-sources target/release/radclip.exe target/release/radclip.pdb
         working-directory: src-tauri
       - uses: actions/upload-artifact@v7
         with:

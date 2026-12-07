@@ -17,6 +17,7 @@ matroska = "0.30.1"
 arboard = { version = "3.7.0", default-features = false }
 serde_json = "1"
 ed25519-dalek = { version = "2", default-features = false, features = ["std"] }
+sentry = { version = "0.49", default-features = false, features = ["backtrace", "contexts", "panic", "debug-images"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_System_SystemInformation", "Win32_Security"] }
@@ -48,4 +49,6 @@ opt-level = "s"
 lto = true
 codegen-units = 1
 strip = true
+# a separate radclip.pdb, uploaded to Sentry by CI so crash reports show function names; the exe stays small
+debug = "line-tables-only"
 panic = "abort"

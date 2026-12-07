@@ -24,7 +24,7 @@ pub struct UpdateInfo {
     pub sig_url: String,
 }
 
-fn curl() -> Command {
+pub fn curl() -> Command {
     let mut c = Command::new(if cfg!(windows) { "curl.exe" } else { "curl" });
     process::no_window(&mut c);
     c.args(["-fsSL", "--retry", "2", "-H", "User-Agent: RadClip"]);

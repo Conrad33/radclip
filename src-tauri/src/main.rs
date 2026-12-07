@@ -11,6 +11,7 @@ mod frames;
 mod probe;
 mod process;
 mod recover;
+mod report;
 mod shell;
 mod thumbs;
 mod update;
@@ -72,6 +73,7 @@ fn page_ready(state: tauri::State<recover::State>) {
 /// The page's current video, time and whether it's playing, so a restart can pick up there.
 #[tauri::command]
 fn note_position(state: tauri::State<recover::State>, path: String, t: f64, playing: bool) {
+    report::note_video(&path);
     state.note(path, t, playing);
 }
 
@@ -79,6 +81,24 @@ fn note_position(state: tauri::State<recover::State>, path: String, t: f64, play
 #[tauri::command]
 fn recovery(state: tauri::State<recover::State>) -> recover::Recovery {
     state.take_recovery()
+}
+
+/// Whether the user agreed to send crash reports: "ask" (not yet), "on" or "off".
+#[tauri::command]
+fn reporting() -> report::Consent {
+    report::consent()
+}
+
+/// The user's answer about crash reports. Yes right after a crash restart also sends that crash.
+#[tauri::command]
+fn set_reporting(state: tauri::State<recover::State>, on: bool) -> Result<(), String> {
+    report::set_consent(on, state.restarted())
+}
+
+/// An uncaught error in the page, reported if the user agreed.
+#[tauri::command]
+async fn report_page_error(name: String, message: String, stack: String) -> Result<(), String> {
+    blocking(move || report::page_error(&name, &message, &stack)).await
 }
 
 #[tauri::command]
@@ -265,6 +285,7 @@ fn main() {
             if let Some(w) = app.get_webview_window("main") {
                 recover::watch(app.handle(), &w);
             }
+            report::start(app.state::<recover::State>().restarted());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -274,6 +295,9 @@ fn main() {
             note_position,
             recovery,
             open_crash_log,
+            reporting,
+            set_reporting,
+            report_page_error,
             probe_file,
             clip_encoders,
             clip_export,
