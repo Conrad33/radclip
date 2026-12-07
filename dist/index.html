@@ -867,7 +867,7 @@ $('#spd').onclick=e=>{e.stopPropagation();const on=!menu.classList.contains('on'
 menu.onclick=e=>{const b=e.target.closest('[data-r]');if(b){setRate(+b.dataset.r);menu.classList.remove('on')}};
 document.addEventListener('click',e=>{if(!e.target.closest('#menu,#spd'))menu.classList.remove('on')});
 document.addEventListener('fullscreenchange',fsUI);
-P.addEventListener('click',e=>{if(e.target.closest('.controls,.empty-state,.err,.infop,.wbar'))return;if($('#app').classList.contains('showside')){side(false);return}toggle()});
+P.addEventListener('click',e=>{if(!e.target.isConnected||e.target.closest('.controls,.menu,.clipbox,.empty-state,.err,.infop,.wbar'))return;if(menu.classList.contains('on')){menu.classList.remove('on');return}if($('#app').classList.contains('showside')){side(false);return}toggle()});
 P.addEventListener('dblclick',e=>{if(e.target.closest('.controls,.empty-state,.infop,.wbar'))return;fullscreen()});
 P.addEventListener('pointermove',idleKick);
 P.addEventListener('pointerleave',()=>{if(!v.paused&&!scrub)P.classList.add('idle')});
