@@ -49,4 +49,6 @@ opt-level = "s"
 lto = true
 codegen-units = 1
 strip = true
+# a separate radclip.pdb, uploaded to Sentry by CI so crash reports show function names; the exe stays small
+debug = "line-tables-only"
 panic = "abort"
