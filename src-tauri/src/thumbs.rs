@@ -1,0 +1,248 @@
+//! Preview images: the timeline's sprite sheet and the Up next list's thumbnails, both cached on
+//! disk and made from keyframes only, so even long files take moments.
+
+use crate::{clip, process};
+use serde::Serialize;
+use std::path::PathBuf;
+use std::process::Stdio;
+use std::sync::OnceLock;
+
+/// A cache file name for a video: a hash of its path, size and modified time, so an edited or replaced
+/// file gets new entries. FNV-1a, because unlike the standard library's hasher its output never
+/// changes between builds, so the cache survives app updates.
+fn cache_key(path: &str, meta: &std::fs::Metadata) -> String {
+    let mtime = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos());
+    format!("{:016x}", fnv1a(format!("{path}|{}|{mtime}", meta.len()).as_bytes()))
+}
+
+fn fnv1a(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, &b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3))
+}
+
+// ---------- timeline previews ----------
+
+#[derive(Serialize, Debug, PartialEq)]
+pub struct Thumbs {
+    pub sheet: String,
+    pub cols: u32,
+    pub rows: u32,
+    pub count: u32,
+    pub interval: f64,
+    pub w: u32,
+    pub h: u32,
+}
+
+/// The sheet's layout: up to 100 frames 240 px wide, at least a second apart, 10 to a row.
+fn sheet_layout(duration: f64, src_w: u32, src_h: u32) -> (u32, u32, u32, u32, f64) {
+    let w = 240u32;
+    let h = ((f64::from(w) * f64::from(src_h) / f64::from(src_w) / 2.0).round() as u32 * 2).max(2);
+    let interval = (duration / 100.0).max(1.0);
+    let count = ((duration / interval).ceil() as u32).clamp(1, 100);
+    let cols = 10u32.min(count);
+    (w, h, cols, count, interval)
+}
+
+/// Makes (or reuses) a sprite sheet of preview frames for the timeline.
+pub fn timeline(path: &str, duration: f64, src_w: u32, src_h: u32) -> Result<Thumbs, String> {
+    if duration.is_nan() || duration <= 0.0 || src_w == 0 || src_h == 0 {
+        return Err("no video".into());
+    }
+    let meta = std::fs::metadata(path).map_err(|e| e.to_string())?;
+    let (w, h, cols, count, interval) = sheet_layout(duration, src_w, src_h);
+    let rows = count.div_ceil(cols);
+    let dir = clip::clip_dir();
+    let _ = std::fs::create_dir_all(&dir);
+    let sheet = dir.join(format!("thumbs_{}.jpg", cache_key(path, &meta)));
+    let out = Thumbs { sheet: sheet.to_string_lossy().into_owned(), cols, rows, count, interval, w, h };
+    if sheet.exists() {
+        return Ok(out);
+    }
+    let part = sheet.with_extension("jpg.part");
+    let ok = process::run(
+        process::ffmpeg_background()
+            .args(["-hide_banner", "-nostdin", "-y", "-loglevel", "error", "-skip_frame", "nokey", "-i", path, "-an", "-sn", "-vf"])
+            .arg(format!("fps=1/{interval},scale={w}:{h},tile={cols}x{rows}"))
+            .args(["-frames:v", "1", "-q:v", "4", "-f", "image2"])
+            .arg(&part)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null()),
+    );
+    if !ok {
+        let _ = std::fs::remove_file(&part);
+        return Err("couldn't make previews".into());
+    }
+    std::fs::rename(&part, &sheet).map_err(|e| e.to_string())?;
+    Ok(out)
+}
+
+// ---------- Up next thumbnails ----------
+
+#[derive(Serialize)]
+pub struct ListThumb {
+    /// Path of the cached JPG, if a frame could be read.
+    pub thumb: Option<String>,
+    /// Length in seconds, if ffmpeg could read it.
+    pub dur: Option<f64>,
+}
+
+/// Where Up next thumbnails are kept between runs.
+pub fn list_dir() -> PathBuf {
+    std::env::var_os("LOCALAPPDATA").map_or_else(std::env::temp_dir, PathBuf::from).join("RadClip").join("thumbs")
+}
+
+const LIST_KEEP: usize = 20_000;
+
+/// Deletes the oldest cached thumbnails once there are more than `LIST_KEEP` videos' worth.
+fn prune_list() {
+    let Ok(rd) = std::fs::read_dir(list_dir()) else { return };
+    let mut entries: Vec<(std::time::SystemTime, PathBuf)> = rd
+        .flatten()
+        .filter(|e| e.path().extension().is_some_and(|x| x == "dur"))
+        .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
+        .collect();
+    if entries.len() <= LIST_KEEP {
+        return;
+    }
+    entries.sort();
+    let extra = entries.len() - (LIST_KEEP * 9 / 10);
+    for (_, p) in entries.into_iter().take(extra) {
+        let _ = std::fs::remove_file(p.with_extension("jpg"));
+        let _ = std::fs::remove_file(&p);
+    }
+}
+
+/// The length from ffmpeg's "Duration: 00:01:23.45" line.
+fn parse_duration(stderr: &str) -> Option<f64> {
+    let i = stderr.find("Duration: ")? + 10;
+    let mut p = stderr.get(i..i + 11)?.split(':');
+    let h: f64 = p.next()?.trim().parse().ok()?;
+    let m: f64 = p.next()?.trim().parse().ok()?;
+    let sec: f64 = p.next()?.trim().parse().ok()?;
+    let d = h * 3600.0 + m * 60.0 + sec;
+    (d > 0.0).then_some(d)
+}
+
+/// Thumbnail and length for one file in the Up next list, cached on disk by path, size and date.
+/// Only one keyframe is decoded, so this takes a fraction of a second even for long files.
+pub fn list_thumb(path: &str) -> Result<ListThumb, String> {
+    static PRUNED: OnceLock<()> = OnceLock::new();
+    PRUNED.get_or_init(|| {
+        std::thread::spawn(prune_list);
+    });
+    let meta = std::fs::metadata(path).map_err(|e| e.to_string())?;
+    let dir = list_dir();
+    let _ = std::fs::create_dir_all(&dir);
+    let base = dir.join(cache_key(path, &meta));
+    let jpg = base.with_extension("jpg");
+    let durf = base.with_extension("dur");
+    let found = |dur: Option<f64>| ListThumb { thumb: jpg.exists().then(|| jpg.to_string_lossy().into_owned()), dur };
+    if let Ok(s) = std::fs::read_to_string(&durf) {
+        return Ok(found(s.trim().parse().ok().filter(|d: &f64| *d > 0.0)));
+    }
+    // 1. read the header for the length (ffmpeg stops at once: no output given)
+    let dur = process::ffmpeg_background()
+        .args(["-hide_banner", "-nostdin", "-i", path])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .ok()
+        .and_then(|child| {
+            process::track(&child);
+            child.wait_with_output().ok()
+        })
+        .and_then(|o| parse_duration(&String::from_utf8_lossy(&o.stderr)));
+    // 2. one keyframe about 10% in (at most 30 s), scaled to 240 px wide
+    let at = dur.map_or(0.0, |d| (d * 0.1).min(30.0));
+    let part = base.with_extension("jpg.part");
+    let ok = process::run(
+        process::ffmpeg_background()
+            .args(["-hide_banner", "-nostdin", "-y", "-loglevel", "error", "-skip_frame", "nokey", "-noaccurate_seek", "-ss"])
+            .arg(format!("{at:.3}"))
+            .args(["-i", path, "-an", "-sn", "-dn", "-frames:v", "1", "-vf", "scale=240:-2", "-q:v", "5", "-f", "image2"])
+            .arg(&part)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null()),
+    );
+    if ok && part.exists() {
+        let _ = std::fs::rename(&part, &jpg);
+    } else {
+        let _ = std::fs::remove_file(&part);
+    }
+    let _ = std::fs::write(&durf, dur.map_or_default(|d| format!("{d:.3}")));
+    Ok(found(dur))
+}
+
+// ---------- Diagnostics (About) ----------
+
+/// The thumbnail cache's size, for About's Diagnostics.
+#[derive(Serialize, Default)]
+pub struct CacheInfo {
+    pub videos: u64,
+    pub bytes: u64,
+}
+
+pub fn cache_info() -> CacheInfo {
+    let mut c = CacheInfo::default();
+    for e in std::fs::read_dir(list_dir()).into_iter().flatten().flatten() {
+        if let Ok(m) = e.metadata() {
+            c.bytes += m.len();
+            if e.path().extension().is_some_and(|x| x == "dur") {
+                c.videos += 1;
+            }
+        }
+    }
+    c
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fnv1a_matches_the_reference_values() {
+        assert_eq!(fnv1a(b""), 0xcbf2_9ce4_8422_2325);
+        assert_eq!(fnv1a(b"a"), 0xaf63_dc4c_8601_ec8c);
+        assert_eq!(fnv1a(b"foobar"), 0x8594_4171_f739_67e8);
+    }
+
+    #[test]
+    fn cache_key_is_16_hex_digits_and_changes_with_the_path() {
+        let meta = std::fs::metadata(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml")).unwrap();
+        let a = cache_key("a.mp4", &meta);
+        assert_eq!(a.len(), 16);
+        assert!(a.chars().all(|c| c.is_ascii_hexdigit()));
+        assert_eq!(a, cache_key("a.mp4", &meta));
+        assert_ne!(a, cache_key("b.mp4", &meta));
+    }
+
+    #[test]
+    fn sheet_layout_for_a_long_video() {
+        // 1 hour: 100 frames 36 s apart, 10 by 10, 16:9 at 240 px wide
+        assert_eq!(sheet_layout(3600.0, 1920, 1080), (240, 136, 10, 100, 36.0));
+    }
+
+    #[test]
+    fn sheet_layout_for_a_short_video() {
+        // 7.5 s: a frame a second, 8 of them in one row
+        assert_eq!(sheet_layout(7.5, 1080, 1920), (240, 426, 8, 8, 1.0));
+    }
+
+    #[test]
+    fn timeline_refuses_a_missing_video() {
+        assert_eq!(timeline("x.mp4", 0.0, 1920, 1080), Err("no video".into()));
+        assert_eq!(timeline("x.mp4", f64::NAN, 1920, 1080), Err("no video".into()));
+        assert_eq!(timeline("x.mp4", 10.0, 0, 1080), Err("no video".into()));
+    }
+
+    #[test]
+    fn parse_duration_reads_ffmpegs_header() {
+        let err = "Input #0, matroska,webm, from 'a.mkv':\n  Duration: 01:02:03.50, start: 0.000000, bitrate: 50000 kb/s\n";
+        assert_eq!(parse_duration(err), Some(3723.5));
+        assert_eq!(parse_duration("  Duration: N/A, start: 0"), None);
+        assert_eq!(parse_duration("  Duration: 00:00:00.00, start"), None);
+        assert_eq!(parse_duration("nothing here"), None);
+    }
+}

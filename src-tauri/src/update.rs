@@ -5,11 +5,12 @@
 //! public half is below, so a tampered download is never installed. Downloads use Windows' own
 //! curl.exe, which keeps TLS out of the app.
 
+use crate::process;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
-const REPO: &str = "Conrad33/radclip";
+pub const REPO: &str = "Conrad33/radclip";
 const PUBKEY: [u8; 32] = [
     0xa8, 0x7e, 0xfd, 0x11, 0xcd, 0x87, 0x2a, 0x59, 0xcc, 0xb2, 0xb5, 0xe0, 0xb3, 0xbe, 0x13, 0xf7, 0x0d, 0xb0, 0xbe, 0x2b, 0x6c, 0xa1,
     0x05, 0x50, 0x45, 0x16, 0x67, 0x1e, 0x28, 0x33, 0x33, 0xa4,
@@ -25,11 +26,7 @@ pub struct UpdateInfo {
 
 fn curl() -> Command {
     let mut c = Command::new(if cfg!(windows) { "curl.exe" } else { "curl" });
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        c.creation_flags(0x0800_0000); // no console window
-    }
+    process::no_window(&mut c);
     c.args(["-fsSL", "--retry", "2", "-H", "User-Agent: RadClip"]);
     c.stdin(Stdio::null()).stderr(Stdio::piped());
     c
@@ -97,9 +94,13 @@ pub fn from_release(j: &serde_json::Value, current: &str) -> Option<UpdateInfo> 
 
 /// Checks a file against its 64-byte signature made with the release key.
 pub fn verify(data: &[u8], sig: &[u8]) -> Result<(), String> {
+    verify_with(&PUBKEY, data, sig)
+}
+
+fn verify_with(public_key: &[u8; 32], data: &[u8], sig: &[u8]) -> Result<(), String> {
     use ed25519_dalek::{Signature, VerifyingKey};
     let sig: [u8; 64] = sig.try_into().map_err(|_| "The update's signature is missing or damaged".to_string())?;
-    let key = VerifyingKey::from_bytes(&PUBKEY).map_err(|_| "Bad update key".to_string())?;
+    let key = VerifyingKey::from_bytes(public_key).map_err(|_| "Bad update key".to_string())?;
     key.verify_strict(data, &Signature::from_bytes(&sig))
         .map_err(|_| "The update's signature doesn't match, so it wasn't installed".to_string())
 }
@@ -114,6 +115,10 @@ pub fn install(info: &UpdateInfo) -> Result<(), String> {
     if !info.installer_url.starts_with(&format!("https://github.com/{REPO}/releases/download/")) {
         return Err("Unexpected download address".into());
     }
+    // the version names the saved installer, so it can't be allowed to point anywhere else
+    if info.version.is_empty() || !info.version.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-') {
+        return Err("Unexpected version".into());
+    }
     let dir = update_dir();
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
@@ -127,8 +132,95 @@ pub fn install(info: &UpdateInfo) -> Result<(), String> {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        c.creation_flags(0x0000_0008 | 0x0000_0200); // detached, new process group
+        // the installer outlives the app: no console, and not in the app's process group
+        const DETACHED_PROCESS: u32 = 0x0000_0008;
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+        c.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
     }
     c.spawn().map_err(|e| format!("Couldn't start the installer: {e}"))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ed25519_dalek::{Signer, SigningKey};
+    use serde_json::json;
+
+    fn release(tag: &str, assets: &[&str]) -> serde_json::Value {
+        json!({
+            "tag_name": tag,
+            "body": "What's new",
+            "assets": assets.iter().map(|n| json!({
+                "name": n,
+                "browser_download_url": format!("https://github.com/{REPO}/releases/download/{tag}/{n}"),
+            })).collect::<Vec<_>>(),
+        })
+    }
+
+    #[test]
+    fn newer_compares_numerically() {
+        assert!(newer("v1.10.0", "1.9.9"));
+        assert!(newer("1.0.1", "1.0"));
+        assert!(newer("V2", "1.99.99"));
+        assert!(!newer("1.0.0", "1.0.0"));
+        assert!(!newer("1.0", "1.0.0"));
+        assert!(!newer("v1.2.0", "1.10.0"));
+    }
+
+    #[test]
+    fn parse_ver_treats_junk_as_zero() {
+        assert_eq!(parse_ver(" v1.2.x "), vec![1, 2, 0]);
+    }
+
+    #[test]
+    fn from_release_picks_the_signed_setup() {
+        let j = release("v1.2.0", &["RadClip-1.2.0.zip", "RadClip-Setup-1.2.0.exe", "RadClip-Setup-1.2.0.exe.sig"]);
+        let u = from_release(&j, "1.1.0").unwrap();
+        assert_eq!(u.version, "1.2.0");
+        assert_eq!(u.notes, "What's new");
+        assert!(u.installer_url.ends_with("/RadClip-Setup-1.2.0.exe"));
+        assert!(u.sig_url.ends_with("/RadClip-Setup-1.2.0.exe.sig"));
+    }
+
+    #[test]
+    fn from_release_ignores_old_or_unsigned_releases() {
+        let signed = ["RadClip-Setup-1.2.0.exe", "RadClip-Setup-1.2.0.exe.sig"];
+        assert!(from_release(&release("v1.2.0", &signed), "1.2.0").is_none());
+        assert!(from_release(&release("v1.2.0", &["RadClip-Setup-1.2.0.exe"]), "1.0.0").is_none());
+        assert!(from_release(&release("v1.2.0", &["RadClip-1.2.0.zip"]), "1.0.0").is_none());
+        assert!(from_release(&json!({}), "1.0.0").is_none());
+    }
+
+    #[test]
+    fn verify_accepts_only_a_matching_signature() {
+        let key = SigningKey::from_bytes(&[7u8; 32]);
+        let public = key.verifying_key().to_bytes();
+        let data = b"installer bytes";
+        let sig = key.sign(data).to_bytes();
+        assert_eq!(verify_with(&public, data, &sig), Ok(()));
+        assert!(verify_with(&public, b"tampered bytes", &sig).unwrap_err().contains("doesn't match"));
+        assert!(verify_with(&public, data, &sig[..63]).unwrap_err().contains("missing or damaged"));
+    }
+
+    #[test]
+    fn the_release_key_rejects_a_test_signature() {
+        let sig = SigningKey::from_bytes(&[7u8; 32]).sign(b"x").to_bytes();
+        assert!(verify(b"x", &sig).is_err());
+    }
+
+    #[test]
+    fn install_refuses_other_addresses_and_odd_versions() {
+        let info = |url: &str, version: &str| UpdateInfo {
+            version: version.into(),
+            notes: String::new(),
+            installer_url: url.into(),
+            sig_url: String::new(),
+        };
+        let ok_url = format!("https://github.com/{REPO}/releases/download/v1/RadClip-Setup-1.exe");
+        assert_eq!(install(&info("https://example.com/RadClip-Setup.exe", "1.0")), Err("Unexpected download address".into()));
+        assert_eq!(install(&info(&ok_url, r"..\..\evil")), Err("Unexpected version".into()));
+        assert_eq!(install(&info(&ok_url, "1.0/../../evil")), Err("Unexpected version".into()));
+        assert_eq!(install(&info(&ok_url, "")), Err("Unexpected version".into()));
+    }
 }
