@@ -662,8 +662,7 @@ function liveInfo(t,force){
   // only an exact count from the file's own frame list is shown as fact; until then, the time
   if(ft){const n=ft.length;el.textContent=`Frame ${(Math.min(Math.max(i,0),n-1)+1).toLocaleString()} of ${n.toLocaleString()}`;return}
   if(ftCounting){el.textContent=`${fmt(t)} · counting frames…`;return}
-  const sf=(vt&&vt.fps)?1/vt.fps:0,n=sf&&d?Math.round(d/sf):0;
-  el.textContent=n?`About frame ${(Math.min(Math.max(Math.round(t/sf),0),n-1)+1).toLocaleString()} of ${n.toLocaleString()}`:fmt(t);
+  el.textContent=ftFor===(files[idx]&&files[idx].path)?`${fmt(t)} · Couldn't count frames`:fmt(t);
 }
 async function showInfo(on){
   if(typeof on!=='boolean')on=infop.hidden;
@@ -1427,7 +1426,8 @@ function frameCanvas(){
   const c=document.createElement('canvas');c.width=v.videoWidth;c.height=v.videoHeight;
   c.getContext('2d').drawImage(v,0,0);return c;
 }
-const frameNo=()=>{const t=cur!=null?cur:v.currentTime;if(fIdx!=null&&Math.abs(t-fIdxT)<1e-4)return fIdx+1;if(ft)return frameAt(t)+1;return fd?Math.round(t/fd):Math.round(t*1000)};
+// timestamp for file names, e.g. 0-41.300 or 1-02-03.300 (no colons: not allowed in Windows file names)
+const stampName=()=>{const t=Math.max(0,cur!=null?cur:v.currentTime),h=Math.floor(t/3600),m=Math.floor(t%3600/60),sec=(t%60).toFixed(3).padStart(6,'0');return h?`${h}-${String(m).padStart(2,'0')}-${sec}`:`${m}-${sec}`};
 function copyFrame(){
   if(!v.videoWidth)return;
   const blob=new Promise((ok,no)=>{try{frameCanvas().toBlob(b=>b?ok(b):no(new Error("Couldn't capture the frame")),'image/png')}catch(e){no(e)}});
@@ -1438,7 +1438,7 @@ async function saveFrame(){
   const sep=f.path.includes('\\')?'\\':'/',stem=f.name.replace(/\.[^.]+$/,'');
   try{
     const blob=await new Promise((ok,no)=>frameCanvas().toBlob(b=>b?ok(b):no(new Error("Couldn't capture the frame")),'image/png'));
-    const to=await invoke('plugin:dialog|save',{options:{title:'Save frame',defaultPath:dirOf(f.path)+sep+`${stem}_frame${frameNo()}.png`,filters:[{name:'PNG image',extensions:['png']}]}});
+    const to=await invoke('plugin:dialog|save',{options:{title:'Save frame',defaultPath:dirOf(f.path)+sep+`${stem}_${stampName()}.png`,filters:[{name:'PNG image',extensions:['png']}]}});
     if(!to)return;
     await invoke('save_frame',new Uint8Array(await blob.arrayBuffer()),{headers:{'x-path':encodeURIComponent(to)}});
     osd('Frame saved');
