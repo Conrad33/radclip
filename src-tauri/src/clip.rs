@@ -36,6 +36,12 @@ pub struct ClipOpts {
     /// The user picked the GIF frame rate, so fitting the size only lowers the resolution.
     #[serde(default)]
     pub fps_locked: bool,
+    /// AAC bitrate for the (mixed) audio: 128, or 96 when the size limit is tight.
+    #[serde(default = "default_audio_kbps")]
+    pub audio_kbps: f64,
+}
+fn default_audio_kbps() -> f64 {
+    128.0
 }
 
 #[derive(Serialize, Clone)]
@@ -128,7 +134,9 @@ static ENCODERS: OnceLock<Encoders> = OnceLock::new();
 
 fn try_encoder(name: &str) -> bool {
     run(command()
-        .args(["-hide_banner", "-nostdin", "-loglevel", "error", "-f", "lavfi", "-i", "color=c=black:s=256x144:d=0.1", "-frames:v", "1", "-c:v", name, "-f", "null", "-"])
+        // the frame comes from a filter, not a lavfi input: an input would need the wrapped_avframe
+        // decoder, which the trimmed ffmpeg doesn't include, and the test would always fail
+        .args(["-hide_banner", "-nostdin", "-loglevel", "error", "-filter_complex", "color=c=black:s=256x144:d=0.1", "-frames:v", "1", "-c:v", name, "-f", "null", "-"])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null()))
@@ -350,7 +358,7 @@ impl ClipState {
     /// limit, it encodes at about the recording's own bitrate (`max_video_kbps`).
     fn export_video(&self, app: &AppHandle, o: &ClipOpts, dur: f64, target: u64, part: &Path) -> Result<(), String> {
         let enc = encoders();
-        let audio_kbps = if o.audio.is_empty() { 0.0 } else { 128.0 };
+        let audio_kbps = if o.audio.is_empty() { 0.0 } else { o.audio_kbps };
         let height = o.height.unwrap_or(o.src_height);
         let limited = target > 0;
         let mut video_kbps = if limited {
@@ -404,7 +412,7 @@ impl ClipState {
                     a.extend(sv(&["-tag:v", "hvc1"]));
                 }
                 if !o.audio.is_empty() {
-                    a.extend(sv(&["-c:a", "aac", "-b:a", "128k"]));
+                    a.extend(sv(&["-c:a", "aac", "-b:a", &format!("{}k", o.audio_kbps.round() as u64)]));
                 }
                 a.extend(sv(&["-movflags", "+faststart", "-f", "mp4"]));
                 a.push(part.to_string_lossy().into_owned());
@@ -496,8 +504,9 @@ impl ClipState {
             // GIF size scales roughly with pixel count and frame count.
             let ratio = target as f64 / size as f64 * 0.92;
             let s = ratio.sqrt();
-            // step down through GIF-safe rates (100/n per second), never below 10
-            let lower = [25.0, 20.0, 15.0, 10.0].into_iter().find(|&x| x < fps - 0.5);
+            // Auto starts at 20 fps and steps straight to 10: both are whole hundredths of a second per
+            // frame (GIF's timing unit) and divide 60 fps evenly, so motion stays smooth
+            let lower = [10.0].into_iter().find(|&x| x < fps - 0.5);
             if s < 0.8 && !o.fps_locked && lower.is_some() {
                 let next = lower.unwrap();
                 h = ((h as f64) * (ratio * fps / next).sqrt().min(1.0)) as u32;

@@ -165,10 +165,10 @@ kbd{font:500 12px/1 Roboto,sans-serif;background:var(--card);border-radius:4px;p
         <div class="cbh"><span id="cbtitle">Clip</span><span id="crng"></span></div>
         <div class="cbform" id="cbform">
           <div class="cbmax"><label class="cbl2" for="cmb">Max size</label><label class="cbsize"><input id="cmb" type="text" inputmode="decimal" autocomplete="off" spellcheck="false" placeholder="No limit"><button class="cbclr" id="cmbx" type="button" aria-label="No limit" tabindex="-1"><svg><use href="#i-x"/></svg></button><span id="cmbu">MB</span></label></div>
+          <div class="cbmax"><span class="cbl2">Format</span><div class="cseg" id="cfmt" role="radiogroup" aria-label="Format"><button data-f="av1">AV1</button><button data-f="h264">H.264</button><button data-f="hevc">HEVC</button><button data-f="gif">GIF</button></div></div>
           <div class="cres" id="cresult"><div class="crb"><span id="crbig"></span><i class="cbadge" id="cbadge"></i></div><div class="crs" id="crsub"></div></div>
           <div class="cerr" id="cerr" hidden><b id="cerrt"></b><small id="cerrs"></small></div>
           <div class="ccust" id="ccust" hidden>
-            <div><div class="cbl">Format</div><div class="cseg" id="cfmt" role="radiogroup" aria-label="Format"><button data-f="h264">H.264</button><button data-f="hevc">HEVC</button><button data-f="av1">AV1</button><button data-f="gif">GIF</button></div></div>
             <div class="cbrow">
               <div class="g1"><div class="cbl">Resolution</div><div class="dd"><button class="ddb" id="cres" aria-haspopup="menu"></button></div></div>
               <div class="g1"><div class="cbl">Frame rate</div><div class="dd"><button class="ddb" id="cfps" aria-haspopup="menu"></button></div></div>
@@ -176,7 +176,7 @@ kbd{font:500 12px/1 Roboto,sans-serif;background:var(--card);border-radius:4px;p
             <div id="caud"></div>
           </div>
         </div>
-        <div class="cbfoot" id="cbfoot"><button class="ccz" id="ccz" aria-expanded="false"><span>Customize</span><svg><use href="#i-down"/></svg></button><button class="cexp" id="cexp">Export</button></div>
+        <div class="cbfoot" id="cbfoot"><button class="ccz" id="ccz" aria-expanded="false"><span>Quality</span><svg><use href="#i-down"/></svg></button><button class="cexp" id="cexp">Export</button></div>
         <div class="cbprog" id="cbprog" hidden><div class="cbbar"><i id="cbbar"></i></div><div class="cbpt"><div><span id="cbpt">Exporting</span><small id="cbps"></small></div><button class="cbtn" id="ccancel">Cancel</button></div></div>
         <div class="cbdone" id="cbdone" hidden>
           <div class="ctile"><canvas id="cthumb" width="192" height="108"></canvas><div><b id="cdn"></b><small id="cdm"></small></div></div>
@@ -246,7 +246,8 @@ kbd{font:500 12px/1 Roboto,sans-serif;background:var(--card);border-radius:4px;p
   .g1{flex:1;min-width:0}
   .cbl{display:block;font-size:12px;font-weight:500;color:#b5b5b5;margin-bottom:8px}
   .cbmax{display:flex;align-items:center;gap:10px}
-  .cbl2{font-size:13px;font-weight:500;color:#b5b5b5;white-space:nowrap}
+  .cbl2{width:62px;flex:none;font-size:13px;font-weight:500;color:#b5b5b5;white-space:nowrap}
+  .cbmax .cseg{flex:1}
   .cbsize{height:40px;width:150px;box-sizing:border-box;display:flex;align-items:center;gap:6px;padding:0 12px;border-radius:10px;background:rgba(255,255,255,.08);cursor:text}
   .cbsize:focus-within{box-shadow:inset 0 0 0 1px #3ea6ff}
   .cbsize input{width:100%;min-width:0;border:0;background:transparent;color:var(--ink);font:500 15px Roboto,sans-serif;outline:none;padding:0;font-variant-numeric:tabular-nums}
@@ -1011,9 +1012,9 @@ const clip={on:false,s:0,e:0,drag:null,busy:false,file:null,aSel:null,enc:null,l
 const cbox=$('#clipbox');
 const RES=[2160,1440,1080,720,480,360,240];
 const FPSO=[60,50,30,25,24,15,10];
-// GIF stores frame delays in hundredths of a second, so only 100/n rates play evenly (15 is close enough)
+// GIF stores frame delays in hundredths of a second, so only 100/n rates play evenly; Auto uses 20 and 10
 const GIFR=[50,25,20,15,10];
-const fpsKey=()=>curFmt()==='gif'?'clipFpsGif':'clipFps';
+const fpsKey=()=>curFmt()==='gif'?'qFpsGif':'qFps';
 const gifRates=sf=>{const l=GIFR.filter(x=>x<=sf+0.5);return l.length?l:[Math.round(sf)]};
 const fmt3=t=>{t=Math.max(0,t||0);const m=Math.floor(t/60),s=Math.floor((t-m*60)*10)/10;return m+':'+s.toFixed(1).padStart(4,'0')};
 const audTracks=()=>((probe&&probe.tracks)||[]).filter(t=>t.kind==='Audio');
@@ -1021,12 +1022,14 @@ function clipSrc(){
   const vt=((probe&&probe.tracks)||[]).find(t=>t.kind==='Video');
   return {h:v.videoHeight||(vt&&vt.height)||1080,w:v.videoWidth||(vt&&vt.width)||1920,fps:(vt&&vt.fps)||(fd?1/fd:60),codec:(vt&&vt.codec)||''};
 }
-/* Closed Customize = AUTO: H.264, resolution and frame rate picked from Max size, the file's default audio.
-   Open Customize = CUSTOM: the picks below. Whether it's open is remembered for the next clip. */
-const isCustom=()=>!!S.get('clipCustom',false);
+/* Format is always shown; Quality (resolution, frame rate, audio) is Auto unless you change one of them.
+   Each setting is Auto on its own, so Auto ones keep adapting to the format and size. */
 const FMTN={h264:'H.264',hevc:'HEVC',av1:'AV1',gif:'GIF'};
-function curFmt(){return isCustom()?S.get('clipFmt','h264'):'h264'}
-const clipAud=()=>curFmt()==='gif'?[]:(isCustom()&&clip.aSel?clip.aSel:defaultAudio());
+const curFmt=()=>S.get('clipFormat','av1');
+const qRes=()=>String(S.get('qRes','auto')),qFps=()=>String(S.get(fpsKey(),'auto'));
+const clipAud=()=>curFmt()==='gif'?[]:(clip.aSel||defaultAudio());
+const audCustom=()=>curFmt()!=='gif'&&!!clip.aSel&&clip.aSel.join()!==defaultAudio().join();
+const isCustom=()=>qRes()!=='auto'||qFps()!=='auto'||audCustom();
 function defaultAudio(){
   const a=audTracks(),n=a.length;
   if(n<=1)return a.map((_,i)=>i);
@@ -1051,7 +1054,7 @@ function clipOpen(on){
   clip.on=on;P.classList.toggle('clipping',on);cbox.hidden=!on;$('#clipb').classList.toggle('on',on);
   if(on){
     if(clip.file!==files[idx].path)clipResetRange();
-    const mb=+S.get('clipMb',10);$('#cmb').value=mb>0?String(mb):'';
+    const mb=+S.get('clipMb',20);$('#cmb').value=mb>0?String(mb):'';
     clipRender();idleKick();
     loadProbe().then(()=>{clipInitFile();clipRender()});
     if(!clip.enc)invoke('clip_encoders').then(e=>{clip.enc=e;clipRender()}).catch(()=>{});
@@ -1063,56 +1066,71 @@ function clipFileChanged(){
   const go=()=>{clipToForm();clipResetRange();clipRender();loadProbe().then(()=>{clipInitFile();clipRender()})};
   if(isFinite(v.duration)&&v.duration)go();else v.addEventListener('loadedmetadata',go,{once:true});
 }
-function plan(){
-  const custom=isCustom(),fmt=curFmt(),src=clipSrc(),dur=Math.max(0.05,clip.e-clip.s);
+/* Lowest H.264 bitrate (kbps, at 30 fps) at which each resolution is used. From Apple's HLS Authoring
+   Specification ladder: the highest rung Apple lists for that size (game footage is hard to compress),
+   with 1440p/2160p from Apple's HEVC rungs ÷ 0.75, and 480p using Apple's 540p rung. Apple lists
+   720p and up "same as source", so 60 fps rungs are converted with YouTube's 60-vs-30 fps ratio (1.5×). */
+const LAD30=[[2160,14933],[1440,7200],[1080,5200],[720,3000],[480,1333],[360,365],[240,145]];
+function ladK(h){
+  const L=LAD30;
+  if(h>=L[0][0])return L[0][1]*(h/L[0][0])**2;
+  if(h<=L[L.length-1][0])return L[L.length-1][1]*(h/L[L.length-1][0])**2;
+  for(let i=0;i<L.length-1;i++){const [h1,k1]=L[i],[h2,k2]=L[i+1];if(h<=h1&&h>=h2){const t=Math.log(h/h2)/Math.log(h1/h2);return k2*(k1/k2)**t}}
+  return L[L.length-1][1];
+}
+// YouTube's recommended bitrates for 60 fps are 1.5× those for 30 fps: each doubling of frame rate costs 1.5×
+const fpsK=f=>1.5**Math.log2(Math.max(1,f)/30);
+function plan(o={}){
+  const fmt=curFmt(),src=clipSrc(),dur=Math.max(0.05,clip.e-clip.s);
   const mb=parseFloat(String($('#cmb').value).replace(',','.')),maxB=(mb>0?mb:0)*1e6,noLimit=!(maxB>0),ar=src.w/src.h;
-  const resSel=custom?String(S.get('clipRes','auto')):'auto',fpsSel=custom?String(S.get(fpsKey(),'auto')):'auto';
+  const resSel=o.res||qRes(),fpsSel=o.fps||qFps(),custom=isCustom();
   const hs=[src.h,...RES.filter(h=>h<src.h)];
   const aSel=clipAud();
   if(fmt==='gif'){
     const gl=gifRates(src.fps);
     const h0=resSel==='auto'?Math.min(src.h,480):Math.min(+resSel,src.h);
-    const f0=fpsSel==='auto'?Math.min(15,gl[0]):(gl.find(x=>x<=+fpsSel)||gl[gl.length-1]);
+    const f0=fpsSel==='auto'?(gl.find(x=>x<=20)||gl[gl.length-1]):(gl.find(x=>x<=+fpsSel)||gl[gl.length-1]);
     let h=h0,f=f0;
     const est=(h,f)=>h*h*ar*f*dur*0.1;
-    // to fit: Auto drops the frame rate a step (15 to 10) and then the resolution; a frame rate you picked stays
+    // to fit: Auto drops the frame rate from 20 straight to 10 (both play evenly) and then the resolution; a frame rate you picked stays
     if(!noLimit)for(let i=0;i<20&&est(h,f)>maxB*0.92;i++){
-      if(fpsSel==='auto'&&f>gl[gl.length-1]&&h<=360)f=gl.find(x=>x<f)||f;
+      if(fpsSel==='auto'&&f>10&&gl.includes(10)&&h<=360)f=10;
       else if(h>64)h=Math.max(64,Math.round(h*0.85/2)*2);
       else break;
     }
     const low=!noLimit&&(h<h0*0.75||f<f0*0.6);
     return {fmt,custom,h,f,est:noLimit?est(h,f):Math.min(est(h,f),Math.max(maxB,est(h,f)*0.5)),mb,maxB,noLimit,low,aSel,fpsLocked:fpsSel!=='auto',ok:true};
   }
-  const aud=aSel.length?128:0;
+  // AAC 128 kbps; 96 (the bottom of Twitch's recommended range) when 128 would take over a tenth of a tight budget
+  const audK=!noLimit&&maxB*8/1000/dur<1280?96:128,aud=aSel.length?audK:0;
   // the source's own video bitrate, scaled for the output's size, frame rate and codec efficiency
   const eff={h264:1,hevc:0.7,av1:0.6};
   const srcCodec=src.codec.includes('HEVC')?'hevc':src.codec==='AV1'?'av1':'h264';
   const nA=audTracks().length,f0=files[idx],sd=v.duration||dur;
   const srcVk=f0&&sd?Math.max(500,f0.size*8/1000/sd-nA*160):0;
-  const th={h264:0.08,hevc:0.055,av1:0.045}[fmt]||0.08;
+  const needK=(h,f)=>ladK(h)*fpsK(f)*(eff[fmt]||1);
   const capAt=(h,f)=>srcVk?Math.max(300,srcVk*(h*h)/(src.h*src.h)*(f/src.fps)*(eff[fmt]||1)/(eff[srcCodec]||1)*1.15):0;
   let f=fpsSel==='auto'?src.fps:Math.min(+fpsSel,src.fps),h;
   if(noLimit){
     // full resolution and frame rate (or your picks) at about the recording's own bitrate
     h=resSel==='auto'?src.h:Math.min(+resSel,src.h);
-    const vk=capAt(h,f)||th*1.5*h*h*ar*f/1000;
-    return {fmt,custom,h,f,est:(vk+aud)*1000/8*dur,mb:0,maxB:0,noLimit,low:false,aSel,cap:vk,ok:true};
+    const vk=capAt(h,f)||needK(h,f)*1.5;
+    return {fmt,custom,h,f,est:(vk+aud)*1000/8*dur,mb:0,maxB:0,noLimit,low:false,aSel,audK,cap:vk,ok:true};
   }
   const vk=Math.max(30,maxB*8/1000/dur*0.97-aud);
-  const bpp=(h,f)=>vk*1000/(h*h*ar*f);
+  const fits=x=>vk>=needK(x,f);
   if(resSel==='auto'){
-    h=hs.find(x=>bpp(x,f)>=th)||hs[hs.length-1];
-    // only when the resolution had to come down below 480p: half the frame rate buys back sharpness
-    if(fpsSel==='auto'&&h<480&&h<src.h&&src.fps>32){f=30;h=hs.find(x=>bpp(x,f)>=th)||hs[hs.length-1]}
+    h=hs.find(fits)||hs[hs.length-1];
+    // below 480p, 30 fps: Apple's ladder also caps its small rungs at 30 fps
+    if(fpsSel==='auto'&&h<480&&h<src.h&&src.fps>32){f=30;h=hs.find(fits)||hs[hs.length-1]}
   }else h=Math.min(+resSel,src.h);
   const cap=capAt(h,f);
   const use=cap?Math.min(vk,cap):vk;
   const est=(use+aud)*1000/8*dur*1.01;
-  // Low quality: the size limit (not the source) leaves too few bits per pixel for this resolution and frame rate
-  const needVk=th*h*h*ar*f/1000,sizeLimited=!cap||vk<cap;
-  const low=sizeLimited&&vk<needVk*0.7;
-  return {fmt,custom,h,f,est,mb,maxB,noLimit,low,aSel,cap:cap||null,ok:true};
+  // Low quality: the size limit (not the source) leaves under 70% of the bitrate the ladder lists for this resolution
+  const sizeLimited=!cap||vk<cap;
+  const low=sizeLimited&&vk<needK(h,f)*0.7;
+  return {fmt,custom,h,f,est,mb,maxB,noLimit,low,aSel,audK,cap:cap||null,ok:true};
 }
 const ddOpts={};let ddFor=null;
 function setDd(id,opts,val){
@@ -1205,17 +1223,17 @@ function clipRender(){
   $('#cbform').hidden=busy||done;$('#cbfoot').hidden=busy||done;$('#cbprog').hidden=!busy;$('#cbdone').hidden=!done;
   if(busy||done){clipDraw();return}
   $('#cmb').parentNode.classList.toggle('empty',!$('#cmb').value.trim());
-  // Customize
-  const cz=$('#ccz');cz.setAttribute('aria-expanded',custom);$('#ccust').hidden=!custom;
-  if(custom){$('#ccust').before(cz)}else $('#cbfoot').prepend(cz);
-  if(custom){
-    document.querySelectorAll('#cfmt button').forEach(b=>{const on=b.dataset.f===pl.fmt;b.classList.toggle('on',on);b.setAttribute('role','radio');b.setAttribute('aria-checked',on)});
+  document.querySelectorAll('#cfmt button').forEach(b=>{const on=b.dataset.f===pl.fmt;b.classList.toggle('on',on);b.setAttribute('role','radio');b.setAttribute('aria-checked',on)});
+  // Quality: open or closed is only a view; each setting is Auto until you pick something else
+  const qo=!!S.get('clipQ',false),cz=$('#ccz');cz.setAttribute('aria-expanded',qo);$('#ccust').hidden=!qo;
+  if(qo){$('#ccust').before(cz)}else $('#cbfoot').prepend(cz);
+  if(qo){
     const hs=[src.h,...RES.filter(h=>h<src.h)];
-    const rs=String(S.get('clipRes','auto')),rv=rs==='auto'?String(pl.h):String(hs.find(h=>h<=+rs)||hs[hs.length-1]);
-    setDd('cres',hs.map(h=>[String(h),h+'p'+(h===src.h?' (original)':'')]),rv);
-    const fs=String(S.get(fpsKey(),'auto')),so=Math.round(src.fps);
-    if(pl.fmt==='gif'){const gl=gifRates(src.fps);setDd('cfps',gl.map(x=>[String(x),x+' fps']),fs==='auto'?String(pl.f):String(gl.find(x=>x<=+fs)||gl[gl.length-1]))}
-    else{const fl=[so,...FPSO.filter(x=>x<so-0.5)];setDd('cfps',fl.map(x=>[String(x),x+' fps'+(x===so?' (original)':'')]),fs==='auto'?String(Math.round(pl.f)):String(fl.find(x=>x<=+fs+0.5)||fl[fl.length-1]))}
+    const rs=qRes(),aH=plan({res:'auto'}).h;
+    setDd('cres',[['auto',`Auto (${aH}p)`],...hs.map(h=>[String(h),h+'p'+(h===src.h?' (original)':'')])],rs==='auto'?'auto':String(hs.find(h=>h<=+rs)||hs[hs.length-1]));
+    const fs=qFps(),so=Math.round(src.fps),aF=fpsStr(plan({fps:'auto'}).f);
+    if(pl.fmt==='gif'){const gl=gifRates(src.fps);setDd('cfps',[['auto',`Auto (${aF} fps)`],...gl.map(x=>[String(x),x+' fps'])],fs==='auto'?'auto':String(gl.find(x=>x<=+fs)||gl[gl.length-1]))}
+    else{const fl=[so,...FPSO.filter(x=>x<so-0.5)];setDd('cfps',[['auto',`Auto (${aF} fps)`],...fl.map(x=>[String(x),x+' fps'+(x===so?' (original)':'')])],fs==='auto'?'auto':String(fl.find(x=>x<=+fs+0.5)||fl[fl.length-1]))}
     renderAud(pl.fmt);
   }
   // result, or an error in its place
@@ -1273,7 +1291,7 @@ async function clipExport(){
   const opts={path:f.path,start:clip.s,end:clip.e,maxMb:pl.noLimit?0:pl.mb,format:pl.fmt,
     height:pl.fmt==='gif'||pl.h<src.h?pl.h:null,
     fps:pl.fmt==='gif'||Math.abs(pl.f-src.fps)>0.01?pl.f:null,
-    audio:pl.aSel,fpsLocked:!!pl.fpsLocked,srcHeight:src.h,maxVideoKbps:pl.fmt==='gif'?null:pl.cap};
+    audio:pl.aSel,audioKbps:pl.audK||128,fpsLocked:!!pl.fpsLocked,srcHeight:src.h,maxVideoKbps:pl.fmt==='gif'?null:pl.cap};
   clip.err=null;clip.busy=true;closeDd();tipHide();
   if(!v.paused)v.pause();
   // a still of the current frame for the done tile
@@ -1304,24 +1322,16 @@ async function clipExport(){
 }
 $('#clipb').onclick=()=>clipOpen();
 $('#cfmt').onclick=e=>{const b=e.target.closest('[data-f]');if(!b)return;
-  const was=curFmt(),now=b.dataset.f;S.set('clipFmt',now);
-  // switching to or from GIF starts that format's resolution and frame rate from what Auto would pick
-  if((was==='gif')!==(now==='gif')){
-    const src=clipSrc(),hs=[src.h,...RES.filter(h=>h<src.h)],snapH=h=>hs.find(x=>x<=h)||hs[hs.length-1];
-    if(now==='gif'){const gl=gifRates(src.fps);S.set('clipRes',String(snapH(Math.min(src.h,480))));S.set('clipFpsGif',String(gl.find(x=>x<=15)||gl[gl.length-1]))}
-    else{S.set('clipRes','auto');S.set('clipFps','auto');const p=plan();S.set('clipRes',String(snapH(p.h)));S.set('clipFps',String(Math.round(p.f)))}
-  }
+  const was=curFmt(),now=b.dataset.f;S.set('clipFormat',now);
+  // GIF and video sizes differ so much that a fixed resolution doesn't carry over between them
+  if((was==='gif')!==(now==='gif'))S.set('qRes','auto');
   clip.err=null;clipRender()};
 $('#cmb').addEventListener('input',e=>{const n=parseFloat(e.target.value.replace(',','.'));S.set('clipMb',n>0?n:0);clip.err=null;clipRender()});
 $('#cmb').addEventListener('keydown',e=>{if(e.key==='Escape'||e.key==='Enter'){e.stopPropagation();e.target.blur();if(e.key==='Enter')clipExport()}});
 $('#cmbx').onclick=e=>{e.preventDefault();$('#cmb').value='';S.set('clipMb',0);clip.err=null;clipRender()};
-// opening Customize switches to CUSTOM, starting from what Auto had picked; closing goes back to AUTO
-$('#ccz').onclick=()=>{
-  if(isCustom()){S.set('clipCustom',false);closeDd()}
-  else{const p=plan();S.set('clipCustom',true);S.set('clipFmt','h264');S.set('clipRes',String(p.h));S.set('clipFps',String(Math.round(p.f)));clip.aSel=defaultAudio()}
-  clip.err=null;clipRender();
-};
-[['cres',()=>'clipRes'],['cfps',fpsKey]].forEach(([id,kf])=>{
+// Quality only opens and closes; it doesn't change any setting
+$('#ccz').onclick=()=>{const qo=!S.get('clipQ',false);S.set('clipQ',qo);if(!qo)closeDd();clipRender()};
+[['cres',()=>'qRes'],['cfps',fpsKey]].forEach(([id,kf])=>{
   $('#'+id).onclick=e=>{e.stopPropagation();const key=kf();const was=ddFor===key;closeDd();if(!was)openDd(id,key)};
 });
 $('#ddpop').onclick=e=>{e.stopPropagation();const b=e.target.closest('[data-v]');if(!b||!ddFor)return;S.set(ddFor,b.dataset.v);closeDd();clipRender()};
