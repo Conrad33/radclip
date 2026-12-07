@@ -3,6 +3,7 @@
 //! The commands the page calls. Each one is a thin wrapper: the work happens in the modules, and
 //! anything slow runs off the main thread.
 
+mod about;
 mod clip;
 mod encoders;
 mod folder;
@@ -170,6 +171,12 @@ fn app_version() -> &'static str {
     env!("CARGO_PKG_VERSION")
 }
 
+/// Where this build came from: a release, a pull request's test build, or a development build.
+#[tauri::command]
+fn build_info() -> about::BuildInfo {
+    about::BuildInfo::current()
+}
+
 #[tauri::command]
 async fn check_update() -> Result<Option<update::UpdateInfo>, String> {
     blocking(update::check).await?
@@ -186,12 +193,18 @@ async fn install_update(app: tauri::AppHandle, info: update::UpdateInfo) -> Resu
     Ok(())
 }
 
-/// Opens the project page or the licence notices that ship next to the exe. Nothing else.
+/// Opens the project page, a page about this build (its release, pull request, commit or CI run), or
+/// the licence notices that ship next to the exe. Nothing else.
 #[tauri::command]
 fn open_external(what: String) -> Result<(), String> {
+    let build = |part: &str| about::BuildInfo::current().link(part).ok_or("Not available");
     let target: std::ffi::OsString = match what.as_str() {
         "github" => format!("https://github.com/{}", update::REPO).into(),
         "releases" => format!("https://github.com/{}/releases", update::REPO).into(),
+        "build-version" => build("version")?.into(),
+        "build-pr" => build("pr")?.into(),
+        "build-commit" => build("commit")?.into(),
+        "build-run" => build("run")?.into(),
         "notices" => {
             std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.join("THIRD-PARTY-NOTICES.txt"))).ok_or("Not found")?.into()
         }
@@ -237,6 +250,7 @@ fn main() {
             clipboard_text,
             save_frame,
             app_version,
+            build_info,
             check_update,
             install_update,
             open_external

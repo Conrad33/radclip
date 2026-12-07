@@ -64,9 +64,20 @@ cargo build --release
 
 The clip tool uses `ffmpeg.exe` next to the app. `tools/build-ffmpeg.sh` builds it on Linux with MinGW. `tools/check-ffmpeg.sh` then builds a Linux ffmpeg with the same components and runs every command RadClip uses, so a component missing from the build fails there instead of in the app.
 
-The installer is NSIS. Put `RadClip.exe`, `WebView2Loader.dll`, `ffmpeg.exe` and the three licence files in `installer/`, then run `makensis installer/installer.nsi`.
+The installer is NSIS. Put `RadClip.exe`, `ffmpeg.exe` and the three licence files (`LICENSE.txt`, `THIRD-PARTY-NOTICES.txt`, `COPYING.GPLv3.txt`) in `installer/`, then run `makensis installer/installer.nsi`.
 
-Updates are signed with Ed25519 and the app rejects any update with a bad signature. Publishing a release runs `.github/workflows/sign-release.yml`, which adds the `.sig` file using the `RADCLIP_UPDATE_KEY` secret.
+### Releasing
+
+Releases are built by CI (`.github/workflows/build.yml`), never on a PC:
+
+1. In a pull request, set the new version in `src-tauri/Cargo.toml` and `src-tauri/tauri.conf.json` (CI checks they match), and merge it.
+2. Tag the merged commit and push the tag: `git tag v1.2.0 && git push origin v1.2.0`.
+3. CI builds ffmpeg (reused from cache unless its build scripts changed), the app and the installer, signs the installer, and opens a **draft** release with the installer, its `.sig` and the ffmpeg sources.
+4. Check the draft and publish it. Only then does the app's updater see it.
+
+Updates are signed with Ed25519 and the app rejects any update with a bad signature. The private key is only in the `RADCLIP_UPDATE_KEY` repository secret.
+
+Every pull request also gets an installer, downloadable from its Build run, so a change can be tried before it's merged. About shows which build is installed: a release's version, or a test build's PR, commit and run, each linking to its page on GitHub. A test build also shows a "PR #" badge in the title bar.
 
 ## Developing
 
