@@ -644,16 +644,36 @@ pub fn copy_file(path: &str) -> Result<(), String> {
 
 /// Start time of every video frame, in seconds from the first one, read from the file's packet
 /// timestamps without decoding. Lets the app count real frames in variable-frame-rate recordings.
+// only one count runs at a time: starting a new one (the user switched videos) stops the last
+static COUNTING: std::sync::Mutex<Option<Child>> = std::sync::Mutex::new(None);
+static COUNT_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Stops the running count, if any, and puts `next` in its place; returns this count's number.
+fn take_count_slot(next: Option<Child>) -> u64 {
+    let (gen, old) = {
+        let mut g = COUNTING.lock().unwrap_or_else(|e| e.into_inner());
+        let old = std::mem::replace(&mut *g, next);
+        (COUNT_GEN.fetch_add(1, Ordering::SeqCst) + 1, old)
+    };
+    if let Some(mut old) = old {
+        let _ = old.kill();
+        let _ = old.wait();
+    }
+    gen
+}
+
 pub fn frame_times(path: &str) -> Result<Vec<f64>, String> {
+    // MP4/MOV: read the sample index (milliseconds); anything else: ffmpeg reads the whole file
+    if let Some(t) = crate::probe::mp4_frame_times(path) {
+        take_count_slot(None);
+        return Ok(t);
+    }
     let mut cmd = command();
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x0800_0000 | 0x0000_4000);
     }
-    // only one count runs at a time: starting a new one (the user switched videos) stops the last
-    static RUNNING: std::sync::Mutex<Option<Child>> = std::sync::Mutex::new(None);
-    static GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let mut child = cmd
         .args(["-hide_banner", "-nostdin", "-loglevel", "error", "-i", path, "-map", "0:v:0", "-c", "copy", "-f", "framecrc", "-"])
         .stdin(Stdio::null())
@@ -664,25 +684,18 @@ pub fn frame_times(path: &str) -> Result<Vec<f64>, String> {
     track(&child);
     let mut stdout = child.stdout.take().ok_or("no output")?;
     // numbering and hand-over happen under one lock, so the newest count always has the highest number
-    let (gen, old) = {
-        let mut g = RUNNING.lock().unwrap_or_else(|e| e.into_inner());
-        (GEN.fetch_add(1, Ordering::SeqCst) + 1, g.replace(child))
-    };
-    if let Some(mut old) = old {
-        let _ = old.kill();
-        let _ = old.wait();
-    }
+    let gen = take_count_slot(Some(child));
     let mut raw = Vec::new();
     let _ = std::io::Read::read_to_end(&mut stdout, &mut raw);
     // reap our process if it is still the current one (a newer count may have replaced and killed it)
-    if let Ok(mut g) = RUNNING.lock() {
+    if let Ok(mut g) = COUNTING.lock() {
         if let Some(c) = g.as_mut() {
             if matches!(c.try_wait(), Ok(Some(_))) {
                 *g = None;
             }
         }
     }
-    if GEN.load(Ordering::SeqCst) != gen {
+    if COUNT_GEN.load(Ordering::SeqCst) != gen {
         return Err("cancelled".into()); // a newer count stopped this one partway
     }
     let text = String::from_utf8_lossy(&raw);

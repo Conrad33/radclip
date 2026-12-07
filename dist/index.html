@@ -661,8 +661,8 @@ function liveInfo(t,force){
   const el=$('#ipos');
   // only an exact count from the file's own frame list is shown as fact; until then, the time
   if(ft){const n=ft.length;el.textContent=`Frame ${(Math.min(Math.max(i,0),n-1)+1).toLocaleString()} of ${n.toLocaleString()}`;return}
-  if(ftCounting){el.textContent=`${fmt(t)} · counting frames…`;return}
-  el.textContent=ftFor===(files[idx]&&files[idx].path)?`${fmt(t)} · Couldn't count frames`:fmt(t);
+  if(ftCounting){el.textContent='Counting frames…';return}
+  el.textContent=ftFor===(files[idx]&&files[idx].path)?"Couldn't count frames":'';
 }
 async function showInfo(on){
   if(typeof on!=='boolean')on=infop.hidden;

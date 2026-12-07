@@ -177,7 +177,8 @@ fn track_name(trak: &[u8], mdia: &[u8]) -> Option<String> {
     (!GENERIC.iter().any(|g| n.eq_ignore_ascii_case(g)) && !n.to_ascii_lowercase().contains("handler")).then_some(n)
 }
 
-fn mp4(path: &str) -> Result<Probe, String> {
+/// Reads the ftyp brand and the whole moov box, which holds every track's sample index.
+fn read_moov(path: &str) -> Result<(Vec<u8>, Option<Vec<u8>>), String> {
     let mut f = File::open(path).map_err(|e| e.to_string())?;
     let len = f.metadata().map_err(|e| e.to_string())?.len();
     let mut pos = 0u64;
@@ -212,7 +213,11 @@ fn mp4(path: &str) -> Result<Probe, String> {
         }
         pos += size;
     }
-    let moov = moov.ok_or("no movie header found")?;
+    Ok((moov.ok_or("no movie header found")?, brand))
+}
+
+fn mp4(path: &str) -> Result<Probe, String> {
+    let (moov, brand) = read_moov(path)?;
     let qt = brand.as_deref() == Some(b"qt  ");
     let mut p = Probe {
         container: if qt { "QuickTime (MOV)".into() } else { "MP4".into() },
@@ -269,4 +274,66 @@ fn mp4(path: &str) -> Result<Probe, String> {
         p.tracks.push(ti);
     }
     Ok(p)
+}
+
+/// Every video frame's presentation time (seconds from the first frame), read from the MP4/MOV
+/// sample index in the moov box: no media data is read, so even a long file takes milliseconds.
+/// None when the file isn't MP4/MOV, is fragmented (frames indexed elsewhere), or the index
+/// doesn't add up; the caller then falls back to reading the file with ffmpeg.
+pub fn mp4_frame_times(path: &str) -> Option<Vec<f64>> {
+    let (moov, _) = read_moov(path).ok()?;
+    if child(&moov, b"mvex").is_some() {
+        return None; // fragmented
+    }
+    let trak = boxes(&moov).into_iter().filter(|(t, _)| t == b"trak").map(|(_, b)| b).find(|trak| {
+        child(trak, b"mdia").and_then(|m| child(m, b"hdlr")).and_then(|h| h.get(8..12)) == Some(b"vide")
+    })?;
+    let mdia = child(trak, b"mdia")?;
+    let timescale = child(mdia, b"mdhd").and_then(time_box)?.0;
+    if timescale == 0 {
+        return None;
+    }
+    let stbl = child(child(mdia, b"minf")?, b"stbl")?;
+    let samples = be32(child(stbl, b"stsz")?, 8)? as usize;
+    if samples < 2 || samples > 50_000_000 {
+        return None;
+    }
+    // decode times: stts = (count, delta) runs
+    let stts = child(stbl, b"stts")?;
+    let mut pts: Vec<i64> = Vec::with_capacity(samples);
+    let mut dts: i64 = 0;
+    for e in 0..be32(stts, 4)? as usize {
+        let (n, d) = (be32(stts, 8 + e * 8)?, be32(stts, 12 + e * 8)? as i64);
+        for _ in 0..n {
+            if pts.len() == samples {
+                return None;
+            }
+            pts.push(dts);
+            dts += d;
+        }
+    }
+    if pts.len() != samples {
+        return None;
+    }
+    // display offsets: ctts = (count, offset) runs; version 1 offsets are signed
+    if let Some(ctts) = child(stbl, b"ctts") {
+        let signed = ctts.first() == Some(&1);
+        let mut i = 0usize;
+        for e in 0..be32(ctts, 4)? as usize {
+            let n = be32(ctts, 8 + e * 8)? as usize;
+            let raw = be32(ctts, 12 + e * 8)? as u32;
+            let off = if signed { raw as i32 as i64 } else { raw as i64 };
+            for _ in 0..n {
+                *pts.get_mut(i)? += off;
+                i += 1;
+            }
+        }
+        if i != samples {
+            return None;
+        }
+    }
+    pts.sort_unstable();
+    pts.dedup();
+    let p0 = pts[0];
+    Some(pts.into_iter().map(|p| (p - p0) as f64 / timescale as f64).collect())
 }
