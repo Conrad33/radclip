@@ -62,6 +62,22 @@ impl BuildInfo {
         )
     }
 
+    /// The label as text, the same as the page shows (dist/js/lib/build.js): "1.0.0",
+    /// "1.0.0 · PR #5 · 8bbf3cc · build 4" or "1.0.0 · dev".
+    pub fn label(&self) -> String {
+        let mut parts = vec![self.version.to_string()];
+        match self.kind {
+            Kind::Release => {}
+            Kind::Dev => parts.push("dev".into()),
+            Kind::Pr => {
+                parts.extend(self.pr.map(|n| format!("PR #{n}")));
+                parts.extend(self.commit.map(|c| c[..7].to_string()));
+                parts.extend(self.run.map(|r| format!("build {r}")));
+            }
+        }
+        parts.join(" · ")
+    }
+
     /// The GitHub page for one part of the build's label, if it has one.
     pub fn link(&self, part: &str) -> Option<String> {
         let base = format!("https://github.com/{REPO}");
@@ -120,6 +136,14 @@ mod tests {
         // a PR build's version isn't a release, and unknown parts have no page
         assert_eq!(b.link("version"), None);
         assert_eq!(b.link("elsewhere"), None);
+    }
+
+    #[test]
+    fn labels_match_the_page() {
+        let pr = BuildInfo::from_env("1.0.0", Some("pr"), Some("5"), Some(SHA), Some("4"), Some("1"));
+        assert_eq!(pr.label(), "1.0.0 · PR #5 · 0b84efa · build 4");
+        assert_eq!(BuildInfo::from_env("1.2.0", Some("release"), None, None, None, None).label(), "1.2.0");
+        assert_eq!(BuildInfo::from_env("1.0.0", None, None, None, None, None).label(), "1.0.0 · dev");
     }
 
     #[test]

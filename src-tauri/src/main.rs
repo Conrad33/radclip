@@ -81,6 +81,36 @@ fn resume_point(state: tauri::State<recover::State>) -> Option<recover::Resume> 
     state.take_resume()
 }
 
+/// After a recovery, once: the failure, so the page can say an error happened.
+#[tauri::command]
+fn recovery_notice(state: tauri::State<recover::State>) -> Option<recover::Failure> {
+    state.take_notice()
+}
+
+#[derive(serde::Serialize)]
+struct Errors {
+    /// newest first
+    failures: Vec<recover::Failure>,
+    /// crash dump files WebView2 has written
+    dumps: usize,
+}
+
+/// The logged failures, for Diagnostics.
+#[tauri::command]
+fn recent_errors(app: tauri::AppHandle, state: tauri::State<recover::State>) -> Errors {
+    Errors { failures: state.errors(), dumps: recover::dump_dir(&app).map_or(0, |d| recover::count_dumps(&d)) }
+}
+
+/// Opens the folder WebView2 writes its crash dumps to.
+#[tauri::command]
+fn open_crash_dumps(app: tauri::AppHandle) -> Result<(), String> {
+    let dir = recover::dump_dir(&app).ok_or("Not found")?;
+    if !dir.is_dir() {
+        return Err("No crash dumps".into());
+    }
+    shell::open(dir.as_os_str())
+}
+
 #[tauri::command]
 async fn probe_file(path: String) -> Result<probe::Probe, String> {
     blocking(move || probe::probe(&path)).await?
@@ -252,7 +282,7 @@ fn main() {
         }))
         .plugin(tauri_plugin_dialog::init())
         .manage(clip::ClipState::default())
-        .manage(recover::State::new(&relaunch, path_arg(&args)))
+        .manage(recover::State::new(&relaunch, path_arg(&args), recover::log_path()))
         .setup(|app| {
             let dir = thumbs::list_dir();
             let _ = std::fs::create_dir_all(&dir);
@@ -269,6 +299,9 @@ fn main() {
             page_ready,
             note_position,
             resume_point,
+            recovery_notice,
+            recent_errors,
+            open_crash_dumps,
             probe_file,
             clip_encoders,
             clip_export,

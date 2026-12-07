@@ -6,22 +6,121 @@
 //!
 //! Either way the page reopens the video it had open, paused where it was. After a few failures in a
 //! short time it stops trying and says so, rather than looping.
+//!
+//! Each failure is written to a small log (the last `LOG_KEEP`), with what WebView2 said about it, so
+//! the page can say an error happened and show the details.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// How long the page gets to start before the app counts it as failed.
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(30);
 /// Recoveries allowed within `WINDOW` before giving up.
 const MAX_RECOVERIES: u32 = 3;
 const WINDOW: Duration = Duration::from_secs(60);
+/// Failures kept in the log.
+const LOG_KEEP: usize = 10;
 
 /// Where the page was: the video and the time in it.
-#[derive(Serialize, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Resume {
     pub path: String,
     pub at: f64,
+}
+
+/// What failed.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+#[serde(rename_all = "kebab-case")]
+pub enum What {
+    /// the page's process exited (crashed or was killed)
+    PageExited,
+    /// the page's process stopped responding
+    PageHung,
+    /// WebView2's browser process exited: the window goes black
+    BrowserExited,
+    /// the page hadn't started `STARTUP_TIMEOUT` after launch
+    NoStart,
+}
+
+/// What the app did about it.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+#[serde(rename_all = "kebab-case")]
+pub enum Recovery {
+    Reloaded,
+    Restarted,
+    /// too many failures too fast: it gave up
+    Stopped,
+}
+
+/// One failure, as logged.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Failure {
+    /// Unix time, in seconds
+    pub when: u64,
+    pub what: What,
+    pub recovery: Recovery,
+    /// the failed process's exit code, when WebView2 gives one (e.g. -1073741819, an access violation)
+    pub exit_code: Option<i32>,
+    /// the file name of the module the failure happened in, when WebView2 knows it
+    pub module: Option<String>,
+    /// the video and time the page was at
+    pub resume: Option<Resume>,
+    /// the app's build label and the WebView2 runtime's version
+    pub build: String,
+    pub webview: Option<String>,
+}
+
+/// What WebView2 reported about a process failure.
+#[derive(Debug, Default, PartialEq)]
+pub struct Report {
+    pub exit_code: Option<i32>,
+    pub module: Option<String>,
+}
+
+/// The error log's file.
+pub fn log_path() -> PathBuf {
+    std::env::var_os("LOCALAPPDATA").map_or_else(std::env::temp_dir, PathBuf::from).join("RadClip").join("errors.json")
+}
+
+/// The logged failures, oldest first. A missing or damaged log reads as empty.
+pub fn read_log(path: &Path) -> Vec<Failure> {
+    std::fs::read(path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+}
+
+/// Adds a failure, keeping the latest `LOG_KEEP`. Written to a temporary file first, so a crash
+/// mid-write can't damage the log.
+pub fn append(path: &Path, f: Failure) -> std::io::Result<()> {
+    let mut log = read_log(path);
+    log.push(f);
+    let drop = log.len().saturating_sub(LOG_KEEP);
+    log.drain(..drop);
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, serde_json::to_vec_pretty(&log)?)?;
+    std::fs::rename(tmp, path)
+}
+
+/// The file name from a module path, as WebView2 gives it (a full path, or empty when unknown).
+fn module_name(path: &str) -> Option<String> {
+    let name = path.rsplit(['\\', '/']).next().unwrap_or("").trim();
+    (!name.is_empty()).then(|| name.to_string())
+}
+
+/// The crash dumps WebView2 writes, under the app's WebView2 data folder.
+pub fn dump_dir(app: &tauri::AppHandle) -> Option<PathBuf> {
+    let base = tauri::Manager::path(app).app_local_data_dir().ok()?;
+    Some(base.join("EBWebView").join("Crashpad").join("reports"))
+}
+
+/// How many crash dumps there are.
+pub fn count_dumps(dir: &Path) -> usize {
+    std::fs::read_dir(dir).map_or(0, |entries| {
+        entries.filter_map(Result::ok).filter(|e| e.path().extension().is_some_and(|x| x.eq_ignore_ascii_case("dmp"))).count()
+    })
 }
 
 /// The switches a relaunched app is started with.
@@ -72,10 +171,13 @@ pub struct State {
     last: Mutex<Option<Resume>>,
     /// where the page should pick up after starting, handed over once
     pending: Mutex<Option<Resume>>,
+    /// set after a recovery, until the page has been told
+    notice: Mutex<bool>,
+    log: PathBuf,
 }
 
 impl State {
-    pub fn new(relaunch: &Relaunch, path: Option<String>) -> Self {
+    pub fn new(relaunch: &Relaunch, path: Option<String>, log: PathBuf) -> Self {
         let pending = path.zip(relaunch.at).map(|(path, at)| Resume { path, at });
         State {
             started: Instant::now(),
@@ -84,6 +186,39 @@ impl State {
             ready: Mutex::new(false),
             last: Mutex::new(None),
             pending: Mutex::new(pending),
+            notice: Mutex::new(relaunch.recovered > 0),
+            log,
+        }
+    }
+
+    /// Logs a failure, with where the page was.
+    pub fn record(&self, what: What, recovery: Recovery, report: Report) {
+        let f = Failure {
+            when: SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()),
+            what,
+            recovery,
+            exit_code: report.exit_code,
+            module: report.module,
+            resume: self.last(),
+            build: crate::about::BuildInfo::current().label(),
+            webview: tauri::webview_version().ok(),
+        };
+        let _ = append(&self.log, f);
+    }
+
+    /// The logged failures, newest first.
+    pub fn errors(&self) -> Vec<Failure> {
+        let mut log = read_log(&self.log);
+        log.reverse();
+        log
+    }
+
+    /// After a recovery, once: the failure the page should mention.
+    pub fn take_notice(&self) -> Option<Failure> {
+        if std::mem::take(&mut *lock(&self.notice)) {
+            read_log(&self.log).pop()
+        } else {
+            None
         }
     }
 
@@ -134,6 +269,7 @@ impl State {
     pub fn resume_after_reload(&self) {
         *lock(&self.pending) = self.last();
         *lock(&self.ready) = false;
+        *lock(&self.notice) = true;
     }
 }
 
@@ -188,8 +324,10 @@ pub fn watch_startup(app: tauri::AppHandle) {
         let state = tauri::Manager::state::<State>(&app);
         if !state.is_ready() {
             if state.allow(Instant::now()) {
+                state.record(What::NoStart, Recovery::Restarted, Report::default());
                 relaunch(&app, &state);
             } else {
+                state.record(What::NoStart, Recovery::Stopped, Report::default());
                 give_up(&app);
             }
         }
@@ -201,32 +339,60 @@ pub fn watch_startup(app: tauri::AppHandle) {
 #[cfg(windows)]
 pub fn watch_processes(app: &tauri::AppHandle, window: &tauri::WebviewWindow) {
     use webview2_com::Microsoft::Web::WebView2::Win32::{
-        ICoreWebView2, ICoreWebView2ProcessFailedEventArgs, COREWEBVIEW2_PROCESS_FAILED_KIND,
-        COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED, COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED,
-        COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE,
+        ICoreWebView2, ICoreWebView2ProcessFailedEventArgs, ICoreWebView2ProcessFailedEventArgs2, ICoreWebView2ProcessFailedEventArgs3,
+        COREWEBVIEW2_PROCESS_FAILED_KIND, COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED,
+        COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED, COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE,
     };
+    use windows_core::Interface;
+
+    /// The exit code and failing module, where this WebView2 version reports them.
+    fn report(args: &ICoreWebView2ProcessFailedEventArgs) -> Report {
+        let mut r = Report::default();
+        // SAFETY: COM calls on the event's own arguments, on the thread that raised it; the module
+        // path's memory is freed by CoTaskMemPWSTR.
+        unsafe {
+            if let Ok(a) = args.cast::<ICoreWebView2ProcessFailedEventArgs2>() {
+                let mut code = 0i32;
+                if a.ExitCode(&raw mut code).is_ok() {
+                    r.exit_code = Some(code);
+                }
+            }
+            if let Ok(a) = args.cast::<ICoreWebView2ProcessFailedEventArgs3>() {
+                let mut p = windows_core::PWSTR::null();
+                if a.FailureSourceModulePath(&raw mut p).is_ok() {
+                    r.module = module_name(&webview2_com::CoTaskMemPWSTR::from(p).to_string());
+                }
+            }
+        }
+        r
+    }
+
     let app = app.clone();
     let _ = window.with_webview(move |wv| {
         let handler = webview2_com::ProcessFailedEventHandler::create(Box::new(
             move |sender: Option<ICoreWebView2>, args: Option<ICoreWebView2ProcessFailedEventArgs>| {
                 let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND::default();
-                if let Some(args) = args {
+                if let Some(args) = &args {
                     // SAFETY: a COM call on the event's own arguments, on the thread that raised it.
                     unsafe { args.ProcessFailedKind(&raw mut kind)? };
                 }
+                let what = match kind {
+                    COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED => What::PageExited,
+                    COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE => What::PageHung,
+                    COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED => What::BrowserExited,
+                    // other processes (graphics, utilities, frames) are restarted by WebView2 itself
+                    _ => return Ok(()),
+                };
                 let state = tauri::Manager::state::<State>(&app);
-                let reload = kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED
-                    || kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE;
-                let restart = kind == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED;
-                // other processes (graphics, utilities, frames) are restarted by WebView2 itself
-                if !reload && !restart {
-                    return Ok(());
-                }
+                let details = args.as_ref().map_or_else(Report::default, report);
                 if !state.allow(Instant::now()) {
+                    state.record(what, Recovery::Stopped, details);
                     give_up(&app);
-                } else if restart {
+                } else if what == What::BrowserExited {
+                    state.record(what, Recovery::Restarted, details);
                     relaunch(&app, &state);
                 } else if let Some(core) = sender {
+                    state.record(what, Recovery::Reloaded, details);
                     state.resume_after_reload();
                     // SAFETY: as above; the view is alive (only its page process failed).
                     unsafe { core.Reload()? };
@@ -252,6 +418,102 @@ mod tests {
 
     fn args(a: &[&str]) -> Vec<String> {
         a.iter().map(|s| (*s).to_string()).collect()
+    }
+
+    /// a log path for tests that never write one
+    fn unused() -> PathBuf {
+        PathBuf::from("unused-errors.json")
+    }
+
+    /// a fresh log file of this test's own
+    fn temp_log(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("radclip-test-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir.join("errors.json")
+    }
+
+    fn failure(when: u64) -> Failure {
+        Failure {
+            when,
+            what: What::BrowserExited,
+            recovery: Recovery::Restarted,
+            exit_code: Some(-1_073_741_819),
+            module: Some("hooks.dll".into()),
+            resume: Some(Resume { path: "a.mp4".into(), at: 83.0 }),
+            build: "1.0.0 · dev".into(),
+            webview: Some("158.0.4370.61".into()),
+        }
+    }
+
+    #[test]
+    fn the_log_keeps_the_latest_ten() {
+        let log = temp_log("keep");
+        assert_eq!(read_log(&log), []);
+        for i in 0..12 {
+            append(&log, failure(i)).unwrap();
+        }
+        let kept = read_log(&log);
+        assert_eq!(kept.len(), 10);
+        assert_eq!((kept[0].when, kept[9].when), (2, 11));
+        assert_eq!(kept[9], failure(11));
+        let _ = std::fs::remove_dir_all(log.parent().unwrap());
+    }
+
+    #[test]
+    fn a_damaged_log_starts_over() {
+        let log = temp_log("damaged");
+        std::fs::create_dir_all(log.parent().unwrap()).unwrap();
+        std::fs::write(&log, b"{not json").unwrap();
+        assert_eq!(read_log(&log), []);
+        append(&log, failure(1)).unwrap();
+        assert_eq!(read_log(&log), vec![failure(1)]);
+        let _ = std::fs::remove_dir_all(log.parent().unwrap());
+    }
+
+    #[test]
+    fn the_log_uses_plain_names() {
+        let v = serde_json::to_value(failure(1)).unwrap();
+        assert_eq!((v["what"].as_str(), v["recovery"].as_str()), (Some("browser-exited"), Some("restarted")));
+        assert_eq!(serde_json::to_value(What::NoStart).unwrap(), "no-start");
+    }
+
+    #[test]
+    fn the_notice_comes_once_after_a_recovery() {
+        let log = temp_log("notice");
+        append(&log, failure(1)).unwrap();
+        append(&log, failure(2)).unwrap();
+        // a normal start has nothing to say
+        assert_eq!(State::new(&Relaunch::default(), None, log.clone()).take_notice(), None);
+        // after a relaunch: the latest failure, once
+        let s = State::new(&Relaunch { recovered: 1, ..Default::default() }, None, log.clone());
+        assert_eq!(s.take_notice().map(|f| f.when), Some(2));
+        assert_eq!(s.take_notice(), None);
+        // after a reload, again
+        s.resume_after_reload();
+        assert_eq!(s.take_notice().map(|f| f.when), Some(2));
+        assert_eq!(s.errors().iter().map(|f| f.when).collect::<Vec<_>>(), [2, 1]);
+        let _ = std::fs::remove_dir_all(log.parent().unwrap());
+    }
+
+    #[test]
+    fn module_names_drop_the_folder() {
+        assert_eq!(module_name(r"C:\Program Files\Tool\hooks64.dll").as_deref(), Some("hooks64.dll"));
+        assert_eq!(module_name("plain.dll").as_deref(), Some("plain.dll"));
+        assert_eq!(module_name(""), None);
+        assert_eq!(module_name(r"C:\dir\"), None);
+    }
+
+    #[test]
+    fn crash_dumps_are_counted_by_extension() {
+        let log = temp_log("dumps");
+        let dir = log.parent().unwrap();
+        std::fs::create_dir_all(dir).unwrap();
+        for f in ["a.dmp", "b.DMP", "settings.dat"] {
+            std::fs::write(dir.join(f), b"").unwrap();
+        }
+        assert_eq!(count_dumps(dir), 2);
+        assert_eq!(count_dumps(&dir.join("missing")), 0);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -281,16 +543,16 @@ mod tests {
 
     #[test]
     fn a_relaunch_resumes_once() {
-        let s = State::new(&Relaunch { at: Some(12.0), ..Default::default() }, Some("a.mp4".into()));
+        let s = State::new(&Relaunch { at: Some(12.0), ..Default::default() }, Some("a.mp4".into()), unused());
         assert_eq!(s.take_resume(), Some(Resume { path: "a.mp4".into(), at: 12.0 }));
         assert_eq!(s.take_resume(), None);
         // no video, nothing to resume
-        assert_eq!(State::new(&Relaunch { at: Some(1.0), ..Default::default() }, None).take_resume(), None);
+        assert_eq!(State::new(&Relaunch { at: Some(1.0), ..Default::default() }, None, unused()).take_resume(), None);
     }
 
     #[test]
     fn a_reload_resumes_at_the_last_report() {
-        let s = State::new(&Relaunch::default(), None);
+        let s = State::new(&Relaunch::default(), None, unused());
         s.page_ready();
         s.note("a.mp4".into(), 5.0);
         s.note("b.mp4".into(), 7.5);
@@ -302,7 +564,7 @@ mod tests {
 
     #[test]
     fn recovery_stops_after_three_in_a_minute() {
-        let s = State::new(&Relaunch::default(), None);
+        let s = State::new(&Relaunch::default(), None, unused());
         let t = Instant::now();
         assert!(s.allow(t));
         assert!(s.allow(t + Duration::from_secs(1)));
@@ -314,7 +576,7 @@ mod tests {
 
     #[test]
     fn recoveries_carry_over_a_relaunch_while_the_app_is_young() {
-        let s = State::new(&Relaunch { recovered: 2, ..Default::default() }, None);
+        let s = State::new(&Relaunch { recovered: 2, ..Default::default() }, None, unused());
         let t = Instant::now();
         assert!(s.allow(t));
         assert!(!s.allow(t + Duration::from_secs(1)));
