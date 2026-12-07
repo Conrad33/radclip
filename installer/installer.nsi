@@ -2,7 +2,10 @@ Unicode true
 !include "MUI2.nsh"
 
 !define APP "RadClip"
-!define VERSION "1.0.0"
+; CI passes the version (makensis -DVERSION=...); this is the fallback for local builds
+!ifndef VERSION
+  !define VERSION "1.0.0"
+!endif
 !define EXE "RadClip.exe"
 !define PROGID "RadClip.Video"
 !define UNKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\RadClip"
@@ -53,7 +56,6 @@ Section
 
   SetOutPath "$INSTDIR"
   File "${EXE}"
-  File "WebView2Loader.dll"
   File "ffmpeg.exe"
   File "LICENSE.txt"
   File "THIRD-PARTY-NOTICES.txt"
@@ -125,7 +127,7 @@ Section "Uninstall"
   Sleep 400
 
   Delete "$INSTDIR\${EXE}"
-  Delete "$INSTDIR\WebView2Loader.dll"
+  Delete "$INSTDIR\WebView2Loader.dll" ; installed by older versions
   Delete "$INSTDIR\ffmpeg.exe"
   Delete "$INSTDIR\LICENSE.txt"
   Delete "$INSTDIR\THIRD-PARTY-NOTICES.txt"
