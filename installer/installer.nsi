@@ -144,6 +144,8 @@ Function .onInstSuccess
 FunctionEnd
 
 Section "Uninstall"
+  RMDir /r "$LOCALAPPDATA\RadClip\thumbs"
+  RMDir "$LOCALAPPDATA\RadClip"
   nsExec::Exec 'taskkill /F /IM "${EXE}"'
   ; also end this app's own ffmpeg (only the copy in the install folder) so it can be replaced
   nsExec::Exec `powershell -NoProfile -NonInteractive -Command "Get-Process ffmpeg -EA 0 | ? Path -eq '$INSTDIR\ffmpeg.exe' | Stop-Process -Force"`
