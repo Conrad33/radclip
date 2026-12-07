@@ -1,8 +1,8 @@
 //! Crash reports to Sentry, sent only once the user has agreed. Three kinds:
 //! - panics in the app, through the Sentry SDK's panic hook;
 //! - uncaught errors in the page, which the page passes here;
-//! - WebView2 crashes: after a restart, WebView2's newest crash dump, tagged with the crash log's
-//!   values for it.
+//! - WebView2 crashes: after a restart, the crash dump the crash log's newest entry names, tagged
+//!   with that entry's values.
 //!
 //! Everything is sent with Windows' own curl.exe, like the updater, so the app carries no TLS code.
 //! The user's profile folder and the open video's path are taken out of reports before they leave.
@@ -56,22 +56,22 @@ pub fn consent() -> Consent {
 }
 
 /// At startup: starts reporting if the user agreed, and after a crash restart sends the dump.
-pub fn start(app: &tauri::AppHandle, restarted: bool) {
+pub fn start(restarted: bool) {
     if consent() == Consent::On {
         enable();
         if restarted {
-            send_dump_later(app);
+            send_dump_later();
         }
     }
 }
 
 /// Records the user's answer. Saying yes right after a crash restart also sends that crash.
-pub fn set_consent(app: &tauri::AppHandle, on: bool, restarted: bool) -> Result<(), String> {
+pub fn set_consent(on: bool, restarted: bool) -> Result<(), String> {
     write_consent(&consent_path(), on).map_err(|e| e.to_string())?;
     if on {
         enable();
         if restarted {
-            send_dump_later(app);
+            send_dump_later();
         }
     } else {
         ENABLED.store(false, Ordering::SeqCst);
@@ -216,11 +216,10 @@ pub fn page_error(name: &str, message: &str, stack: &str) {
     sentry::capture_event(event);
 }
 
-/// Sends WebView2's newest crash dump in the background.
-fn send_dump_later(app: &tauri::AppHandle) {
-    let Some(dir) = crate::recover::dump_dir(app) else { return };
-    std::thread::spawn(move || {
-        let _ = send_newest_dump(&dir);
+/// Sends the last crash's dump in the background.
+fn send_dump_later() {
+    std::thread::spawn(|| {
+        let _ = send_last_dump();
     });
 }
 
@@ -229,31 +228,29 @@ fn sent_path() -> PathBuf {
     consent_path().with_file_name("crash-report-sent.txt")
 }
 
-/// The newest dump in a folder, if any.
-pub fn newest_dump(dir: &Path) -> Option<PathBuf> {
-    std::fs::read_dir(dir)
-        .ok()?
-        .filter_map(Result::ok)
-        .map(|e| e.path())
-        .filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("dmp")))
-        .max_by_key(|p| std::fs::metadata(p).and_then(|m| m.modified()).ok())
+/// The dump a log entry names, if it's in the crash folder.
+fn entry_dump(fields: &[(String, String)], dir: &Path) -> Option<PathBuf> {
+    let name = &fields.iter().find(|(k, _)| k == "dump")?.1;
+    // only a plain file name in that folder
+    if name.contains(['/', '\\']) || name.contains("..") {
+        return None;
+    }
+    let p = dir.join(name);
+    p.is_file().then_some(p)
 }
 
-fn send_newest_dump(dir: &Path) -> Result<(), String> {
+/// Sends the dump the crash log's newest entry names: a restarted copy's last crash.
+fn send_last_dump() -> Result<(), String> {
     if !ENABLED.load(Ordering::SeqCst) {
         return Ok(());
     }
-    let dump = newest_dump(dir).ok_or("No crash dump")?;
+    let fields = crate::recover::latest_entry(&crate::recover::log_path());
+    let dump = entry_dump(&fields, &crate::recover::crash_dir()).ok_or("No crash dump")?;
     let name = dump.file_name().and_then(|n| n.to_str()).unwrap_or_default().to_string();
     if std::fs::read_to_string(sent_path()).unwrap_or_default().trim() == name {
         return Ok(());
     }
-    // a dump from long before this restart belongs to an older crash
-    let age = std::fs::metadata(&dump).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok());
-    if age.is_none_or(|a| a > std::time::Duration::from_mins(15)) {
-        return Err("No recent crash dump".into());
-    }
-    upload_dump(&dump, &crate::recover::latest_entry(&crate::recover::log_path()))?;
+    upload_dump(&dump, &fields)?;
     let _ = std::fs::write(sent_path(), name);
     Ok(())
 }
@@ -335,16 +332,19 @@ mod tests {
     }
 
     #[test]
-    fn the_newest_dump_wins() {
-        let dir = std::env::temp_dir().join(format!("radclip-test-{}-dumps", std::process::id()));
+    fn the_dump_is_the_one_the_entry_names() {
+        let dir = std::env::temp_dir().join(format!("radclip-test-{}-entry-dump", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        assert_eq!(newest_dump(&dir), None);
-        std::fs::write(dir.join("old.dmp"), b"").unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(30));
-        std::fs::write(dir.join("new.dmp"), b"").unwrap();
-        std::fs::write(dir.join("notes.txt"), b"").unwrap();
-        assert_eq!(newest_dump(&dir), Some(dir.join("new.dmp")));
+        std::fs::write(dir.join("2026-12-07 13-57-50.dmp"), b"").unwrap();
+        let f = |v: &str| vec![("kind".to_string(), "X".to_string()), ("dump".to_string(), v.to_string())];
+        assert_eq!(entry_dump(&f("2026-12-07 13-57-50.dmp"), &dir), Some(dir.join("2026-12-07 13-57-50.dmp")));
+        // missing, or not a plain name in the folder
+        assert_eq!(entry_dump(&f("2026-12-06 10-00-00.dmp"), &dir), None);
+        assert_eq!(entry_dump(&f("../crash-reports.txt"), &dir), None);
+        assert_eq!(entry_dump(&f(r"C:\x.dmp"), &dir), None);
+        // no dump line
+        assert_eq!(entry_dump(&f("")[..1], &dir), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

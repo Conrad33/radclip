@@ -91,8 +91,8 @@ fn reporting() -> report::Consent {
 
 /// The user's answer about crash reports. Yes right after a crash restart also sends that crash.
 #[tauri::command]
-fn set_reporting(app: tauri::AppHandle, state: tauri::State<recover::State>, on: bool) -> Result<(), String> {
-    report::set_consent(&app, on, state.restarted())
+fn set_reporting(state: tauri::State<recover::State>, on: bool) -> Result<(), String> {
+    report::set_consent(on, state.restarted())
 }
 
 /// An uncaught error in the page, reported if the user agreed.
@@ -103,7 +103,7 @@ async fn report_page_error(name: String, message: String, stack: String) -> Resu
 
 #[tauri::command]
 fn open_crash_log() -> Result<(), String> {
-    recover::open_log()
+    recover::open_folder()
 }
 
 #[tauri::command]
@@ -285,7 +285,7 @@ fn main() {
             if let Some(w) = app.get_webview_window("main") {
                 recover::watch(app.handle(), &w);
             }
-            report::start(app.handle(), app.state::<recover::State>().restarted());
+            report::start(app.state::<recover::State>().restarted());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
