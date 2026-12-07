@@ -555,9 +555,12 @@ const defaultAudio=()=>defaultAudioFor(audTracks(),files[idx].name);
 function clipInitFile(){
   if(clip.aSel==null)clip.aSel=defaultAudio();
 }
-function clipResetRange(){
+/* A new file starts from the whole video with quality on Auto: a resolution or frame rate picked for one
+   video rarely suits the next. Format and max size are kept, since they depend on where clips are shared. */
+function clipNewFile(){
   clip.s=0;clip.e=v.duration||0;
   clip.file=files[idx].path;clip.aSel=null;
+  S.set('qRes','auto');S.set('qFps','auto');S.set('qFpsGif','auto');
 }
 function clipOpen(on){
   if(idx<0)return;
@@ -566,7 +569,7 @@ function clipOpen(on){
   if(on)closeOthers('clip');
   clip.on=on;P.classList.toggle('clipping',on);cbox.hidden=!on;$('#clipb').classList.toggle('on',on);
   if(on){
-    if(clip.file!==files[idx].path)clipResetRange();
+    if(clip.file!==files[idx].path)clipNewFile();
     const mb=+S.get('clipMb',20);$('#cmb').value=mb>0?String(mb):'';
     clipRender();idleKick();
     loadProbe().then(()=>{clipInitFile();clipRender()});
@@ -577,7 +580,7 @@ function clipOpen(on){
 function clipFileChanged(){
   setExtras(0);audMode=null;clip.file=null;
   if(!clip.on||clip.busy)return;
-  const go=()=>{clipToForm();clipResetRange();clipRender();loadProbe().then(()=>{clipInitFile();clipRender()})};
+  const go=()=>{clipToForm();clipNewFile();clipRender();loadProbe().then(()=>{clipInitFile();clipRender()})};
   if(isFinite(v.duration)&&v.duration)go();else v.addEventListener('loadedmetadata',go,{once:true});
 }
 // what an export with the current settings will produce; o overrides the resolution or frame rate setting
