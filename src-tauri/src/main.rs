@@ -135,6 +135,11 @@ async fn thumbs(app: tauri::AppHandle, path: String, duration: f64, w: u32, h: u
 }
 
 #[tauri::command]
+async fn list_thumb(path: String) -> Result<clip::ListThumb, String> {
+    tauri::async_runtime::spawn_blocking(move || clip::list_thumb(&path)).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 async fn frame_times(path: String) -> Result<Vec<f64>, String> {
     tauri::async_runtime::spawn_blocking(move || clip::frame_times(&path)).await.map_err(|e| e.to_string())?
 }
@@ -278,7 +283,13 @@ fn main() {
         }))
         .plugin(tauri_plugin_dialog::init())
         .manage(clip::ClipState::default())
-        .invoke_handler(tauri::generate_handler![open_target, initial_path, probe_file, clip_encoders, clip_export, clip_cancel, show_in_folder, copy_file, save_clip, thumbs, frame_times, clipboard_text, save_frame, app_version, check_update, install_update, open_external])
+        .setup(|app| {
+            let dir = clip::list_thumb_dir();
+            let _ = std::fs::create_dir_all(&dir);
+            let _ = app.asset_protocol_scope().allow_directory(&dir, false);
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![open_target, initial_path, probe_file, clip_encoders, clip_export, clip_cancel, show_in_folder, copy_file, save_clip, thumbs, list_thumb, frame_times, clipboard_text, save_frame, app_version, check_update, install_update, open_external])
         .run(tauri::generate_context!())
         .expect("error while running RadClip");
 }

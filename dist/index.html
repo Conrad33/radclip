@@ -482,40 +482,28 @@ function sortFiles(){
 }
 /* ---------- up next thumbnails ---------- */
 const thKey=f=>f.path+'|'+f.lastModified+'|'+f.size;
-const TH=new Map(Object.entries(S.get('thumbs',{})));
+try{localStorage.removeItem('fp.thumbs')}catch(e){}
+const TH=new Map(Object.entries(S.get('thumbs2',{})));
 const thGet=f=>TH.get(thKey(f));
 const durStr=d=>{d=Math.round(d);const h=Math.floor(d/3600),m=Math.floor(d%3600/60),x=String(d%60).padStart(2,'0');return h?`${h}:${String(m).padStart(2,'0')}:${x}`:`${m}:${x}`};
-const thHtml=r=>!r?'':(r.t?`<img src="${r.t}" alt="">`:'')+(r.d?`<span class="len">${durStr(r.d)}</span>`:'');
+const thHtml=r=>!r?'':(r.p?`<img src="${esc(T.core.convertFileSrc(r.p))}" alt="">`:'')+(r.d?`<span class="len">${durStr(r.d)}</span>`:'');
 let thSaveT=0;
 function thPut(k,r){
-  TH.delete(k);TH.set(k,r);while(TH.size>150)TH.delete(TH.keys().next().value);
+  TH.delete(k);TH.set(k,r);while(TH.size>4000)TH.delete(TH.keys().next().value);
   for(const el of list.querySelectorAll('.th'))if(el.dataset.k===k)el.innerHTML=thHtml(r);
-  clearTimeout(thSaveT);thSaveT=setTimeout(()=>S.set('thumbs',Object.fromEntries(TH)),1500);
+  clearTimeout(thSaveT);thSaveT=setTimeout(()=>S.set('thumbs2',Object.fromEntries(TH)),1500);
 }
-function thGrab(path){
-  return new Promise(res=>{
-    const el=document.createElement('video');el.muted=true;el.preload='metadata';el.crossOrigin='anonymous';
-    let done=false;
-    const dur=()=>isFinite(el.duration)&&el.duration>0?el.duration:null;
-    const fin=t=>{if(done)return;done=true;clearTimeout(to);const d=dur();el.removeAttribute('src');el.load();res({t,d})};
-    const to=setTimeout(()=>fin(null),10000);
-    el.onloadedmetadata=()=>{const d=dur();el.currentTime=d?Math.min(d*0.1,30):0};
-    el.onseeked=()=>{try{const w=240,h=el.videoWidth?Math.round(w*el.videoHeight/el.videoWidth):135,c=document.createElement('canvas');c.width=w;c.height=h;c.getContext('2d').drawImage(el,0,0,w,h);fin(c.toDataURL('image/jpeg',0.72))}catch(e){fin(null)}};
-    el.onerror=()=>fin(null);
-    el.src=T.core.convertFileSrc(path);
-  });
-}
-const thQ=[];let thBusy=false;
-async function thRun(){
-  if(thBusy)return;thBusy=true;
-  while(thQ.length&&$('#app').classList.contains('showside')){
+const thQ=[];let thActive=0;
+function thRun(){
+  while(thActive<3&&thQ.length&&$('#app').classList.contains('showside')){
     const k=thQ.shift();if(TH.has(k))continue;
     const f=files.find(x=>thKey(x)===k);if(!f)continue;
-    thPut(k,await thGrab(f.path));
+    thActive++;
+    invoke('list_thumb',{path:f.path}).then(r=>thPut(k,{p:r.thumb||null,d:r.dur||null}),()=>thPut(k,{p:null,d:null})).finally(()=>{thActive--;thRun()});
   }
-  thBusy=false;
 }
 const thObs=new IntersectionObserver(es=>{if(!$('#app').classList.contains('showside'))return;for(const e of es)if(e.isIntersecting){const k=e.target.dataset.k;thObs.unobserve(e.target);if(!TH.has(k)&&!thQ.includes(k))thQ.push(k)}thRun()},{root:list,rootMargin:'200px'});
+list.addEventListener('error',e=>{const im=e.target;if(im.tagName!=='IMG')return;const th=im.closest('.th');if(!th)return;const k=th.dataset.k,r=TH.get(k);im.remove();if(r&&r.p){TH.delete(k);if(!thQ.includes(k))thQ.push(k);thRun()}},true);
 function thWatch(){thObs.disconnect();for(const el of list.querySelectorAll('.th'))if(!TH.has(el.dataset.k))thObs.observe(el)}
 
 /* ---------- autoplay, loop, shuffle ---------- */

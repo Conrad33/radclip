@@ -691,3 +691,121 @@ pub fn frame_times(path: &str) -> Result<Vec<f64>, String> {
     let p0 = pts[0];
     Ok(pts.into_iter().map(|p| (p - p0) as f64 * num / den).collect())
 }
+
+// ---------- Up next thumbnails ----------
+
+#[derive(Serialize)]
+pub struct ListThumb {
+    /// Path of the cached JPG, if a frame could be read.
+    pub thumb: Option<String>,
+    /// Length in seconds, if ffmpeg could read it.
+    pub dur: Option<f64>,
+}
+
+/// Where Up next thumbnails are kept between runs.
+pub fn list_thumb_dir() -> PathBuf {
+    std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir)
+        .join("RadClip")
+        .join("thumbs")
+}
+
+const THUMB_KEEP: usize = 4500;
+
+/// Deletes the oldest cached thumbnails once there are more than THUMB_KEEP videos' worth.
+fn prune_list_thumbs() {
+    let Ok(rd) = std::fs::read_dir(list_thumb_dir()) else { return };
+    let mut entries: Vec<(std::time::SystemTime, PathBuf)> = rd
+        .flatten()
+        .filter(|e| e.path().extension().is_some_and(|x| x == "dur"))
+        .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
+        .collect();
+    if entries.len() <= THUMB_KEEP {
+        return;
+    }
+    entries.sort();
+    let extra = entries.len() - (THUMB_KEEP * 9 / 10);
+    for (_, p) in entries.into_iter().take(extra) {
+        let _ = std::fs::remove_file(p.with_extension("jpg"));
+        let _ = std::fs::remove_file(&p);
+    }
+}
+
+fn parse_duration(stderr: &str) -> Option<f64> {
+    let i = stderr.find("Duration: ")? + 10;
+    let s = stderr.get(i..i + 11)?;
+    let mut p = s.split(':');
+    let h: f64 = p.next()?.trim().parse().ok()?;
+    let m: f64 = p.next()?.trim().parse().ok()?;
+    let sec: f64 = p.next()?.trim().parse().ok()?;
+    let d = h * 3600.0 + m * 60.0 + sec;
+    (d > 0.0).then_some(d)
+}
+
+/// Thumbnail and length for one file in the Up next list, cached on disk by path, size and date.
+/// Only one keyframe is decoded, so this takes a fraction of a second even for long files.
+pub fn list_thumb(path: &str) -> Result<ListThumb, String> {
+    use std::hash::{Hash, Hasher};
+    static PRUNED: OnceLock<()> = OnceLock::new();
+    PRUNED.get_or_init(|| {
+        std::thread::spawn(prune_list_thumbs);
+    });
+    let meta = std::fs::metadata(path).map_err(|e| e.to_string())?;
+    let mut hs = std::collections::hash_map::DefaultHasher::new();
+    path.hash(&mut hs);
+    meta.len().hash(&mut hs);
+    meta.modified().ok().hash(&mut hs);
+    let dir = list_thumb_dir();
+    let _ = std::fs::create_dir_all(&dir);
+    let base = dir.join(format!("{:016x}", hs.finish()));
+    let jpg = base.with_extension("jpg");
+    let durf = base.with_extension("dur");
+    let found = |dur: Option<f64>| ListThumb {
+        thumb: jpg.exists().then(|| jpg.to_string_lossy().into_owned()),
+        dur,
+    };
+    if let Ok(s) = std::fs::read_to_string(&durf) {
+        return Ok(found(s.trim().parse().ok().filter(|d: &f64| *d > 0.0)));
+    }
+    let low_priority = |c: &mut Command| {
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            c.creation_flags(0x0800_0000 | 0x0000_4000);
+        }
+        #[cfg(not(windows))]
+        let _ = c;
+    };
+    // 1. read the header for the length (ffmpeg stops at once: no output given)
+    let mut c = command();
+    low_priority(&mut c);
+    c.args(["-hide_banner", "-nostdin", "-i", path]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
+    let dur = match c.spawn() {
+        Ok(child) => {
+            track(&child);
+            child.wait_with_output().ok().and_then(|o| parse_duration(&String::from_utf8_lossy(&o.stderr)))
+        }
+        Err(_) => None,
+    };
+    // 2. one keyframe about 10% in (at most 30 s), scaled to 240 px wide
+    let at = dur.map(|d| (d * 0.1).min(30.0)).unwrap_or(0.0);
+    let part = base.with_extension("jpg.part");
+    let mut c = command();
+    low_priority(&mut c);
+    let ok = run(c
+        .args(["-hide_banner", "-nostdin", "-y", "-loglevel", "error", "-skip_frame", "nokey", "-noaccurate_seek", "-ss"])
+        .arg(format!("{at:.3}"))
+        .args(["-i", path, "-an", "-sn", "-dn", "-frames:v", "1", "-vf", "scale=240:-2", "-q:v", "5", "-f", "image2"])
+        .arg(&part)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null()));
+    if ok && part.exists() {
+        let _ = std::fs::rename(&part, &jpg);
+    } else {
+        let _ = std::fs::remove_file(&part);
+    }
+    let _ = std::fs::write(&durf, dur.map(|d| format!("{d:.3}")).unwrap_or_default());
+    Ok(found(dur))
+}
