@@ -448,7 +448,7 @@ const STD=[23.976,24,25,29.97,30,48,50,59.94,60,72,90,100,119.88,120,144,165,240
 const hasRVFC='requestVideoFrameCallback' in HTMLVideoElement.prototype;
 let files=[],idx=-1,folder='',vfc=0;
 let fIdx=null,fIdxT=null,ft=null,ftFor=null,fd=0,samples=[],lastMT=null,lastPF=0,cur=null,pos=null,probing=false,scrub=false;
-let rate=S.get('rate',1),sort=S.get('sort','name'),auto=S.get('auto',true),loopAll=S.get('loopAll',false),loopOne=S.get('loopOne',false),shuf=S.get('shuf',false);
+let rate=S.get('rate',1),sort=['name','new','old'].includes(S.get('sort','name'))?S.get('sort','name'):'name',auto=S.get('auto',true),loopAll=S.get('loopAll',false),loopOne=S.get('loopOne',false),shuf=S.get('shuf',false);
 let hist=[],seen=new Set();
 let tipEl=null;
 v.volume=S.get('vol',1);v.muted=S.get('muted',false);
@@ -475,8 +475,6 @@ function sortFiles(){
   const c=new Intl.Collator(undefined,{numeric:true,sensitivity:'base'});
   if(sort==='new')files.sort((a,b)=>b.lastModified-a.lastModified);
   else if(sort==='old')files.sort((a,b)=>a.lastModified-b.lastModified);
-  else if(sort==='big')files.sort((a,b)=>b.size-a.size);
-  else if(sort==='za')files.sort((a,b)=>c.compare(b.name,a.name));
   else files.sort((a,b)=>c.compare(a.name,b.name));
   if(keep)idx=files.indexOf(keep);
 }
@@ -891,7 +889,7 @@ prog.addEventListener('pointerleave',()=>{if(!scrub)hov.style.width='0'});
 
 list.addEventListener('click',e=>{const li=e.target.closest('[data-i]');if(li)load(+li.dataset.i)});
 list.addEventListener('keydown',e=>{const li=e.target.closest('[data-i]');if(li&&e.key==='Enter'){e.stopPropagation();load(+li.dataset.i)}});
-const SORTS=[['name','Name (A–Z)'],['za','Name (Z–A)'],['new','Newest first'],['old','Oldest first'],['big','Largest first']];
+const SORTS=[['name','Name'],['new','Newest first'],['old','Oldest first']];
 const smenu=$('#smenu');
 function sortUI(){const lbl=SORTS.find(x=>x[0]===sort)[1];setTip($('#sortBtn'),'Sort: '+lbl);$('#sdot').hidden=sort==='name';smenu.innerHTML=SORTS.map(([k,l])=>`<button data-s="${k}" class="${k===sort?'on':''}">${l}</button>`).join('')}
 $('#sortBtn').onclick=e=>{e.stopPropagation();smenu.classList.toggle('on')};
