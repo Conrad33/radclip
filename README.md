@@ -11,9 +11,11 @@ Video player for Windows with a YouTube-style interface and a clip tool.
 ## Features
 
 - YouTube-style controls, timeline previews, playback speed and full screen
-- Up next list of the other videos in the folder, with autoplay
+- Up next list of the other videos in the folder, with thumbnails, search and sorting
+- Autoplay, loop and shuffle
 - Clip tool: set a start and end, enter a max size or leave it empty, export. H.264, HEVC, AV1 or GIF. Uses NVENC on NVIDIA GPUs. Copy the clip to the clipboard or save it.
 - Frame by frame stepping, including variable frame rate video
+- Copy or save the current frame as an image
 - Info panel with resolution, codecs, bitrate, audio tracks and frame number
 - Automatic updates, can be turned off in About
 
