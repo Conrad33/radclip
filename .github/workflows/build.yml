@@ -33,16 +33,16 @@ jobs:
       - id: cache
         uses: actions/cache@v6
         with:
-          path: out
-          key: ffmpeg-${{ hashFiles('tools/build-ffmpeg.sh', 'tools/check-ffmpeg.sh', 'tools/ffmpeg-components.sh') }}
+ the C++ encoders (x265, SVT-AV1) need the threads-capable MinGW runtimepath: out
+ the C++ encoders (x265, SVT-AV1) need the threads-capable MinGW runtimekey: ffmpeg-${{ hashFiles('tools/build-ffmpeg.sh', 'tools/check-ffmpeg.sh', 'tools/ffmpeg-components.sh') }}
       - name: Install build tools
         if: steps.cache.outputs.cache-hit != 'true'
         run: |
-          sudo apt-get update -q
-          sudo apt-get install -qy --no-install-recommends mingw-w64 cmake ninja-build meson nasm pkg-config git make build-essential xz-utils
-          # the C++ encoders (x265, SVT-AV1) need the threads-capable MinGW runtime
-          sudo update-alternatives --set x86_64-w64-mingw32-gcc /usr/bin/x86_64-w64-mingw32-gcc-posix
-          sudo update-alternatives --set x86_64-w64-mingw32-g++ /usr/bin/x86_64-w64-mingw32-g++-posix
+ the C++ encoders (x265, SVT-AV1) need the threads-capable MinGW runtimesudo apt-get update -q
+ the C++ encoders (x265, SVT-AV1) need the threads-capable MinGW runtimesudo apt-get install -qy --no-install-recommends mingw-w64 cmake ninja-build meson nasm pkg-config git make build-essential xz-utils ffmpeg
+ the C++ encoders (x265, SVT-AV1) need the threads-capable MinGW runtime# the C++ encoders (x265, SVT-AV1) need the threads-capable MinGW runtime
+ the C++ encoders (x265, SVT-AV1) need the threads-capable MinGW runtimesudo update-alternatives --set x86_64-w64-mingw32-gcc /usr/bin/x86_64-w64-mingw32-gcc-posix
+ the C++ encoders (x265, SVT-AV1) need the threads-capable MinGW runtimesudo update-alternatives --set x86_64-w64-mingw32-g++ /usr/bin/x86_64-w64-mingw32-g++-posix
       - name: Build ffmpeg.exe
         if: steps.cache.outputs.cache-hit != 'true'
         run: sudo -E bash tools/build-ffmpeg.sh
@@ -52,24 +52,24 @@ jobs:
       - name: Pack ffmpeg and its sources (the GPL requires publishing them)
         if: steps.cache.outputs.cache-hit != 'true'
         run: |
-          mkdir -p out src/radclip-ffmpeg-sources
-          cp /opt/w64/ff/bin/ffmpeg.exe out/
-          cd /opt/src
-          for r in nvh x264 x265 svt dav1d ffmpeg; do
-            git -C "$r" archive --prefix="$r/" HEAD | tar -x -C "$GITHUB_WORKSPACE/src/radclip-ffmpeg-sources"
-            echo "$r $(git -C "$r" remote get-url origin) $(git -C "$r" rev-parse HEAD)" >> "$GITHUB_WORKSPACE/src/radclip-ffmpeg-sources/SOURCES.txt"
-          done
-          mkdir -p "$GITHUB_WORKSPACE/src/radclip-ffmpeg-sources/AMF/amf/public"
-          cp -r AMF/amf/public/include "$GITHUB_WORKSPACE/src/radclip-ffmpeg-sources/AMF/amf/public/"
-          echo "AMF $(git -C AMF remote get-url origin) $(git -C AMF rev-parse HEAD)" >> "$GITHUB_WORKSPACE/src/radclip-ffmpeg-sources/SOURCES.txt"
-          cp "$GITHUB_WORKSPACE"/tools/build-ffmpeg.sh "$GITHUB_WORKSPACE"/tools/ffmpeg-components.sh "$GITHUB_WORKSPACE/src/radclip-ffmpeg-sources/"
-          tar -cJf "$GITHUB_WORKSPACE/out/radclip-ffmpeg-sources.tar.xz" -C "$GITHUB_WORKSPACE/src" radclip-ffmpeg-sources
-          ls -la "$GITHUB_WORKSPACE/out"
+ the C++ encoders (x265, SVT-AV1) need the threads-capable MinGW runtimemkdir -p out src/radclip-ffmpeg-sources
+ the C++ encoders (x265, SVT-AV1) need the threads-capable MinGW runtimecp /opt/w64/ff/bin/ffmpeg.exe out/
+ the C++ encoders (x265, SVT-AV1) need the threads-capable MinGW runtimecd /opt/src
+ the C++ encoders (x265, SVT-AV1) need the threads-capable MinGW runtimefor r in nvh x264 x265 svt dav1d ffmpeg; do
+ the C++ encoders (x265, SVT-AV1) need the threads-capable MinGW runtime  git -C "$r" archive --prefix="$r/" HEAD | tar -x -C "$GITHUB_WORKSPACE/src/radclip-ffmpeg-sources"
+ the C++ encoders (x265, SVT-AV1) need the threads-capable MinGW runtime  echo "$r $(git -C "$r" remote get-url origin) $(git -C "$r" rev-parse HEAD)" >> "$GITHUB_WORKSPACE/src/radclip-ffmpeg-sources/SOURCES.txt"
+ the C++ encoders (x265, SVT-AV1) need the threads-capable MinGW runtimedone
+ the C++ encoders (x265, SVT-AV1) need the threads-capable MinGW runtimemkdir -p "$GITHUB_WORKSPACE/src/radclip-ffmpeg-sources/AMF/amf/public"
+ the C++ encoders (x265, SVT-AV1) need the threads-capable MinGW runtimecp -r AMF/amf/public/include "$GITHUB_WORKSPACE/src/radclip-ffmpeg-sources/AMF/amf/public/"
+ the C++ encoders (x265, SVT-AV1) need the threads-capable MinGW runtimeecho "AMF $(git -C AMF remote get-url origin) $(git -C AMF rev-parse HEAD)" >> "$GITHUB_WORKSPACE/src/radclip-ffmpeg-sources/SOURCES.txt"
+ the C++ encoders (x265, SVT-AV1) need the threads-capable MinGW runtimecp "$GITHUB_WORKSPACE"/tools/build-ffmpeg.sh "$GITHUB_WORKSPACE"/tools/ffmpeg-components.sh "$GITHUB_WORKSPACE/src/radclip-ffmpeg-sources/"
+ the C++ encoders (x265, SVT-AV1) need the threads-capable MinGW runtimetar -cJf "$GITHUB_WORKSPACE/out/radclip-ffmpeg-sources.tar.xz" -C "$GITHUB_WORKSPACE/src" radclip-ffmpeg-sources
+ the C++ encoders (x265, SVT-AV1) need the threads-capable MinGW runtimels -la "$GITHUB_WORKSPACE/out"
       - uses: actions/upload-artifact@v7
         with:
-          name: ffmpeg
-          path: out/
-          retention-days: 7
+ the C++ encoders (x265, SVT-AV1) need the threads-capable MinGW runtimename: ffmpeg
+ the C++ encoders (x265, SVT-AV1) need the threads-capable MinGW runtimepath: out/
+ the C++ encoders (x265, SVT-AV1) need the threads-capable MinGW runtimeretention-days: 7
 
   app:
     if: github.event_name == 'pull_request' || github.ref_type == 'tag'
@@ -86,14 +86,14 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: src-tauri
+ the C++ encoders (x265, SVT-AV1) need the threads-capable MinGW runtimeworkspaces: src-tauri
       - run: cargo build --release --locked
         working-directory: src-tauri
       - uses: actions/upload-artifact@v7
         with:
-          name: app
-          path: src-tauri/target/release/radclip.exe
-          retention-days: 7
+ the C++ encoders (x265, SVT-AV1) need the threads-capable MinGW runtimename: app
+ the C++ encoders (x265, SVT-AV1) need the threads-capable MinGW runtimepath: src-tauri/target/release/radclip.exe
+ the C++ encoders (x265, SVT-AV1) need the threads-capable MinGW runtimeretention-days: 7
 
   package:
     needs: [ffmpeg, app]
@@ -108,51 +108,51 @@ jobs:
       - name: Version
         id: version
         run: |
-          v=$(grep -m1 '^version = ' src-tauri/Cargo.toml | cut -d'"' -f2)
-          conf=$(grep -m1 '"version"' src-tauri/tauri.conf.json | cut -d'"' -f4)
-          [ "$v" = "$conf" ] || { echo "::error::Cargo.toml says $v but tauri.conf.json says $conf"; exit 1; }
-          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$v" ]; then
-            echo "::error::Tag $GITHUB_REF_NAME doesn't match the app's version $v"; exit 1
-          fi
-          echo "version=$v" >> "$GITHUB_OUTPUT"
+ the C++ encoders (x265, SVT-AV1) need the threads-capable MinGW runtimev=$(grep -m1 '^version = ' src-tauri/Cargo.toml | cut -d'"' -f2)
+ the C++ encoders (x265, SVT-AV1) need the threads-capable MinGW runtimeconf=$(grep -m1 '"version"' src-tauri/tauri.conf.json | cut -d'"' -f4)
+ the C++ encoders (x265, SVT-AV1) need the threads-capable MinGW runtime[ "$v" = "$conf" ] || { echo "::error::Cargo.toml says $v but tauri.conf.json says $conf"; exit 1; }
+ the C++ encoders (x265, SVT-AV1) need the threads-capable MinGW runtimeif [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$v" ]; then
+ the C++ encoders (x265, SVT-AV1) need the threads-capable MinGW runtime  echo "::error::Tag $GITHUB_REF_NAME doesn't match the app's version $v"; exit 1
+ the C++ encoders (x265, SVT-AV1) need the threads-capable MinGW runtimefi
+ the C++ encoders (x265, SVT-AV1) need the threads-capable MinGW runtimeecho "version=$v" >> "$GITHUB_OUTPUT"
       - uses: actions/download-artifact@v8
         with:
-          path: artifacts
+ the C++ encoders (x265, SVT-AV1) need the threads-capable MinGW runtimepath: artifacts
       - name: Build the installer
         env:
-          PR: ${{ github.event.pull_request.number }}
+ the C++ encoders (x265, SVT-AV1) need the threads-capable MinGW runtimePR: ${{ github.event.pull_request.number }}
         run: |
-          sudo apt-get update -q && sudo apt-get install -qy --no-install-recommends nsis
-          # a PR's installer says which PR and run it's from, in its file name and in Windows' app list
-          label=()
-          if [ -n "$PR" ]; then label=(-DSUFFIX="-pr$PR-build$GITHUB_RUN_NUMBER" -DLABEL="PR #$PR, build $GITHUB_RUN_NUMBER"); fi
-          cp artifacts/app/radclip.exe installer/RadClip.exe
-          cp artifacts/ffmpeg/ffmpeg.exe installer/
-          cp LICENSE installer/LICENSE.txt
-          cp THIRD-PARTY-NOTICES.txt COPYING.GPLv3.txt installer/
-          makensis -V2 -DVERSION=${{ steps.version.outputs.version }} "${label[@]}" installer/installer.nsi
-          mkdir -p release
-          mv installer/RadClip-Setup-*.exe release/
-          # the sources only go in releases; for a PR they'd just make the download bigger
-          if [ "$GITHUB_REF_TYPE" = tag ]; then cp artifacts/ffmpeg/radclip-ffmpeg-sources.tar.xz release/; fi
-          ls -la release
+ the C++ encoders (x265, SVT-AV1) need the threads-capable MinGW runtimesudo apt-get update -q && sudo apt-get install -qy --no-install-recommends nsis
+ the C++ encoders (x265, SVT-AV1) need the threads-capable MinGW runtime# a PR's installer says which PR and run it's from, in its file name and in Windows' app list
+ the C++ encoders (x265, SVT-AV1) need the threads-capable MinGW runtimelabel=()
+ the C++ encoders (x265, SVT-AV1) need the threads-capable MinGW runtimeif [ -n "$PR" ]; then label=(-DSUFFIX="-pr$PR-build$GITHUB_RUN_NUMBER" -DLABEL="PR #$PR, build $GITHUB_RUN_NUMBER"); fi
+ the C++ encoders (x265, SVT-AV1) need the threads-capable MinGW runtimecp artifacts/app/radclip.exe installer/RadClip.exe
+ the C++ encoders (x265, SVT-AV1) need the threads-capable MinGW runtimecp artifacts/ffmpeg/ffmpeg.exe installer/
+ the C++ encoders (x265, SVT-AV1) need the threads-capable MinGW runtimecp LICENSE installer/LICENSE.txt
+ the C++ encoders (x265, SVT-AV1) need the threads-capable MinGW runtimecp THIRD-PARTY-NOTICES.txt COPYING.GPLv3.txt installer/
+ the C++ encoders (x265, SVT-AV1) need the threads-capable MinGW runtimemakensis -V2 -DVERSION=${{ steps.version.outputs.version }} "${label[@]}" installer/installer.nsi
+ the C++ encoders (x265, SVT-AV1) need the threads-capable MinGW runtimemkdir -p release
+ the C++ encoders (x265, SVT-AV1) need the threads-capable MinGW runtimemv installer/RadClip-Setup-*.exe release/
+ the C++ encoders (x265, SVT-AV1) need the threads-capable MinGW runtime# the sources only go in releases; for a PR they'd just make the download bigger
+ the C++ encoders (x265, SVT-AV1) need the threads-capable MinGW runtimeif [ "$GITHUB_REF_TYPE" = tag ]; then cp artifacts/ffmpeg/radclip-ffmpeg-sources.tar.xz release/; fi
+ the C++ encoders (x265, SVT-AV1) need the threads-capable MinGW runtimels -la release
       - name: Sign the installer for the updater
         if: github.ref_type == 'tag'
         env:
-          KEY: ${{ secrets.RADCLIP_UPDATE_KEY }}
+ the C++ encoders (x265, SVT-AV1) need the threads-capable MinGW runtimeKEY: ${{ secrets.RADCLIP_UPDATE_KEY }}
         run: |
-          umask 077
-          printf '%s\n' "$KEY" > "$RUNNER_TEMP/key.pem"
-          for f in release/RadClip-Setup-*.exe; do
-            openssl pkeyutl -sign -inkey "$RUNNER_TEMP/key.pem" -rawin -in "$f" -out "$f.sig"
-            test "$(stat -c %s "$f.sig")" = 64
-          done
-          rm -f "$RUNNER_TEMP/key.pem"
+ the C++ encoders (x265, SVT-AV1) need the threads-capable MinGW runtimeumask 077
+ the C++ encoders (x265, SVT-AV1) need the threads-capable MinGW runtimeprintf '%s\n' "$KEY" > "$RUNNER_TEMP/key.pem"
+ the C++ encoders (x265, SVT-AV1) need the threads-capable MinGW runtimefor f in release/RadClip-Setup-*.exe; do
+ the C++ encoders (x265, SVT-AV1) need the threads-capable MinGW runtime  openssl pkeyutl -sign -inkey "$RUNNER_TEMP/key.pem" -rawin -in "$f" -out "$f.sig"
+ the C++ encoders (x265, SVT-AV1) need the threads-capable MinGW runtime  test "$(stat -c %s "$f.sig")" = 64
+ the C++ encoders (x265, SVT-AV1) need the threads-capable MinGW runtimedone
+ the C++ encoders (x265, SVT-AV1) need the threads-capable MinGW runtimerm -f "$RUNNER_TEMP/key.pem"
       - uses: actions/upload-artifact@v7
         with:
-          name: installer
-          path: release/
-          retention-days: 7
+ the C++ encoders (x265, SVT-AV1) need the threads-capable MinGW runtimename: installer
+ the C++ encoders (x265, SVT-AV1) need the threads-capable MinGW runtimepath: release/
+ the C++ encoders (x265, SVT-AV1) need the threads-capable MinGW runtimeretention-days: 7
       - name: Open a draft release
         if: github.ref_type == 'tag'
         run: gh release create "$GITHUB_REF_NAME" release/* --draft --verify-tag --generate-notes --title "RadClip ${{ steps.version.outputs.version }}"
