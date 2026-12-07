@@ -11,8 +11,8 @@ use std::process::{Command, Stdio};
 
 const REPO: &str = "Conrad33/radclip";
 const PUBKEY: [u8; 32] = [
-    0xa8, 0x7e, 0xfd, 0x11, 0xcd, 0x87, 0x2a, 0x59, 0xcc, 0xb2, 0xb5, 0xe0, 0xb3, 0xbe, 0x13, 0xf7,
-    0x0d, 0xb0, 0xbe, 0x2b, 0x6c, 0xa1, 0x05, 0x50, 0x45, 0x16, 0x67, 0x1e, 0x28, 0x33, 0x33, 0xa4,
+    0xa8, 0x7e, 0xfd, 0x11, 0xcd, 0x87, 0x2a, 0x59, 0xcc, 0xb2, 0xb5, 0xe0, 0xb3, 0xbe, 0x13, 0xf7, 0x0d, 0xb0, 0xbe, 0x2b, 0x6c, 0xa1,
+    0x05, 0x50, 0x45, 0x16, 0x67, 0x1e, 0x28, 0x33, 0x33, 0xa4,
 ];
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -83,8 +83,7 @@ pub fn from_release(j: &serde_json::Value, current: &str) -> Option<UpdateInfo> 
         })
     };
     let installer_url = url(&|n: &str| {
-        let n = n.to_lowercase();
-        n.ends_with(".exe") && n.contains("setup")
+        std::path::Path::new(n).extension().is_some_and(|e| e.eq_ignore_ascii_case("exe")) && n.to_lowercase().contains("setup")
     })?;
     let inst_name = installer_url.rsplit('/').next().unwrap_or("").to_string();
     let sig_url = url(&|n: &str| n == format!("{inst_name}.sig"))?;
@@ -103,11 +102,6 @@ pub fn verify(data: &[u8], sig: &[u8]) -> Result<(), String> {
     let key = VerifyingKey::from_bytes(&PUBKEY).map_err(|_| "Bad update key".to_string())?;
     key.verify_strict(data, &Signature::from_bytes(&sig))
         .map_err(|_| "The update's signature doesn't match, so it wasn't installed".to_string())
-}
-
-#[cfg(test)]
-pub fn newer_pub(a: &str, b: &str) -> bool {
-    newer(a, b)
 }
 
 fn update_dir() -> PathBuf {

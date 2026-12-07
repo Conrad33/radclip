@@ -53,23 +53,27 @@ fn codec_name(id: &str) -> String {
 }
 
 pub fn probe(path: &str) -> Result<Probe, String> {
-    let lower = path.to_ascii_lowercase();
-    if lower.ends_with(".mkv") || lower.ends_with(".webm") {
+    if has_ext(path, &["mkv", "webm"]) {
         mkv(path).or_else(|e| mp4(path).map_err(|_| e))
     } else {
         mp4(path).or_else(|e| mkv(path).map_err(|_| e))
     }
 }
 
+/// Whether the path ends in one of `exts` (no dot), ignoring case.
+fn has_ext(path: &str, exts: &[&str]) -> bool {
+    std::path::Path::new(path).extension().and_then(|e| e.to_str()).is_some_and(|e| exts.iter().any(|x| e.eq_ignore_ascii_case(x)))
+}
+
 fn mkv(path: &str) -> Result<Probe, String> {
     use matroska::{Settings, Tracktype};
     let m = matroska::open(path).map_err(|e| e.to_string())?;
-    let webm = m.tracks.iter().all(|t| t.codec_id.starts_with("V_VP") || t.codec_id == "V_AV1" || t.codec_id == "A_OPUS" || t.codec_id == "A_VORBIS")
-        && path.to_ascii_lowercase().ends_with(".webm");
-    let app = [m.info.writing_app.trim(), m.info.muxing_app.trim()]
-        .into_iter()
-        .find(|s| !s.is_empty())
-        .map(str::to_string);
+    let webm = m
+        .tracks
+        .iter()
+        .all(|t| t.codec_id.starts_with("V_VP") || t.codec_id == "V_AV1" || t.codec_id == "A_OPUS" || t.codec_id == "A_VORBIS")
+        && has_ext(path, &["webm"]);
+    let app = [m.info.writing_app.trim(), m.info.muxing_app.trim()].into_iter().find(|s| !s.is_empty()).map(str::to_string);
     let mut p = Probe {
         container: if webm { "WebM".into() } else { "Matroska (MKV)".into() },
         duration: m.info.duration.map(|d| d.as_secs_f64()),
@@ -94,11 +98,7 @@ fn mkv(path: &str) -> Result<Probe, String> {
             Settings::Video(v) => {
                 ti.width = Some(v.pixel_width);
                 ti.height = Some(v.pixel_height);
-                ti.fps = t
-                    .default_duration
-                    .map(|d| d.as_secs_f64())
-                    .filter(|d| *d > 0.0)
-                    .map(|d| 1.0 / d);
+                ti.fps = t.default_duration.map(|d| d.as_secs_f64()).filter(|d| *d > 0.0).map(|d| 1.0 / d);
             }
             Settings::Audio(a) => {
                 ti.sample_rate = Some(a.sample_rate);
@@ -114,10 +114,10 @@ fn mkv(path: &str) -> Result<Probe, String> {
 // ---------- MP4 / MOV ----------
 
 fn be16(b: &[u8], o: usize) -> Option<u64> {
-    b.get(o..o + 2).map(|s| u16::from_be_bytes([s[0], s[1]]) as u64)
+    b.get(o..o + 2).map(|s| u64::from(u16::from_be_bytes([s[0], s[1]])))
 }
 fn be32(b: &[u8], o: usize) -> Option<u64> {
-    b.get(o..o + 4).map(|s| u32::from_be_bytes([s[0], s[1], s[2], s[3]]) as u64)
+    b.get(o..o + 4).map(|s| u64::from(u32::from_be_bytes([s[0], s[1], s[2], s[3]])))
 }
 fn be64(b: &[u8], o: usize) -> Option<u64> {
     b.get(o..o + 8).map(|s| u64::from_be_bytes(s.try_into().unwrap()))
@@ -145,6 +145,7 @@ fn boxes(mut b: &[u8]) -> Vec<([u8; 4], &[u8])> {
     out
 }
 
+#[expect(clippy::trivially_copy_pass_by_ref, reason = "box types read best as b\"moov\" literals")]
 fn child<'a>(b: &'a [u8], ty: &[u8; 4]) -> Option<&'a [u8]> {
     boxes(b).into_iter().find(|(t, _)| t == ty).map(|(_, p)| p)
 }
@@ -157,6 +158,11 @@ fn time_box(b: &[u8]) -> Option<(u64, u64)> {
         Some((be32(b, 12)?, be32(b, 16)?))
     }
 }
+
+/// hdlr names that muxers write for every track, so they say nothing about it. Any name containing
+/// "handler" (`SoundHandler`, "Apple Video Media Handler", "L-SMASH Audio Handler"…) counts too.
+const GENERIC_TRACK_NAMES: &[&str] =
+    &["SoundHandle", "VideoHandle", "Core Media Audio", "Core Media Video", "ISO Media file produced by Google Inc."];
 
 /// A track's name from udta/name, or a hdlr name that isn't a generic placeholder.
 fn track_name(trak: &[u8], mdia: &[u8]) -> Option<String> {
@@ -172,9 +178,7 @@ fn track_name(trak: &[u8], mdia: &[u8]) -> Option<String> {
     // QuickTime stores a length-prefixed string, MP4 a null-terminated one
     let raw = if !raw.is_empty() && raw[0] as usize == raw.len() - 1 { &raw[1..] } else { raw };
     let n = clean(raw)?;
-    const GENERIC: &[&str] = &["SoundHandler", "VideoHandler", "SoundHandle", "VideoHandle", "Core Media Audio", "Core Media Video",
-        "Apple Sound Media Handler", "Apple Video Media Handler", "Mainconcept MP4 Sound Media Handler", "ISO Media file produced by Google Inc.", "L-SMASH Audio Handler", "GPAC ISO Audio Handler"];
-    (!GENERIC.iter().any(|g| n.eq_ignore_ascii_case(g)) && !n.to_ascii_lowercase().contains("handler")).then_some(n)
+    (!GENERIC_TRACK_NAMES.iter().any(|g| n.eq_ignore_ascii_case(g)) && !n.to_ascii_lowercase().contains("handler")).then_some(n)
 }
 
 /// Reads the ftyp brand and the whole moov box, which holds every track's sample index.
@@ -205,7 +209,7 @@ fn read_moov(path: &str) -> Result<(Vec<u8>, Option<Vec<u8>>), String> {
             let mut buf = vec![0u8; n];
             f.read_exact(&mut buf).map_err(|e| e.to_string())?;
             if &ty == b"ftyp" {
-                brand = buf.get(0..4).map(|s| s.to_vec());
+                brand = buf.get(0..4).map(<[u8]>::to_vec);
             } else {
                 moov = Some(buf);
                 break;
@@ -219,10 +223,7 @@ fn read_moov(path: &str) -> Result<(Vec<u8>, Option<Vec<u8>>), String> {
 fn mp4(path: &str) -> Result<Probe, String> {
     let (moov, brand) = read_moov(path)?;
     let qt = brand.as_deref() == Some(b"qt  ");
-    let mut p = Probe {
-        container: if qt { "QuickTime (MOV)".into() } else { "MP4".into() },
-        ..Default::default()
-    };
+    let mut p = Probe { container: if qt { "QuickTime (MOV)".into() } else { "MP4".into() }, ..Default::default() };
     if let Some((ts, d)) = child(&moov, b"mvhd").and_then(time_box) {
         if ts > 0 {
             p.duration = Some(d as f64 / ts as f64);
@@ -232,15 +233,14 @@ fn mp4(path: &str) -> Result<Probe, String> {
         if &t != b"trak" {
             continue;
         }
-        let Some(mdia) = child(trak, b"mdia") else { continue };
+        let Some(mdia) = child(trak, b"mdia") else {
+            continue;
+        };
         let handler = child(mdia, b"hdlr").and_then(|h| h.get(8..12)).unwrap_or(b"????");
-        let timescale = child(mdia, b"mdhd").and_then(time_box).map(|x| x.0).unwrap_or(0);
+        let timescale = child(mdia, b"mdhd").and_then(time_box).map_or(0, |x| x.0);
         let stbl = child(mdia, b"minf").and_then(|m| child(m, b"stbl"));
         let stsd = stbl.and_then(|s| child(s, b"stsd"));
-        let fourcc = stsd
-            .and_then(|s| s.get(12..16))
-            .map(|c| String::from_utf8_lossy(c).to_string())
-            .unwrap_or_default();
+        let fourcc = stsd.and_then(|s| s.get(12..16)).map_or_default(|c| String::from_utf8_lossy(c).to_string());
         let enabled = child(trak, b"tkhd").and_then(|t| t.get(3)).map(|f| f & 1 == 1);
         let mut ti = TrackInfo { codec: codec_name(&fourcc), name: track_name(trak, mdia), default: enabled, ..Default::default() };
         match handler {
@@ -253,7 +253,9 @@ fn mp4(path: &str) -> Result<Probe, String> {
                     let n = be32(stts, 4).unwrap_or(0) as usize;
                     let (mut count, mut total) = (0u64, 0u64);
                     for i in 0..n {
-                        let (Some(c), Some(d)) = (be32(stts, 8 + i * 8), be32(stts, 12 + i * 8)) else { break };
+                        let (Some(c), Some(d)) = (be32(stts, 8 + i * 8), be32(stts, 12 + i * 8)) else {
+                            break;
+                        };
                         count += c;
                         total += c * d;
                     }
@@ -285,9 +287,11 @@ pub fn mp4_frame_times(path: &str) -> Option<Vec<f64>> {
     if child(&moov, b"mvex").is_some() {
         return None; // fragmented
     }
-    let trak = boxes(&moov).into_iter().filter(|(t, _)| t == b"trak").map(|(_, b)| b).find(|trak| {
-        child(trak, b"mdia").and_then(|m| child(m, b"hdlr")).and_then(|h| h.get(8..12)) == Some(b"vide")
-    })?;
+    let trak = boxes(&moov)
+        .into_iter()
+        .filter(|(t, _)| t == b"trak")
+        .map(|(_, b)| b)
+        .find(|trak| child(trak, b"mdia").and_then(|m| child(m, b"hdlr")).and_then(|h| h.get(8..12)) == Some(b"vide"))?;
     let mdia = child(trak, b"mdia")?;
     let timescale = child(mdia, b"mdhd").and_then(time_box)?.0;
     if timescale == 0 {
@@ -295,7 +299,7 @@ pub fn mp4_frame_times(path: &str) -> Option<Vec<f64>> {
     }
     let stbl = child(child(mdia, b"minf")?, b"stbl")?;
     let samples = be32(child(stbl, b"stsz")?, 8)? as usize;
-    if samples < 2 || samples > 50_000_000 {
+    if !(2..=50_000_000).contains(&samples) {
         return None;
     }
     // decode times: stts = (count, delta) runs
@@ -322,7 +326,7 @@ pub fn mp4_frame_times(path: &str) -> Option<Vec<f64>> {
         for e in 0..be32(ctts, 4)? as usize {
             let n = be32(ctts, 8 + e * 8)? as usize;
             let raw = be32(ctts, 12 + e * 8)? as u32;
-            let off = if signed { raw as i32 as i64 } else { raw as i64 };
+            let off = if signed { i64::from(raw as i32) } else { i64::from(raw) };
             for _ in 0..n {
                 *pts.get_mut(i)? += off;
                 i += 1;

@@ -19,6 +19,25 @@ ed25519-dalek = { version = "2", default-features = false, features = ["std"] }
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_Security"] }
 
+[lints.rust]
+unsafe_op_in_unsafe_fn = "warn"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+# Media math moves between integer and float types all the time and every value is far
+# inside the ranges where these casts are exact; flagging each one is noise.
+cast_precision_loss = "allow"
+cast_possible_truncation = "allow"
+cast_sign_loss = "allow"
+cast_possible_wrap = "allow"
+# Tauri commands take their arguments by value.
+needless_pass_by_value = "allow"
+# Short local names (w, h, fps, dur) are the clearest names in this domain.
+many_single_char_names = "allow"
+similar_names = "allow"
+missing_errors_doc = "allow"
+too_many_lines = "allow"
+
 [profile.release]
 opt-level = "s"
 lto = true

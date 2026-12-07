@@ -25,21 +25,13 @@ struct Target {
 }
 
 fn is_video(p: &Path) -> bool {
-    p.extension()
-        .and_then(|e| e.to_str())
-        .map(|e| EXT.contains(&e.to_ascii_lowercase().as_str()))
-        .unwrap_or(false)
+    p.extension().and_then(|e| e.to_str()).is_some_and(|e| EXT.contains(&e.to_ascii_lowercase().as_str()))
 }
 
 fn item(p: &Path, m: &std::fs::Metadata) -> Item {
-    let mtime = m
-        .modified()
-        .ok()
-        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map(|d| d.as_millis() as f64)
-        .unwrap_or(0.0);
+    let mtime = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0.0, |d| d.as_millis() as f64);
     Item {
-        name: p.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(),
+        name: p.file_name().map_or_default(|s| s.to_string_lossy().into_owned()),
         path: p.to_string_lossy().into_owned(),
         size: m.len(),
         mtime,
@@ -71,20 +63,18 @@ fn open_target(app: tauri::AppHandle, path: String) -> Result<Target, String> {
     }
     // Windows paths aren't case-sensitive, so match the opened file to its list entry ignoring case
     let start = match start {
-        Some(s) => match files.iter().find(|f| f.path.to_lowercase() == s.to_lowercase()) {
-            Some(f) => Some(f.path.clone()),
-            None => {
+        Some(s) => {
+            if let Some(f) = files.iter().find(|f| f.path.to_lowercase() == s.to_lowercase()) {
+                Some(f.path.clone())
+            } else {
                 let _ = app.asset_protocol_scope().allow_file(&p);
                 files.push(item(&p, &meta));
                 Some(s)
             }
-        },
+        }
         None => None,
     };
-    let folder = dir
-        .file_name()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_else(|| dir.to_string_lossy().into_owned());
+    let folder = dir.file_name().map_or_else(|| dir.to_string_lossy().into_owned(), |s| s.to_string_lossy().into_owned());
     Ok(Target { folder, files, start })
 }
 
@@ -94,9 +84,7 @@ fn path_arg(args: &[String]) -> Option<String> {
 
 #[tauri::command]
 async fn probe_file(path: String) -> Result<probe::Probe, String> {
-    tauri::async_runtime::spawn_blocking(move || probe::probe(&path))
-        .await
-        .map_err(|e| e.to_string())?
+    tauri::async_runtime::spawn_blocking(move || probe::probe(&path)).await.map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -127,9 +115,7 @@ fn show_in_folder(path: String) -> Result<(), String> {
 
 #[tauri::command]
 async fn thumbs(app: tauri::AppHandle, path: String, duration: f64, w: u32, h: u32) -> Result<clip::Thumbs, String> {
-    let t = tauri::async_runtime::spawn_blocking(move || clip::thumbs(&path, duration, w, h))
-        .await
-        .map_err(|e| e.to_string())??;
+    let t = tauri::async_runtime::spawn_blocking(move || clip::thumbs(&path, duration, w, h)).await.map_err(|e| e.to_string())??;
     let _ = app.asset_protocol_scope().allow_file(&t.sheet);
     Ok(t)
 }
@@ -164,18 +150,13 @@ fn clipboard_text() -> Result<String, String> {
 /// and the destination (from the save dialog) in the x-path header.
 #[tauri::command]
 fn save_frame(request: tauri::ipc::Request<'_>) -> Result<(), String> {
-    let path = request
-        .headers()
-        .get("x-path")
-        .and_then(|v| v.to_str().ok())
-        .map(percent_decode)
-        .ok_or("no path")?;
+    let path = request.headers().get("x-path").and_then(|v| v.to_str().ok()).map(percent_decode).ok_or("no path")?;
     if !path.to_ascii_lowercase().ends_with(".png") {
         return Err("Frames are saved as .png".into());
     }
     match request.body() {
         tauri::ipc::InvokeBody::Raw(bytes) => std::fs::write(&path, bytes).map_err(|e| format!("Couldn't save: {e}")),
-        _ => Err("no image data".into()),
+        tauri::ipc::InvokeBody::Json(_) => Err("no image data".into()),
     }
 }
 
@@ -254,7 +235,6 @@ fn open_external(what: String) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
-
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
@@ -274,7 +254,28 @@ fn main() {
             let _ = app.asset_protocol_scope().allow_directory(&dir, false);
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![open_target, initial_path, probe_file, clip_encoders, clip_export, clip_cancel, show_in_folder, copy_file, save_clip, thumbs, list_thumb, frame_times, cache_info, open_cache_folder, clipboard_text, save_frame, app_version, check_update, install_update, open_external])
+        .invoke_handler(tauri::generate_handler![
+            open_target,
+            initial_path,
+            probe_file,
+            clip_encoders,
+            clip_export,
+            clip_cancel,
+            show_in_folder,
+            copy_file,
+            save_clip,
+            thumbs,
+            list_thumb,
+            frame_times,
+            cache_info,
+            open_cache_folder,
+            clipboard_text,
+            save_frame,
+            app_version,
+            check_update,
+            install_update,
+            open_external
+        ])
         .run(tauri::generate_context!())
         .expect("error while running RadClip");
 }
