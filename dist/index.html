@@ -1170,11 +1170,11 @@ function fpsChoices(src,fmt){
 /* Where this format will be encoded, and the hover text that says why. */
 function encInfo(fmt){
   const e=clip.enc;if(!e||!e.ffmpeg)return null;
-  if(fmt==='gif')return {gpu:false,tip:"This export will use the CPU. GIFs can't be made on a graphics card."};
+  if(fmt==='gif')return null;  // GIFs are always made on the CPU, so there's nothing to say
   const f=e[fmt]||{};
   if(f.hw)return {gpu:true,tip:'This export will use your graphics card.'};
   const why=f.reason==='failed'?`Your ${f.failed_vendor} graphics card didn't respond. See Diagnostics in About.`
-    :f.reason==='unsupported'?`Your graphics card can't encode ${FMTN[fmt]}.`:'No compatible graphics card found.';
+    :f.reason==='unsupported'?`Your graphics card doesn't support ${FMTN[fmt]} encoding.`:'No compatible graphics card found.';
   return {gpu:false,tip:'This export will use the CPU, which is slower. '+why};
 }
 function renderAud(fmt){
@@ -1447,9 +1447,8 @@ function diagRows(e){
     const x=e[f]||{};
     if(x.hw)r.push([FMTN[f],x.vendor,'ok']);
     else if(x.reason==='failed')r.push([FMTN[f],'CPU','warn',`Your ${x.failed_vendor} graphics card didn't respond.`,x.error]);
-    else r.push([FMTN[f],'CPU','gr',x.reason==='unsupported'?`Your graphics card can't encode ${FMTN[f]}.`:'No compatible graphics card found.']);
+    else r.push([FMTN[f],'CPU','gr',x.reason==='unsupported'?`Your graphics card doesn't support ${FMTN[f]} encoding.`:'No compatible graphics card found.']);
   }
-  r.push(['GIF','CPU','gr']);
   return r;
 }
 const diagBad=e=>!e.ffmpeg||diagRows(e).some(x=>x[2]==='warn');
