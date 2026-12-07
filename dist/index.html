@@ -383,7 +383,9 @@ kbd{font:500 12px/1 Roboto,sans-serif;background:var(--card);border-radius:4px;p
 .sdot{position:absolute;top:6px;right:6px;width:7px;height:7px;border-radius:50%;background:var(--red)}
 .sdot[hidden]{display:none}
 .shead h2{margin:0;font-size:19px;font-weight:700;overflow-wrap:anywhere}
-.shead .count{color:var(--mute);font-size:13px;margin-top:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.shead .count{display:flex;color:var(--mute);font-size:13px;margin-top:3px;white-space:nowrap;min-width:0}
+.shead .cpath{overflow:hidden;text-overflow:ellipsis;min-width:0}
+.shead .cpos{flex:none}
 .sortw{position:relative}
 .smenu{display:none;position:absolute;right:0;top:42px;z-index:5;background:rgba(22,22,22,.94);-webkit-backdrop-filter:blur(18px);backdrop-filter:blur(18px);border-radius:12px;padding:6px 0;min-width:180px;box-shadow:inset 0 0 0 1px rgba(255,255,255,.1),0 12px 40px rgba(0,0,0,.45)}
 .smenu.on{display:block}
@@ -558,7 +560,7 @@ function renderList(){
   const shown=files.map((f,i)=>[f,i]).filter(([f])=>!q||f.name.toLowerCase().includes(q));
   $('#fname').textContent=files.length?folder:'Up next';
   const where=files.length?dirOf(files[0].path):'';
-  $('#count').textContent=!files.length?'No folder open':q?`${shown.length} of ${files.length}`:idx>=0?`${where} · ${idx+1} / ${files.length}`:`${files.length} video${files.length>1?'s':''}`;
+  $('#count').innerHTML=!files.length?'No folder open':q?`${shown.length} of ${files.length}`:idx>=0?`<span class="cpath">${esc(where)}</span><span class="cpos">&nbsp;· ${idx+1} / ${files.length}</span>`:`${files.length} video${files.length>1?'s':''}`;
   $('#count').title=where;
   $('#q').placeholder=files.length?`Search ${files.length} video${files.length>1?'s':''}`:'Search videos';
   list.innerHTML=!files.length?'<li class="none">No videos</li>':!shown.length?'<li class="none">No matches</li>':shown.map(([f,i])=>`<li class="it${i===idx?' cur':''}" data-i="${i}" tabindex="0"><span class="n">${i===idx?icon('play'):i+1}</span><span class="th" data-k="${esc(thKey(f))}">${thHtml(thGet(f))}</span><span class="tx"><span class="nm">${esc(f.name)}</span><span class="sub">${esc(when(f.lastModified))} · ${size(f.size)}</span></span></li>`).join('');
