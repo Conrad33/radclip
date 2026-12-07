@@ -40,39 +40,12 @@ VIAddVersionKey "LegalCopyright" " "
   WriteRegStr HKCU "Software\RadClip\Capabilities\FileAssociations" ".${EXT}" "${PROGID}"
 !macroend
 
-; the app used to be called Frame Player: take that install away so there aren't two
-!macro OldUnassoc EXT
-  DeleteRegValue HKCU "Software\Classes\.${EXT}\OpenWithProgids" "FramePlayer.Video"
-!macroend
-!macro RemoveOldFramePlayer
-  nsExec::Exec 'taskkill /F /IM "Frame Player.exe"'
-  nsExec::Exec `powershell -NoProfile -NonInteractive -Command "Get-Process ffmpeg -EA 0 | ? Path -eq '$LOCALAPPDATA\Programs\Frame Player\ffmpeg.exe' | Stop-Process -Force"`
-  Sleep 300
-  Delete "$LOCALAPPDATA\Programs\Frame Player\Frame Player.exe"
-  Delete "$LOCALAPPDATA\Programs\Frame Player\WebView2Loader.dll"
-  Delete "$LOCALAPPDATA\Programs\Frame Player\ffmpeg.exe"
-  Delete "$LOCALAPPDATA\Programs\Frame Player\Uninstall.exe"
-  RMDir "$LOCALAPPDATA\Programs\Frame Player"
-  Delete "$SMPROGRAMS\Frame Player.lnk"
-  !insertmacro OldUnassoc mp4
-  !insertmacro OldUnassoc m4v
-  !insertmacro OldUnassoc mkv
-  !insertmacro OldUnassoc webm
-  !insertmacro OldUnassoc mov
-  !insertmacro OldUnassoc ogv
-  DeleteRegKey HKCU "Software\Classes\FramePlayer.Video"
-  DeleteRegKey HKCU "Software\Classes\Applications\Frame Player.exe"
-  DeleteRegKey HKCU "Software\FramePlayer"
-  DeleteRegValue HKCU "Software\RegisteredApplications" "Frame Player"
-  DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\FramePlayer"
-!macroend
 
 !macro Unassoc EXT
   DeleteRegValue HKCU "Software\Classes\.${EXT}\OpenWithProgids" "${PROGID}"
 !macroend
 
 Section
-  !insertmacro RemoveOldFramePlayer
   nsExec::Exec 'taskkill /F /IM "${EXE}"'
   ; also end this app's own ffmpeg (only the copy in the install folder) so it can be replaced
   nsExec::Exec `powershell -NoProfile -NonInteractive -Command "Get-Process ffmpeg -EA 0 | ? Path -eq '$INSTDIR\ffmpeg.exe' | Stop-Process -Force"`

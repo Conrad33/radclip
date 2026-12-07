@@ -482,7 +482,6 @@ function sortFiles(){
 }
 /* ---------- up next thumbnails ---------- */
 const thKey=f=>f.path+'|'+f.lastModified+'|'+f.size;
-try{localStorage.removeItem('fp.thumbs')}catch(e){}
 const TH=new Map(Object.entries(S.get('thumbs2',{})));
 const thGet=f=>TH.get(thKey(f));
 const durStr=d=>{d=Math.round(d);const h=Math.floor(d/3600),m=Math.floor(d%3600/60),x=String(d%60).padStart(2,'0');return h?`${h}:${String(m).padStart(2,'0')}:${x}`:`${m}:${x}`};
