@@ -4,11 +4,13 @@
 //! copy of itself on the same video and time, and closes. If that fresh copy fails too before its
 //! page has loaded, it stops and says so instead of looping.
 //!
-//! Each failure is added to a plain text log, with WebView2's own values for it.
+//! Each failure is added to a plain text log, with WebView2's own values for it, in a folder that
+//! also holds a copy of WebView2's crash dump for each crash, named after the log entry's time.
 
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::time::{Duration, SystemTime};
 
 /// Where the page was: the video, the time in it, and whether it was playing.
 #[derive(Serialize, Clone, Debug, PartialEq)]
@@ -96,6 +98,8 @@ pub struct State {
     last: Mutex<Option<Resume>>,
     /// for the page, once
     start: Mutex<Option<Recovery>>,
+    /// when this copy started: older dumps belong to an earlier copy's crash
+    started: SystemTime,
 }
 
 impl State {
@@ -106,6 +110,7 @@ impl State {
             ready: Mutex::new(false),
             last: Mutex::new(None),
             start: Mutex::new(Some(Recovery { resume, cause: relaunch.cause })),
+            started: SystemTime::now(),
         }
     }
 
@@ -149,7 +154,7 @@ pub struct Report {
 }
 
 /// One log entry. Lines whose value is unknown are left out.
-pub fn entry(when: &str, r: &Report, action: &str, video: Option<&Resume>, webview: Option<&str>, dumps: Option<&Path>) -> String {
+pub fn entry(when: &str, r: &Report, action: &str, video: Option<&Resume>, webview: Option<&str>, dump: Option<&str>) -> String {
     let mut lines = vec![when.to_string(), format!("  kind        {}", r.kind)];
     let mut add = |k: &str, v: Option<String>| {
         if let Some(v) = v.filter(|v| !v.is_empty()) {
@@ -163,7 +168,7 @@ pub fn entry(when: &str, r: &Report, action: &str, video: Option<&Resume>, webvi
     add("video", video.map(|v| format!("{} @ {}", v.path, clock(v.at))));
     add("radclip", Some(crate::about::BuildInfo::current().label()));
     add("webview2", webview.map(str::to_string));
-    add("dumps", dumps.map(|d| d.display().to_string()));
+    add("dump", dump.map(str::to_string));
     lines.join("\n") + "\n"
 }
 
@@ -178,10 +183,18 @@ fn clock(t: f64) -> String {
     }
 }
 
+/// The folder with the crash log and the crash dumps.
+pub fn crash_dir() -> PathBuf {
+    std::env::var_os("LOCALAPPDATA").map_or_else(std::env::temp_dir, PathBuf::from).join("RadClip").join("crashes")
+}
+
 /// The crash log.
 pub fn log_path() -> PathBuf {
-    std::env::var_os("LOCALAPPDATA").map_or_else(std::env::temp_dir, PathBuf::from).join("RadClip").join("crash-log.txt")
+    crash_dir().join("crash-log.txt")
 }
+
+/// How many crash dumps to keep (each is around 10 MB).
+const KEEP_DUMPS: usize = 5;
 
 /// Puts an entry at the top of the log, newest first.
 pub fn prepend(path: &Path, entry: &str) -> std::io::Result<()> {
@@ -193,10 +206,65 @@ pub fn prepend(path: &Path, entry: &str) -> std::io::Result<()> {
     std::fs::write(path, text)
 }
 
-/// Where WebView2 writes its crash dumps for this app.
+/// Where WebView2 writes its crash dumps for this app (the folder appears with the first one).
 fn dump_dir(app: &tauri::AppHandle) -> Option<PathBuf> {
-    let dir = tauri::Manager::path(app).app_local_data_dir().ok()?.join("EBWebView").join("Crashpad").join("reports");
-    dir.is_dir().then_some(dir)
+    Some(tauri::Manager::path(app).app_local_data_dir().ok()?.join("EBWebView").join("Crashpad").join("reports"))
+}
+
+/// The newest dump in a folder written since a time.
+fn new_dump(dir: &Path, since: SystemTime) -> Option<PathBuf> {
+    std::fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .filter(|e| e.path().extension().is_some_and(|x| x.eq_ignore_ascii_case("dmp")))
+        .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
+        .filter(|(t, _)| *t >= since)
+        .max_by_key(|(t, _)| *t)
+        .map(|(_, p)| p)
+}
+
+/// The dump's file name for a log entry's time: "2026-12-07 13:57:50" → "2026-12-07 13-57-50.dmp".
+fn dump_name(when: &str) -> String {
+    format!("{}.dmp", when.replace(':', "-"))
+}
+
+/// Copies a dump into the crash folder under the entry's name, then deletes all but the newest
+/// few there. Returns the copy's name.
+fn keep_dump(dump: &Path, dir: &Path, when: &str) -> Option<String> {
+    let name = dump_name(when);
+    std::fs::create_dir_all(dir).ok()?;
+    std::fs::copy(dump, dir.join(&name)).ok()?;
+    let mut dumps: Vec<PathBuf> = std::fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("dmp")))
+        .collect();
+    // names are times, so they sort oldest first
+    dumps.sort();
+    let extra = dumps.len().saturating_sub(KEEP_DUMPS);
+    for old in &dumps[..extra] {
+        let _ = std::fs::remove_file(old);
+    }
+    Some(name)
+}
+
+/// The dump WebView2 writes for a crash that just happened. It is usually there by the time the
+/// failure is reported, but give it a moment. A hang has none. Only dumps from the last few
+/// seconds count, and none from before this copy started (a restart's would be the last crash's).
+fn wait_for_dump(dir: Option<&Path>, cause: Cause, started: SystemTime) -> Option<PathBuf> {
+    let dir = dir?;
+    let since = started.max(SystemTime::now() - Duration::from_secs(10));
+    let tries = if cause == Cause::Crash { 20 } else { 1 };
+    for i in 0..tries {
+        if i > 0 {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        if let Some(d) = new_dump(dir, since) {
+            return Some(d);
+        }
+    }
+    None
 }
 
 /// The local time, as the log shows it.
@@ -215,13 +283,13 @@ fn now() -> String {
     String::new()
 }
 
-/// Opens the crash log in the default text editor.
-pub fn open_log() -> Result<(), String> {
-    let path = log_path();
-    if !path.is_file() {
+/// Opens the crash folder in File Explorer.
+pub fn open_folder() -> Result<(), String> {
+    let dir = crash_dir();
+    if !dir.is_dir() {
         return Err("No crashes logged".into());
     }
-    crate::shell::open(path.as_os_str())
+    crate::shell::open(dir.as_os_str())
 }
 
 /// Waits (up to 10 s) for the app that restarted this one to exit, so this one can take over.
@@ -248,14 +316,15 @@ fn handle(app: &tauri::AppHandle, report: &Report, cause: Cause) {
     let state = tauri::Manager::state::<State>(app);
     let restart = state.should_restart();
     let last = state.last();
-    let dumps = dump_dir(app);
+    let when = now();
+    let dump = wait_for_dump(dump_dir(app).as_deref(), cause, state.started).and_then(|d| keep_dump(&d, &crash_dir(), &when));
     let text = entry(
-        &now(),
+        &when,
         report,
         if restart { "restart" } else { "stop" },
         last.as_ref(),
         tauri::webview_version().ok().as_deref(),
-        dumps.as_deref(),
+        dump.as_deref(),
     );
     let _ = prepend(&log_path(), &text);
     if !restart {
@@ -286,7 +355,7 @@ fn give_up(app: &tauri::AppHandle) {
         .buttons(MessageDialogButtons::OkCancelCustom("Open crash logs".into(), "OK".into()))
         .show(move |open| {
             if open {
-                let _ = open_log();
+                let _ = open_folder();
             }
             app2.exit(1);
         });
@@ -446,7 +515,7 @@ mod tests {
             module: Some(r"C:\Tools\hooks64.dll".into()),
         };
         let v = Resume { path: r"D:\Clips\match.mp4".into(), at: 83.4, playing: true };
-        let e = entry("2026-12-07 13:57:50", &r, "restart", Some(&v), Some("158.0.4370.61"), Some(Path::new(r"C:\dumps")));
+        let e = entry("2026-12-07 13:57:50", &r, "restart", Some(&v), Some("158.0.4370.61"), Some("2026-12-07 13-57-50.dmp"));
         let label = crate::about::BuildInfo::current().label();
         let want = [
             "2026-12-07 13:57:50",
@@ -458,7 +527,7 @@ mod tests {
             r"  video       D:\Clips\match.mp4 @ 1:23",
             &format!("  radclip     {label}"),
             "  webview2    158.0.4370.61",
-            r"  dumps       C:\dumps",
+            "  dump        2026-12-07 13-57-50.dmp",
         ];
         assert_eq!(e, want.join("\n") + "\n");
         // unknown values are left out
@@ -482,5 +551,31 @@ mod tests {
         prepend(&log, "two\n").unwrap();
         assert_eq!(std::fs::read_to_string(&log).unwrap(), "two\n\none\n");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn dumps_are_named_after_the_entry_and_only_the_newest_kept() {
+        let base = std::env::temp_dir().join(format!("radclip-test-{}-dumps", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let (src, dir) = (base.join("reports"), base.join("crashes"));
+        std::fs::create_dir_all(&src).unwrap();
+        let before = SystemTime::now() - Duration::from_secs(5);
+        assert_eq!(new_dump(&src, before), None);
+        std::fs::write(src.join("a1b2.dmp"), "dump").unwrap();
+        std::fs::write(src.join("notes.txt"), "x").unwrap();
+        let d = new_dump(&src, before).unwrap();
+        assert_eq!(d.file_name().unwrap(), "a1b2.dmp");
+        // nothing newer than a time in the future
+        assert_eq!(new_dump(&src, SystemTime::now() + Duration::from_secs(60)), None);
+        for day in 1..=KEEP_DUMPS + 2 {
+            let when = format!("2026-12-{day:02} 10:00:00");
+            assert_eq!(keep_dump(&d, &dir, &when), Some(format!("2026-12-{day:02} 10-00-00.dmp")));
+        }
+        let mut left: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().into_string().unwrap()).collect();
+        left.sort();
+        assert_eq!(left.len(), KEEP_DUMPS);
+        assert_eq!(left[0], "2026-12-03 10-00-00.dmp");
+        assert_eq!(std::fs::read_to_string(dir.join(&left[KEEP_DUMPS - 1])).unwrap(), "dump");
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

@@ -83,7 +83,7 @@ fn recovery(state: tauri::State<recover::State>) -> recover::Recovery {
 
 #[tauri::command]
 fn open_crash_log() -> Result<(), String> {
-    recover::open_log()
+    recover::open_folder()
 }
 
 #[tauri::command]
