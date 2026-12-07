@@ -170,8 +170,8 @@ kbd{font:500 12px/1 Roboto,sans-serif;background:var(--card);border-radius:4px;p
       <div class="clipbox" id="clipbox" hidden>
         <div class="cbh"><span id="cbtitle">Clip</span><span id="crng"></span></div>
         <div class="cbform" id="cbform">
-          <div class="cbmax"><label class="cbl2" for="cmb">Max size</label><label class="cbsize"><input id="cmb" type="text" inputmode="decimal" autocomplete="off" spellcheck="false" placeholder="No limit"><button class="cbclr" id="cmbx" type="button" aria-label="No limit" tabindex="-1"><svg><use href="#i-x"/></svg></button><span id="cmbu">MB</span></label></div>
-          <div class="cbmax"><span class="cbl2">Format</span><div class="cseg" id="cfmt" role="radiogroup" aria-label="Format"><button data-f="av1">AV1</button><button data-f="h264">H.264</button><button data-f="hevc">HEVC</button><button data-f="gif">GIF</button></div></div>
+          <div class="cbmax"><label class="cbl2" for="cmb">Max size</label><label class="cbsize"><input id="cmb" type="text" inputmode="decimal" autocomplete="off" spellcheck="false" placeholder="No limit"><button class="cbclr" id="cmbx" type="button" aria-label="No limit" data-tip="No limit" tabindex="-1"><svg><use href="#i-x"/></svg></button><span id="cmbu">MB</span></label></div>
+          <div class="cbmax"><span class="cbl2">Format</span><div class="cseg" id="cfmt" role="radiogroup" aria-label="Format"><button data-f="av1" data-tip="Best quality · Least compatible">AV1</button><button data-f="h264" data-tip="Most compatible · Lower quality">H.264</button><button data-f="hevc" data-tip="Better quality · Less compatible">HEVC</button><button data-f="gif" data-tip="Plays anywhere · No sound">GIF</button></div></div>
           <div class="cerr" id="cerr" hidden><b id="cerrt"></b><small id="cerrs"></small></div>
           <div class="cres" id="cresult">
             <div class="crtop"><div class="crl"><div class="crb"><span id="crbig"></span><i class="cbadge" id="cbadge"></i></div><div class="crs" id="crsub"></div></div><button class="cmode" id="cmode" aria-expanded="false">Customize</button></div>
@@ -182,7 +182,7 @@ kbd{font:500 12px/1 Roboto,sans-serif;background:var(--card);border-radius:4px;p
             </div>
           </div>
         </div>
-        <div class="cbfoot" id="cbfoot"><button class="cexp" id="cexp">Export</button></div>
+        <div class="cbfoot" id="cbfoot"><span class="cexpw"><button class="cexp" id="cexp">Export</button><span class="clqb" id="clqb" data-tip="Max size may be too small for this clip" aria-label="Low quality: max size may be too small for this clip" hidden>!</span></span></div>
         <div class="cbprog" id="cbprog" hidden><div class="cbbar"><i id="cbbar"></i></div><div class="cbpt"><div><span id="cbpt">Exporting</span><small id="cbps"></small></div><button class="cbtn" id="ccancel">Cancel</button></div></div>
         <div class="cbdone" id="cbdone" hidden>
           <div class="ctile"><canvas id="cthumb" width="192" height="108"></canvas><div><b id="cdn"></b><small id="cdm"></small></div></div>
@@ -229,9 +229,9 @@ kbd{font:500 12px/1 Roboto,sans-serif;background:var(--card);border-radius:4px;p
   .menu button.on::before{content:"";position:absolute;left:14px;top:50%;width:8px;height:8px;margin-top:-4px;border-radius:50%;background:var(--red)}
   @media(max-width:700px){.time{display:none}}
   @media(max-width:520px){.vol input{display:none}.row{gap:4px}}
-  .ytip{position:fixed;left:0;top:0;z-index:1100;display:flex;align-items:center;gap:8px;padding:6px 10px;border-radius:8px;background:rgba(28,28,28,.9);font-size:13px;font-weight:500;white-space:nowrap;pointer-events:none;opacity:0;transition:opacity .1s}
+  .ytip{position:fixed;left:0;top:0;z-index:1100;display:flex;align-items:center;gap:8px;padding:6px 10px;border-radius:8px;background:#3a3a3a;box-shadow:0 6px 20px rgba(0,0,0,.5),inset 0 0 0 1px rgba(255,255,255,.08);font-size:13px;font-weight:500;white-space:nowrap;pointer-events:none;opacity:0;transition:opacity .1s}
   .ytip.on{opacity:1}
-  .ytip.wrap{background:rgba(28,28,28,.97);white-space:normal;width:max-content;max-width:250px;line-height:1.4}
+  .ytip.wrap{white-space:normal;width:max-content;max-width:250px;line-height:1.4}
   .ytip kbd{margin:0;padding:2px 6px;border-radius:4px;background:rgba(255,255,255,.18);font:500 12px Roboto,sans-serif;color:#fff}
   .ytip kbd:empty{display:none}
   .ch,.clab,.cdim{display:none}
@@ -248,15 +248,15 @@ kbd{font:500 12px/1 Roboto,sans-serif;background:var(--card);border-radius:4px;p
   #crng{font-size:13px;font-weight:500;color:#b5b5b5;font-variant-numeric:tabular-nums}
   .cbform{display:flex;flex-direction:column;gap:14px}
   .cbform[hidden]{display:none}
-  .cbfoot .cexp{margin-left:auto}
+  .cbfoot .cexpw{margin-left:auto}
   .cbl{display:block;font-size:12px;font-weight:500;color:#b5b5b5;margin-bottom:8px}
   .cbmax{display:flex;align-items:center;gap:10px}
   .cbl2{width:62px;flex:none;font-size:13px;font-weight:500;color:#b5b5b5;white-space:nowrap}
   .cbmax .cseg{flex:1}
   .cbsize{height:40px;width:150px;box-sizing:border-box;display:flex;align-items:center;gap:6px;padding:0 12px;border-radius:10px;background:rgba(255,255,255,.08);cursor:text}
   .cbsize:focus-within{box-shadow:inset 0 0 0 1px #3ea6ff}
-  .cbsize input{width:100%;min-width:0;border:0;background:transparent;color:var(--ink);font:500 15px Roboto,sans-serif;outline:none;padding:0;font-variant-numeric:tabular-nums}
-  .cbsize span{font-size:14px;font-weight:500;color:#b5b5b5}
+  .cbsize input{width:100%;min-width:0;height:20px;border:0;background:transparent;color:var(--ink);font:500 15px/20px Roboto,sans-serif;outline:none;padding:0;font-variant-numeric:tabular-nums}
+  .cbsize span{font:500 15px/20px Roboto,sans-serif;color:#b5b5b5}
   .cbsize input::placeholder{color:#7a7a7a;font-weight:400}
   .cbclr{flex:none;width:24px;height:24px;margin-right:-2px;display:grid;place-items:center;border-radius:12px;color:#b5b5b5}
   .cbclr:hover{background:rgba(255,255,255,.12)}
@@ -280,7 +280,8 @@ kbd{font:500 12px/1 Roboto,sans-serif;background:var(--card);border-radius:4px;p
   .ccust .cseg button{padding:0 2px}
   .ccust .cbl{margin-bottom:6px}
   .enc{font-weight:500;cursor:default}
-  .enc.cpu{color:#ffc46b}
+  .enc.warn{color:#ffc46b}
+  .cbadge{cursor:default}
   .cseg{display:flex;padding:4px;border-radius:20px;background:rgba(255,255,255,.08);gap:2px}
   .cseg button{flex:1;height:32px;padding:0 6px;border-radius:16px;color:#d0d0d0;font-size:13px;font-weight:500;white-space:nowrap}
   .cseg button.on{background:#f1f1f1;color:#0f0f0f}
@@ -296,7 +297,9 @@ kbd{font:500 12px/1 Roboto,sans-serif;background:var(--card);border-radius:4px;p
   .tn b{font-weight:500;font-size:14px}.tn b i{font-style:normal;font-weight:400;color:#b5b5b5}
   .tn small{font-size:12px;color:#a8a8a8}
   .cbfoot{display:flex;align-items:center;justify-content:space-between;gap:14px}
-  .lq{display:inline-block;margin-left:6px;padding:1px 7px;border-radius:5px;background:rgba(255,176,32,.16);color:#ffb020;font-size:12px;font-weight:600}
+  .cexpw{position:relative;display:inline-flex;margin-left:auto}
+  .clqb{position:absolute;top:-7px;right:-7px;width:22px;height:22px;border-radius:50%;background:#ffb020;box-shadow:0 0 0 3px #161616;display:grid;place-items:center;color:#1a1300;font:700 14px/1 Roboto,sans-serif;cursor:default}
+  .clqb[hidden]{display:none}
   .cbbar.ind i{width:30%!important;animation:ind 1.1s ease-in-out infinite}
   @keyframes ind{from{transform:translateX(-100%)}to{transform:translateX(340%)}}
   .cexp{height:44px;padding:0 22px;border-radius:22px;background:#f1f1f1;color:#0f0f0f;font-size:15px;font-weight:600;white-space:nowrap}
@@ -1172,10 +1175,10 @@ function encInfo(fmt){
   const e=clip.enc;if(!e||!e.ffmpeg)return null;
   if(fmt==='gif')return null;  // GIFs are always made on the CPU, so there's nothing to say
   const f=e[fmt]||{};
-  if(f.hw)return {gpu:true,tip:'This export will use your graphics card.'};
-  const why=f.reason==='failed'?`Your ${f.failed_vendor} graphics card didn't respond. See Diagnostics in About.`
-    :f.reason==='unsupported'?`Your graphics card doesn't support ${FMTN[fmt]} encoding.`:'No compatible graphics card found.';
-  return {gpu:false,tip:'This export will use the CPU, which is slower. '+why};
+  if(f.hw)return {gpu:true,tip:'Using your graphics card'};
+  // a card that's there but failed is the one case the user can fix, so it's marked
+  if(f.reason==='failed')return {gpu:false,warn:true,tip:"Your graphics card didn't respond. See Diagnostics in About."};
+  return {gpu:false,tip:f.reason==='unsupported'?`Your graphics card doesn't support ${FMTN[fmt]}`:'No compatible graphics card'};
 }
 function renderAud(fmt){
   const box=$('#caud'),a=audTracks(),sel=clip.aSel||[];
@@ -1265,9 +1268,9 @@ function clipRender(){
   if(err){$('#cerrt').textContent=err[0];$('#cerrs').textContent=err[1]}
   $('#crbig').textContent=`${pl.h}p · ${fpsStr(pl.f)} fps`;
   const bd=$('#cbadge');bd.textContent=custom?'CUSTOM':'AUTO';bd.classList.toggle('cu',custom);
-  const quiet=pl.fmt==='gif'||!pl.aSel.length;
-  const en=encInfo(pl.fmt),et=en?` · <span class="enc${en.gpu?'':' cpu'}" data-tip="${esc(en.tip)}">${en.gpu?'GPU':'CPU'}</span>`:'';
-  $('#crsub').innerHTML=esc(`${pl.noLimit?'About ':''}${mbStr(pl.est)} · ${FMTN[pl.fmt]}`)+et+(quiet?' · No sound':'')+(pl.low?'<span class="lq">Low quality</span>':'');
+  if(custom)delete bd.dataset.tip;else bd.dataset.tip=pl.noLimit?'Quality is set automatically to match the original':'Quality is set automatically to fit the max size';
+  $('#crsub').textContent=`${pl.noLimit?'About ':''}${mbStr(pl.est)}`;
+  $('#clqb').hidden=!pl.low||noFf;
   applyPreviewAudio();
   const ex=$('#cexp');ex.textContent=clip.err?'Try again':'Export';ex.disabled=noFf||len<0.05;
   clipDraw();
@@ -1324,7 +1327,7 @@ async function clipExport(){
     g.drawImage(v,(c.width-w)/2,(c.height-h)/2,w,h)}catch(e){}
   clip.meta={h:pl.h,f:pl.f,fmt:pl.fmt,len:clip.e-clip.s,maxB:pl.noLimit?0:pl.maxB};
   $('#cbbar').style.width='0';$('#cbbar').parentNode.classList.add('ind');
-  $('#cbpt').textContent='Exporting';$('#cbps').textContent=`${pl.h}p · ${fpsStr(pl.f)} fps · ${FMTN[pl.fmt]}`;
+  $('#cbpt').textContent='Exporting';const en=encInfo(pl.fmt);$('#cbps').innerHTML=esc(`${pl.h}p · ${fpsStr(pl.f)} fps · ${FMTN[pl.fmt]}`)+(en?` · <span class="enc${en.warn?' warn':''}" data-tip="${esc(en.tip)}">${en.gpu?'GPU':'CPU'}</span>`:'');
   clipRender();
   try{
     const r=await invoke('clip_export',{opts});
