@@ -711,7 +711,7 @@ pub fn list_thumb_dir() -> PathBuf {
         .join("thumbs")
 }
 
-const THUMB_KEEP: usize = 4500;
+const THUMB_KEEP: usize = 20_000;
 
 /// Deletes the oldest cached thumbnails once there are more than THUMB_KEEP videos' worth.
 fn prune_list_thumbs() {

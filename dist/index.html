@@ -497,17 +497,32 @@ function thPut(k,r){
 const thQ=[],thVis=new Set(),thMax=Math.min(6,Math.max(2,Math.floor((navigator.hardwareConcurrency||4)/2)));let thActive=0;
 // rows on screen first, then the most recently scrolled past
 const thNext=()=>{let i=thQ.findIndex(k=>thVis.has(k));if(i<0)i=thQ.length-1;return thQ.splice(i,1)[0]};
+const thBusy=new Set();let thWait=0;
+// with the panel closed: the uncached video nearest the current one, one at a time
+function thNear(){
+  const c=Math.max(0,idx);
+  for(let d=0;d<files.length;d++){
+    for(const i of d?[c+d,c-d]:[c]){const f=files[i];if(f){const k=thKey(f);if(!TH.has(k)&&!thBusy.has(k))return k}}
+  }
+  return null;
+}
 function thRun(){
-  while(thActive<thMax&&thQ.length&&$('#app').classList.contains('showside')){
-    const k=thNext();if(TH.has(k))continue;
-    const f=files.find(x=>thKey(x)===k);if(!f)continue;
-    thActive++;
-    invoke('list_thumb',{path:f.path}).then(r=>thPut(k,{p:r.thumb||null,d:r.dur||null}),()=>thPut(k,{p:null,d:null})).finally(()=>{thActive--;thRun()});
+  let busy=true;try{busy=clip.busy}catch(e){}
+  if(busy){clearTimeout(thWait);thWait=setTimeout(thRun,3000);return}
+  const open=$('#app').classList.contains('showside');
+  while(thActive<(open?thMax:1)){
+    let k=null;
+    while(open&&thQ.length&&!k){const q=thNext();if(!TH.has(q)&&!thBusy.has(q))k=q}
+    if(!k)k=thNear();
+    if(!k)break;
+    const f=files.find(x=>thKey(x)===k);if(!f)break;
+    thActive++;thBusy.add(k);
+    invoke('list_thumb',{path:f.path}).then(r=>thPut(k,{p:r.thumb||null,d:r.dur||null}),()=>thPut(k,{p:null,d:null})).finally(()=>{thActive--;thBusy.delete(k);thRun()});
   }
 }
 const thObs=new IntersectionObserver(es=>{for(const e of es){const k=e.target.dataset.k;if(e.isIntersecting){thVis.add(k);if(!TH.has(k)&&!thQ.includes(k))thQ.push(k)}else thVis.delete(k)}thRun()},{root:list,rootMargin:'150px'});
 list.addEventListener('error',e=>{const im=e.target;if(im.tagName!=='IMG')return;const th=im.closest('.th');if(!th)return;const k=th.dataset.k,r=TH.get(k);im.remove();if(r&&r.p){TH.delete(k);if(!thQ.includes(k))thQ.push(k);thRun()}},true);
-function thWatch(){thObs.disconnect();thVis.clear();for(const el of list.querySelectorAll('.th'))if(!TH.has(el.dataset.k))thObs.observe(el)}
+function thWatch(){thObs.disconnect();thVis.clear();for(const el of list.querySelectorAll('.th'))if(!TH.has(el.dataset.k))thObs.observe(el);thRun()}
 
 /* ---------- autoplay, loop, shuffle ---------- */
 const REP='M7 7h10v3l4-4-4-4v3H5v6h2V7zm10 10H7v-3l-4 4 4 4v-3h12v-6h-2v4z',ONE='M13 15V9h-1l-2 1v1h1.5v4H13z';
