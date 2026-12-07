@@ -343,6 +343,7 @@ pub fn mp4_frame_times(path: &str) -> Option<Vec<f64>> {
 }
 
 #[cfg(test)]
+#[expect(clippy::trivially_copy_pass_by_ref, reason = "box types read best as b\"moov\" literals, as in the code above")]
 mod tests {
     use super::*;
 
@@ -460,7 +461,7 @@ mod tests {
         assert_eq!(found[0], (*b"free", &[9u8; 4][..]));
         assert_eq!(found[1], (*b"mdat", &[7u8; 3][..]));
         // a box claiming more than is there ends the list
-        assert!(boxes(&[0, 0, 0, 99, b'm', b'o', b'o', b'v', 1]).is_empty());
+        assert_eq!(boxes(&[0, 0, 0, 99, b'm', b'o', b'o', b'v', 1]), [] as [([u8; 4], &[u8]); 0]);
     }
 
     #[test]
@@ -477,7 +478,7 @@ mod tests {
     fn probes_an_mp4() {
         let bytes =
             file(b"isom", &[bx(b"mvhd", &time_payload(1000, 12_500)), video_trak(1920, 1080, &[(600, 10)], None, 600), audio_trak("Game")]);
-        let p = with_file("mp4", &bytes, |path| probe(path)).unwrap();
+        let p = with_file("mp4", &bytes, probe).unwrap();
         assert_eq!(p.container, "MP4");
         assert_eq!(p.duration, Some(12.5));
         let v = &p.tracks[0];
@@ -494,12 +495,12 @@ mod tests {
     #[test]
     fn probes_a_quicktime_mov() {
         let bytes = file(b"qt  ", &[bx(b"mvhd", &time_payload(600, 600))]);
-        assert_eq!(with_file("mov", &bytes, |path| probe(path)).unwrap().container, "QuickTime (MOV)");
+        assert_eq!(with_file("mov", &bytes, probe).unwrap().container, "QuickTime (MOV)");
     }
 
     #[test]
     fn probe_fails_on_a_file_that_isnt_a_video() {
-        assert!(with_file("junk", b"not a video at all", |path| probe(path)).is_err());
+        assert!(with_file("junk", b"not a video at all", probe).is_err());
         assert!(probe("does-not-exist.mp4").is_err());
     }
 
