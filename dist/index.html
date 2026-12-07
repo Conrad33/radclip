@@ -634,7 +634,10 @@ function load(i,play=true){
 /* ---------- video info panel ---------- */
 const infop=$('#infop'),ib=$('#ib');
 let probe=null,probeFor=null;
-const fpsStr=r=>Math.abs(r-Math.round(r))<0.01?String(Math.round(r)):r.toFixed(3).replace(/0+$/,'');
+// whole rates as is, the common NTSC rates to two places (29.97), halves to one (12.5), anything else rounded (35.218 → 35)
+const fpsStr=r=>{const n=Math.round(r);if(Math.abs(r-n)<0.01)return String(n);
+  if(Math.abs(r*1.001-Math.round(r*1.001))<0.01&&[24,30,48,60,120].includes(Math.round(r*1.001)))return r.toFixed(2);
+  if(Math.abs(r*2-Math.round(r*2))<0.01)return r.toFixed(1);return String(n)};
 const chans=n=>!n?null:n===1?'Mono':n===2?'Stereo':n===6?'5.1':n===8?'7.1':n+' channels';
 const dirOf=p=>p.replace(/[\\/][^\\/]*$/,'');
 async function loadProbe(){
@@ -1181,6 +1184,10 @@ function chips(id,opts,val){
 function fpsChoices(src,fmt){
   if(fmt==='gif')return gifRates(src.fps);
   const r=Math.round(src.fps*1000)/1000,l=[r];
+  // an unusual rate (a recorder that captured as fast as it could, e.g. 35.218): halving it gives nothing
+  // useful, so the choices below it are standard rates
+  const std=STD_FPS.some(x=>Math.abs(r-x)/x<0.002||Math.abs(r*1.001-x)/x<0.002);
+  if(!std)return [r,...[60,30,15,10].filter(x=>x<r*0.97)].slice(0,4);
   for(let n=2;n<=8&&l.length<4;n++){const x=r/n,xi=Math.round(x);
     if(x<10)break;
     if(Math.abs(x-xi)<0.01*n||n===2)l.push(Math.round(x*1000)/1000)}
