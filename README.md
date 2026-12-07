@@ -68,6 +68,26 @@ The installer is NSIS. Put `RadClip.exe`, `WebView2Loader.dll`, `ffmpeg.exe` and
 
 Updates are signed with Ed25519 and the app rejects any update with a bad signature. Publishing a release runs `.github/workflows/sign-release.yml`, which adds the `.sig` file using the `RADCLIP_UPDATE_KEY` secret.
 
+## Developing
+
+The backend is Rust in `src-tauri/src`, one module per job (`clip` exports, `probe` reads file details, `thumbs` makes previews, and so on). The page is `dist/` as is, with no build step: `index.html`, `app.css` and `js/app.js`, an ES module. Logic that doesn't touch the page (the clip planner, frame timing, the playlist, text formatting) lives in `dist/js/lib/`, where it can be tested.
+
+Checks, all run by CI (`.github/workflows/ci.yml`) on every push and pull request:
+
+```sh
+cd src-tauri
+cargo fmt --check                         # formatting
+cargo clippy --all-targets -- -D warnings # lints, pedantic set (Cargo.toml [lints])
+cargo test                                # Rust tests
+cargo deny check                          # vulnerable crates and licences (deny.toml); cargo install cargo-deny
+cd ..
+npm ci                                    # once: ESLint, for development only
+npm run lint                              # ESLint
+npm test                                  # page logic tests (Node's test runner); npm run coverage for coverage
+```
+
+Tests don't run ffmpeg, so after changing export settings try a real export of each format.
+
 ## Licence
 
 MIT, see [LICENSE](LICENSE). The bundled ffmpeg is GPLv3. Its source is attached to each release as `radclip-ffmpeg-sources.tar.xz`. Other licences are in [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt).
