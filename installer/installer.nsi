@@ -6,12 +6,21 @@ Unicode true
 !ifndef VERSION
   !define VERSION "1.0.0"
 !endif
+; a pull request's test build adds where it's from (CI passes both)
+!ifndef SUFFIX
+  !define SUFFIX ""
+!endif
+!ifdef LABEL
+  !define SHOWN_VERSION "${VERSION} (${LABEL})"
+!else
+  !define SHOWN_VERSION "${VERSION}"
+!endif
 !define EXE "RadClip.exe"
 !define PROGID "RadClip.Video"
 !define UNKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\RadClip"
 
 Name "${APP}"
-OutFile "RadClip-Setup-${VERSION}.exe"
+OutFile "RadClip-Setup-${VERSION}${SUFFIX}.exe"
 InstallDir "$LOCALAPPDATA\Programs\${APP}"
 RequestExecutionLevel user
 SetCompressor /SOLID lzma
@@ -82,7 +91,7 @@ Section
   !insertmacro Assoc ogv
 
   WriteRegStr HKCU "${UNKEY}" "DisplayName" "${APP}"
-  WriteRegStr HKCU "${UNKEY}" "DisplayVersion" "${VERSION}"
+  WriteRegStr HKCU "${UNKEY}" "DisplayVersion" "${SHOWN_VERSION}"
   WriteRegStr HKCU "${UNKEY}" "DisplayIcon" '"$INSTDIR\${EXE}",0'
   WriteRegStr HKCU "${UNKEY}" "InstallLocation" "$INSTDIR"
   WriteRegStr HKCU "${UNKEY}" "UninstallString" '"$INSTDIR\Uninstall.exe"'

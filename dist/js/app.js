@@ -2,6 +2,7 @@ import { fmt, fmt3, durStr, stamp, esc, size, mbStr, fpsStr, chans, dirOf, verNe
 import { median, snap, frameAt as frameIn, isVfr, ftTarget as ftTargetIn, srcRate as srcRateIn } from './lib/frames.js';
 import { FMTN, RES, fpsChoices, defaultAudio as defaultAudioFor, isShadowPlayPair, planClip, encInfo as encInfoFor, diagRows } from './lib/clip.js';
 import { sortFiles as sortList, nextIndex, prevIndex } from './lib/playlist.js';
+import { buildParts, buildText, buildBadge } from './lib/build.js';
 
 const $=s=>document.querySelector(s);
 const T=window.__TAURI__,invoke=T.core.invoke,win=T.window.getCurrentWindow();
@@ -880,7 +881,7 @@ function diagShow(on){
   invoke('cache_info').then(c=>{diagCache=c;diagRender()}).catch(()=>{});
 }
 function diagText(){
-  const e=clip.enc||{},c=diagCache,L=[`RadClip ${appVer||''}`.trim(),`ffmpeg: ${e.ffmpeg?e.version:'missing'}`];
+  const e=clip.enc||{},c=diagCache,L=[`RadClip ${build?buildText(build):appVer}`.trim(),`ffmpeg: ${e.ffmpeg?e.version:'missing'}`];
   if(e.ffmpeg){
     for(const x of diagRows(e))L.push(`${x[0]}: ${x[1]}${x[3]?' ('+x[3]+')':''}`);
     for(const t of e.tests||[])L.push(`  ${t.name}: ${t.status}${t.error?' - '+t.error:''}`);
@@ -892,8 +893,19 @@ $('#adg').onclick=()=>diagShow(true);
 $('#adback').onclick=()=>diagShow(false);
 $('#adcopy').onclick=()=>navigator.clipboard.writeText(diagText()).then(()=>{const b=$('#adcopy');b.textContent='✓ Copied';setTimeout(()=>b.textContent='Copy details',2000)},fail);
 $('#adrows').addEventListener('click',e=>{if(e.target.closest('#adopen'))invoke('open_cache_folder').catch(fail)});
+/* the version in About, and for test builds where they came from; each part opens its page on GitHub */
+let build=null;
+const openBuild=what=>invoke('open_external',{what}).catch(fail);
+invoke('build_info').then(b=>{
+  build=b;
+  $('#aver').innerHTML='Version '+buildParts(b).map(p=>p.open?`<button class="alink" data-open="${esc(p.open)}">${esc(p.text)}</button>`:esc(p.text)).join(' · ');
+  const badge=buildBadge(b),w=$('#wbuild');
+  if(badge){w.textContent=badge.text;w.hidden=false;if(badge.open){w.dataset.open=badge.open;w.dataset.tip='Open this pull request on GitHub'}else w.dataset.tip='Development build'}
+}).catch(()=>{});
+$('#aver').addEventListener('click',e=>{const a=e.target.closest('[data-open]');if(a)openBuild(a.dataset.open)});
+$('#wbuild').onclick=e=>{if(e.currentTarget.dataset.open)openBuild(e.currentTarget.dataset.open)};
 invoke('app_version').then(v=>{
-  appVer=v;$('#aver').textContent='Version '+v;
+  appVer=v;
   const f=S.get('updFound',null);if(f&&verNewer(f.version,v)){upd=f;updShow()}
   if(S.get('autoUpdate',true)!==false&&Date.now()-(+S.get('updChecked',0))>20*3600e3)setTimeout(()=>updCheck(false),6000);
 }).catch(()=>{});

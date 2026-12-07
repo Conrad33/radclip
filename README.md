@@ -68,7 +68,7 @@ The installer is NSIS. Put `RadClip.exe`, `ffmpeg.exe` and the three licence fil
 
 ### Releasing
 
-Releases are built by CI (`.github/workflows/release.yml`), never on a PC:
+Releases are built by CI (`.github/workflows/build.yml`), never on a PC:
 
 1. In a pull request, set the new version in `src-tauri/Cargo.toml` and `src-tauri/tauri.conf.json` (CI checks they match), and merge it.
 2. Tag the merged commit and push the tag: `git tag v1.2.0 && git push origin v1.2.0`.
@@ -77,7 +77,7 @@ Releases are built by CI (`.github/workflows/release.yml`), never on a PC:
 
 Updates are signed with Ed25519 and the app rejects any update with a bad signature. The private key is only in the `RADCLIP_UPDATE_KEY` repository secret.
 
-Pull requests that change `tools/`, `installer/` or the release workflow run the whole build except signing and releasing, and the installer is downloadable from the run.
+Every pull request also gets an installer, downloadable from its Build run, so a change can be tried before it's merged. About shows which build is installed: a release's version, or a test build's PR, commit and run, each linking to its page on GitHub. A test build also shows a "PR #" badge in the title bar.
 
 ## Developing
 

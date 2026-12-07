@@ -27,6 +27,10 @@ kbd{font:500 12px/1 Roboto,sans-serif;background:var(--card);border-radius:4px;p
 .wupd:hover{background:#ff4560}
 .wupd[hidden]{display:none}
 .wbar::before{content:"";position:absolute;inset:0 0 -60px 0;background:linear-gradient(rgba(0,0,0,.6),transparent);pointer-events:none;z-index:-1}
+.wbuild{align-self:center;flex:none;height:22px;margin-right:8px;padding:0 9px;border:1px solid rgba(255,255,255,.35);border-radius:11px;background:none;color:#ddd;font:500 12px Roboto,system-ui,sans-serif;white-space:nowrap}
+.wbuild[data-open]{cursor:pointer}.wbuild[data-open]:hover{background:rgba(255,255,255,.12);color:#fff}
+.alink{padding:0;border:0;background:none;color:inherit;font:inherit;text-decoration:underline;text-decoration-color:rgba(255,255,255,.35);text-underline-offset:2px;cursor:pointer}
+.alink:hover{color:#fff;text-decoration-color:#fff}
 .wtitle{flex:1;min-width:0;display:flex;align-items:center;padding:0 22px;font-size:16px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;pointer-events:none}
 .wbtns{display:flex;flex:none}
 .wb{width:46px;height:40px;display:grid;place-items:center;color:#fff}

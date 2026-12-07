@@ -1,24 +1,29 @@
-# Builds a release from a version tag: ffmpeg (cached until its build scripts change), the app, and
-# the installer, then signs the installer for the updater and opens a draft release to review and
-# publish. Pushing a tag like v1.2.0 runs it. Pull requests that change the release machinery run
-# everything except signing and releasing, so a broken release build shows up before the tag.
-name: Release
+# Builds the installer: ffmpeg (cached until its build scripts change), the app, and NSIS.
+# - Every pull request gets an installer to try, labelled with the PR, commit and run (shown in About).
+# - A version tag (v1.2.0) also signs the installer for the updater and opens a draft release with it,
+#   to check and publish.
+# - Changes to ffmpeg's build scripts on main rebuild ffmpeg, so pull requests always find it cached
+#   (a cache made on one PR's branch can't be used by another).
+name: Build
 
 on:
+  pull_request:
   push:
     tags: ['v*']
-  pull_request:
+    branches: [main]
     paths:
-      - .github/workflows/release.yml
       - tools/**
-      - installer/**
+      - .github/workflows/build.yml
 
 permissions:
   contents: read
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: build-${{ github.ref }}
   cancel-in-progress: true
+
+env:
+  DEBIAN_FRONTEND: noninteractive
 
 jobs:
   ffmpeg:
@@ -34,7 +39,7 @@ jobs:
         if: steps.cache.outputs.cache-hit != 'true'
         run: |
           sudo apt-get update -q
-          sudo apt-get install -qy mingw-w64 cmake ninja-build meson nasm pkg-config git make build-essential xz-utils
+          sudo apt-get install -qy --no-install-recommends mingw-w64 cmake ninja-build meson nasm pkg-config git make build-essential xz-utils
           # the C++ encoders (x265, SVT-AV1) need the threads-capable MinGW runtime
           sudo update-alternatives --set x86_64-w64-mingw32-gcc /usr/bin/x86_64-w64-mingw32-gcc-posix
           sudo update-alternatives --set x86_64-w64-mingw32-g++ /usr/bin/x86_64-w64-mingw32-g++-posix
@@ -67,7 +72,15 @@ jobs:
           retention-days: 7
 
   app:
+    if: github.event_name == 'pull_request' || github.ref_type == 'tag'
     runs-on: windows-latest
+    env:
+      # what About shows: a release, or a PR's test build with its number, commit and run
+      RADCLIP_BUILD_KIND: ${{ github.ref_type == 'tag' && 'release' || 'pr' }}
+      RADCLIP_PR: ${{ github.event.pull_request.number }}
+      RADCLIP_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+      RADCLIP_RUN_NUMBER: ${{ github.run_number }}
+      RADCLIP_RUN_ID: ${{ github.run_id }}
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
@@ -84,6 +97,7 @@ jobs:
 
   package:
     needs: [ffmpeg, app]
+    if: github.event_name == 'pull_request' || github.ref_type == 'tag'
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -105,16 +119,22 @@ jobs:
         with:
           path: artifacts
       - name: Build the installer
+        env:
+          PR: ${{ github.event.pull_request.number }}
         run: |
-          sudo apt-get update -q && sudo apt-get install -qy nsis
+          sudo apt-get update -q && sudo apt-get install -qy --no-install-recommends nsis
+          # a PR's installer says which PR and run it's from, in its file name and in Windows' app list
+          label=()
+          if [ -n "$PR" ]; then label=(-DSUFFIX="-pr$PR-build$GITHUB_RUN_NUMBER" -DLABEL="PR #$PR, build $GITHUB_RUN_NUMBER"); fi
           cp artifacts/app/radclip.exe installer/RadClip.exe
           cp artifacts/ffmpeg/ffmpeg.exe installer/
           cp LICENSE installer/LICENSE.txt
           cp THIRD-PARTY-NOTICES.txt COPYING.GPLv3.txt installer/
-          makensis -V2 -DVERSION=${{ steps.version.outputs.version }} installer/installer.nsi
+          makensis -V2 -DVERSION=${{ steps.version.outputs.version }} "${label[@]}" installer/installer.nsi
           mkdir -p release
           mv installer/RadClip-Setup-*.exe release/
-          cp artifacts/ffmpeg/radclip-ffmpeg-sources.tar.xz release/
+          # the sources only go in releases; for a PR they'd just make the download bigger
+          if [ "$GITHUB_REF_TYPE" = tag ]; then cp artifacts/ffmpeg/radclip-ffmpeg-sources.tar.xz release/; fi
           ls -la release
       - name: Sign the installer for the updater
         if: github.ref_type == 'tag'
@@ -130,7 +150,7 @@ jobs:
           rm -f "$RUNNER_TEMP/key.pem"
       - uses: actions/upload-artifact@v7
         with:
-          name: release
+          name: installer
           path: release/
           retention-days: 7
       - name: Open a draft release
