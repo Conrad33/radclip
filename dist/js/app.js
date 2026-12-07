@@ -13,7 +13,7 @@ const S={get(k,d){try{const x=localStorage.getItem('fp.'+k);return x==null?d:JSO
 const RATES=[0.25,0.5,0.75,1,1.25,1.5,1.75,2];
 const hasRVFC='requestVideoFrameCallback' in HTMLVideoElement.prototype;
 let files=[],idx=-1,folder='',vfc=0;
-// after a crash the app reopens the video that was open; this is where to pause it once loaded
+// after a restart the app reopens the video that was open; this is where to pick up once it loads
 let resumeAt=null;
 let ftCounting=null,fIdx=null,fIdxT=null,ft=null,ftFor=null,fd=0,samples=[],lastMT=null,lastPF=0,cur=null,pos=null,probing=false,scrub=false;
 let rate=S.get('rate',1),sort=['name','new','old'].includes(S.get('sort','name'))?S.get('sort','name'):'name',auto=S.get('auto',true),loopAll=S.get('loopAll',false),loopOne=S.get('loopOne',false),shuf=S.get('shuf',false);
@@ -143,7 +143,7 @@ function load(i,play=true){
   fd=0;samples=[];lastMT=null;cur=null;pos=null;ft=null;ftFor=null;fIdx=null;
   P.classList.remove('empty');$('#err').hidden=true;
   v.defaultPlaybackRate=rate;v.src=T.core.convertFileSrc(f.path);v.playbackRate=rate;
-  if(play&&!(resumeAt&&resumeAt.path===f.path))v.play().catch(()=>{});
+  if(play&&!(resumeAt&&resumeAt.path===f.path&&!resumeAt.playing))v.play().catch(()=>{});
   $('#title').textContent=f.name;document.title=f.name+' - RadClip';win.setTitle(f.name+' - RadClip').catch(()=>{});
   markCur();btnState();ui();
   probe=null;probeFor=null;if(!infop.hidden){renderInfo();loadProbe().then(renderInfo)}
@@ -395,17 +395,18 @@ function idleKick(){P.classList.remove('idle');clearTimeout(idleT);idleT=setTime
 /* ---------- video events ---------- */
 v.addEventListener('loadeddata',arm);
 v.addEventListener('loadedmetadata',()=>{
-  if(resumeAt&&files[idx]&&files[idx].path===resumeAt.path){v.pause();v.currentTime=Math.min(resumeAt.at,v.duration||0);resumeAt=null}
+  if(resumeAt&&files[idx]&&files[idx].path===resumeAt.path){if(!resumeAt.playing)v.pause();v.currentTime=Math.min(resumeAt.at,v.duration||0);resumeAt=null}
   ui();renderInfo();th=null;thumb.classList.remove('ready');loadThumbs();
 });
-/* the app keeps the current video and time, so it can reopen them here if the page crashes */
+/* the app keeps the current video, time and play state, so a restart after a crash can pick up here */
 let noteT=0;
 function notePos(force){
   const f=files[idx];if(!f||resumeAt)return;
   const now=performance.now();if(!force&&now-noteT<2000)return;noteT=now;
-  invoke('note_position',{path:f.path,t:v.currentTime||0}).catch(()=>{});
+  invoke('note_position',{path:f.path,t:v.currentTime||0,playing:!v.paused}).catch(()=>{});
 }
 v.addEventListener('timeupdate',()=>notePos(false));
+v.addEventListener('play',()=>notePos(true));
 v.addEventListener('pause',()=>notePos(true));
 v.addEventListener('seeked',()=>notePos(true));
 v.addEventListener('timeupdate',()=>{if(!hasRVFC||v.paused)ui()});
@@ -491,9 +492,17 @@ T.event.listen('tauri://drag-enter',()=>document.body.classList.add('drop'));
 T.event.listen('tauri://drag-leave',()=>document.body.classList.remove('drop'));
 T.event.listen('tauri://drag-drop',e=>{document.body.classList.remove('drop');const p=e.payload&&e.payload.paths;if(p&&p.length)openPath(p[0])});
 T.event.listen('open-path',e=>openPath(e.payload));
-// after a crash, reopen what was open; otherwise the file the app was started with, if any
-invoke('resume_point').then(r=>{
-  if(r){resumeAt=r;openPath(r.path)}
+// after a restart, reopen what was open and say why; otherwise the file the app was started with, if any
+let snackT;
+function snack(text){
+  $('#snackt').textContent=text;$('#snack').hidden=false;
+  clearTimeout(snackT);snackT=setTimeout(()=>{$('#snack').hidden=true},10000);
+}
+$('#snacka').onclick=()=>invoke('open_crash_log').catch(fail);
+$('#snackx').onclick=()=>{clearTimeout(snackT);$('#snack').hidden=true};
+invoke('recovery').then(r=>{
+  if(r.cause)snack(r.cause==='hang'?'RadClip restarted after it stopped responding':'RadClip restarted after a crash');
+  if(r.resume){resumeAt=r.resume;openPath(r.resume.path)}
   else return invoke('initial_path').then(p=>{if(p)openPath(p)});
 }).catch(()=>{});
 

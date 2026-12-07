@@ -63,52 +63,27 @@ fn initial_path() -> Option<String> {
     path_arg(&std::env::args().collect::<Vec<_>>())
 }
 
-/// The page has started (so the startup watchdog stands down).
+/// The page has loaded (a restarted copy that fails before this stops instead of restarting again).
 #[tauri::command]
 fn page_ready(state: tauri::State<recover::State>) {
     state.page_ready();
 }
 
-/// The page's current video and time, kept so a recovery can reopen it there.
+/// The page's current video, time and whether it's playing, so a restart can pick up there.
 #[tauri::command]
-fn note_position(state: tauri::State<recover::State>, path: String, t: f64) {
-    state.note(path, t);
+fn note_position(state: tauri::State<recover::State>, path: String, t: f64, playing: bool) {
+    state.note(path, t, playing);
 }
 
-/// Where to pick up after a recovery, if the page is starting after one.
+/// After a restart: where to pick up, and why it restarted. Once.
 #[tauri::command]
-fn resume_point(state: tauri::State<recover::State>) -> Option<recover::Resume> {
-    state.take_resume()
+fn recovery(state: tauri::State<recover::State>) -> recover::Recovery {
+    state.take_recovery()
 }
 
-/// After a recovery, once: the failure, so the page can say an error happened.
 #[tauri::command]
-fn recovery_notice(state: tauri::State<recover::State>) -> Option<recover::Failure> {
-    state.take_notice()
-}
-
-#[derive(serde::Serialize)]
-struct Errors {
-    /// newest first
-    failures: Vec<recover::Failure>,
-    /// crash dump files WebView2 has written
-    dumps: usize,
-}
-
-/// The logged failures, for Diagnostics.
-#[tauri::command]
-fn recent_errors(app: tauri::AppHandle, state: tauri::State<recover::State>) -> Errors {
-    Errors { failures: state.errors(), dumps: recover::dump_dir(&app).map_or(0, |d| recover::count_dumps(&d)) }
-}
-
-/// Opens the folder WebView2 writes its crash dumps to.
-#[tauri::command]
-fn open_crash_dumps(app: tauri::AppHandle) -> Result<(), String> {
-    let dir = recover::dump_dir(&app).ok_or("Not found")?;
-    if !dir.is_dir() {
-        return Err("No crash dumps".into());
-    }
-    shell::open(dir.as_os_str())
+fn open_crash_log() -> Result<(), String> {
+    recover::open_log()
 }
 
 #[tauri::command]
@@ -282,15 +257,14 @@ fn main() {
         }))
         .plugin(tauri_plugin_dialog::init())
         .manage(clip::ClipState::default())
-        .manage(recover::State::new(&relaunch, path_arg(&args), recover::log_path()))
+        .manage(recover::State::new(&relaunch, path_arg(&args)))
         .setup(|app| {
             let dir = thumbs::list_dir();
             let _ = std::fs::create_dir_all(&dir);
             let _ = app.asset_protocol_scope().allow_directory(&dir, false);
             if let Some(w) = app.get_webview_window("main") {
-                recover::watch_processes(app.handle(), &w);
+                recover::watch(app.handle(), &w);
             }
-            recover::watch_startup(app.handle().clone());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -298,10 +272,8 @@ fn main() {
             initial_path,
             page_ready,
             note_position,
-            resume_point,
-            recovery_notice,
-            recent_errors,
-            open_crash_dumps,
+            recovery,
+            open_crash_log,
             probe_file,
             clip_encoders,
             clip_export,
