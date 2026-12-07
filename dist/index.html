@@ -598,7 +598,8 @@ function load(i,play=true){
   if(play)v.play().catch(()=>{});
   $('#title').textContent=f.name;document.title=f.name+' - RadClip';win.setTitle(f.name+' - RadClip').catch(()=>{});
   markCur();btnState();ui();
-  probe=null;probeFor=null;if(!infop.hidden){renderInfo();loadProbe().then(renderInfo);loadFrameTimes()}
+  probe=null;probeFor=null;if(!infop.hidden){renderInfo();loadProbe().then(renderInfo)}
+  loadFrameTimes();
   clipFileChanged();
 }
 /* ---------- video info panel ---------- */
@@ -637,7 +638,7 @@ function renderInfo(){
    counter is exact even when frames aren't evenly spaced. */
 async function loadFrameTimes(){
   const f=files[idx];if(!f||!f.path||ftFor===f.path)return;
-  ftFor=f.path;ftCounting=f.path;
+  ftFor=f.path;ftCounting=f.path;liveInfo(null,true);
   try{const r=await invoke('frame_times',{path:f.path});if(files[idx]===f&&r.length>1)ft=r}catch(e){}
   if(ftCounting===f.path){ftCounting=null;liveInfo(null,true)}
 }

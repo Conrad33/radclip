@@ -651,7 +651,10 @@ pub fn frame_times(path: &str) -> Result<Vec<f64>, String> {
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x0800_0000 | 0x0000_4000);
     }
-    let child = cmd
+    // only one count runs at a time: starting a new one (the user switched videos) stops the last
+    static RUNNING: std::sync::Mutex<Option<Child>> = std::sync::Mutex::new(None);
+    static GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let mut child = cmd
         .args(["-hide_banner", "-nostdin", "-loglevel", "error", "-i", path, "-map", "0:v:0", "-c", "copy", "-f", "framecrc", "-"])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -659,8 +662,30 @@ pub fn frame_times(path: &str) -> Result<Vec<f64>, String> {
         .spawn()
         .map_err(|e| e.to_string())?;
     track(&child);
-    let out = child.wait_with_output().map_err(|e| e.to_string())?;
-    let text = String::from_utf8_lossy(&out.stdout);
+    let mut stdout = child.stdout.take().ok_or("no output")?;
+    // numbering and hand-over happen under one lock, so the newest count always has the highest number
+    let (gen, old) = {
+        let mut g = RUNNING.lock().unwrap_or_else(|e| e.into_inner());
+        (GEN.fetch_add(1, Ordering::SeqCst) + 1, g.replace(child))
+    };
+    if let Some(mut old) = old {
+        let _ = old.kill();
+        let _ = old.wait();
+    }
+    let mut raw = Vec::new();
+    let _ = std::io::Read::read_to_end(&mut stdout, &mut raw);
+    // reap our process if it is still the current one (a newer count may have replaced and killed it)
+    if let Ok(mut g) = RUNNING.lock() {
+        if let Some(c) = g.as_mut() {
+            if matches!(c.try_wait(), Ok(Some(_))) {
+                *g = None;
+            }
+        }
+    }
+    if GEN.load(Ordering::SeqCst) != gen {
+        return Err("cancelled".into()); // a newer count stopped this one partway
+    }
+    let text = String::from_utf8_lossy(&raw);
     let (mut num, mut den) = (1.0f64, 1000.0f64);
     let mut pts = Vec::new();
     for line in text.lines() {
