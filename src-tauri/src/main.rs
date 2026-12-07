@@ -10,6 +10,7 @@ mod folder;
 mod frames;
 mod probe;
 mod process;
+mod recover;
 mod shell;
 mod thumbs;
 mod update;
@@ -60,6 +61,29 @@ fn path_arg(args: &[String]) -> Option<String> {
 #[tauri::command]
 fn initial_path() -> Option<String> {
     path_arg(&std::env::args().collect::<Vec<_>>())
+}
+
+/// The page has loaded (a restarted copy that fails before this stops instead of restarting again).
+#[tauri::command]
+fn page_ready(state: tauri::State<recover::State>) {
+    state.page_ready();
+}
+
+/// The page's current video, time and whether it's playing, so a restart can pick up there.
+#[tauri::command]
+fn note_position(state: tauri::State<recover::State>, path: String, t: f64, playing: bool) {
+    state.note(path, t, playing);
+}
+
+/// After a restart: where to pick up, and why it restarted. Once.
+#[tauri::command]
+fn recovery(state: tauri::State<recover::State>) -> recover::Recovery {
+    state.take_recovery()
+}
+
+#[tauri::command]
+fn open_crash_log() -> Result<(), String> {
+    recover::open_folder()
 }
 
 #[tauri::command]
@@ -214,6 +238,13 @@ fn open_external(what: String) -> Result<(), String> {
 }
 
 fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    let relaunch = recover::Relaunch::parse(&args);
+    // relaunched after a failure: let the old app finish exiting first, since it holds the
+    // single-instance lock and the new one would otherwise hand its arguments to it and quit
+    if let Some(pid) = relaunch.wait_pid {
+        recover::wait_for(pid);
+    }
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
             if let Some(p) = path_arg(&args) {
@@ -226,15 +257,23 @@ fn main() {
         }))
         .plugin(tauri_plugin_dialog::init())
         .manage(clip::ClipState::default())
+        .manage(recover::State::new(&relaunch, path_arg(&args)))
         .setup(|app| {
             let dir = thumbs::list_dir();
             let _ = std::fs::create_dir_all(&dir);
             let _ = app.asset_protocol_scope().allow_directory(&dir, false);
+            if let Some(w) = app.get_webview_window("main") {
+                recover::watch(app.handle(), &w);
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             open_target,
             initial_path,
+            page_ready,
+            note_position,
+            recovery,
+            open_crash_log,
             probe_file,
             clip_encoders,
             clip_export,

@@ -19,7 +19,10 @@ serde_json = "1"
 ed25519-dalek = { version = "2", default-features = false, features = ["std"] }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_Security"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_System_SystemInformation", "Win32_Security"] }
+# the same WebView2 bindings Tauri uses, to watch its processes (keep in step with Tauri's version)
+webview2-com = "0.39"
+windows-core = "0.62"
 
 [lints.rust]
 unsafe_op_in_unsafe_fn = "warn"
