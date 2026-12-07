@@ -6,11 +6,15 @@ import { buildParts, buildText, buildBadge } from './lib/build.js';
 
 const $=s=>document.querySelector(s);
 const T=window.__TAURI__,invoke=T.core.invoke,win=T.window.getCurrentWindow();
+// first thing: the page is up, so the app's startup watchdog doesn't restart it
+invoke('page_ready').catch(()=>{});
 const v=$('#v'),P=$('#player'),prog=$('#prog'),played=$('#played'),hov=$('#hov'),knob=$('#knob'),tip=$('#tip'),timeEl=$('#time'),list=$('#items'),menu=$('#menu'),vol=$('#vol');
 const S={get(k,d){try{const x=localStorage.getItem('fp.'+k);return x==null?d:JSON.parse(x)}catch(e){return d}},set(k,x){try{localStorage.setItem('fp.'+k,JSON.stringify(x))}catch(e){}}};
 const RATES=[0.25,0.5,0.75,1,1.25,1.5,1.75,2];
 const hasRVFC='requestVideoFrameCallback' in HTMLVideoElement.prototype;
 let files=[],idx=-1,folder='',vfc=0;
+// after a crash the app reopens the video that was open; this is where to pause it once loaded
+let resumeAt=null;
 let ftCounting=null,fIdx=null,fIdxT=null,ft=null,ftFor=null,fd=0,samples=[],lastMT=null,lastPF=0,cur=null,pos=null,probing=false,scrub=false;
 let rate=S.get('rate',1),sort=['name','new','old'].includes(S.get('sort','name'))?S.get('sort','name'):'name',auto=S.get('auto',true),loopAll=S.get('loopAll',false),loopOne=S.get('loopOne',false),shuf=S.get('shuf',false);
 let hist=[],seen=new Set();
@@ -139,7 +143,7 @@ function load(i,play=true){
   fd=0;samples=[];lastMT=null;cur=null;pos=null;ft=null;ftFor=null;fIdx=null;
   P.classList.remove('empty');$('#err').hidden=true;
   v.defaultPlaybackRate=rate;v.src=T.core.convertFileSrc(f.path);v.playbackRate=rate;
-  if(play)v.play().catch(()=>{});
+  if(play&&!(resumeAt&&resumeAt.path===f.path))v.play().catch(()=>{});
   $('#title').textContent=f.name;document.title=f.name+' - RadClip';win.setTitle(f.name+' - RadClip').catch(()=>{});
   markCur();btnState();ui();
   probe=null;probeFor=null;if(!infop.hidden){renderInfo();loadProbe().then(renderInfo)}
@@ -390,7 +394,20 @@ function idleKick(){P.classList.remove('idle');clearTimeout(idleT);idleT=setTime
 
 /* ---------- video events ---------- */
 v.addEventListener('loadeddata',arm);
-v.addEventListener('loadedmetadata',()=>{ui();renderInfo();th=null;thumb.classList.remove('ready');loadThumbs()});
+v.addEventListener('loadedmetadata',()=>{
+  if(resumeAt&&files[idx]&&files[idx].path===resumeAt.path){v.pause();v.currentTime=Math.min(resumeAt.at,v.duration||0);resumeAt=null}
+  ui();renderInfo();th=null;thumb.classList.remove('ready');loadThumbs();
+});
+/* the app keeps the current video and time, so it can reopen them here if the page crashes */
+let noteT=0;
+function notePos(force){
+  const f=files[idx];if(!f||resumeAt)return;
+  const now=performance.now();if(!force&&now-noteT<2000)return;noteT=now;
+  invoke('note_position',{path:f.path,t:v.currentTime||0}).catch(()=>{});
+}
+v.addEventListener('timeupdate',()=>notePos(false));
+v.addEventListener('pause',()=>notePos(true));
+v.addEventListener('seeked',()=>notePos(true));
 v.addEventListener('timeupdate',()=>{if(!hasRVFC||v.paused)ui()});
 v.addEventListener('seeked',()=>{if(seekNext!=null){const t=seekNext;seekNext=null;v.currentTime=t;return}if(scrubDone){scrubDone=false;scrubT=null}if(!hasRVFC){cur=v.currentTime;pos=null}ui()});
 v.addEventListener('play',()=>{if(probing)return;btnState();flash('play');idleKick()});
@@ -474,7 +491,11 @@ T.event.listen('tauri://drag-enter',()=>document.body.classList.add('drop'));
 T.event.listen('tauri://drag-leave',()=>document.body.classList.remove('drop'));
 T.event.listen('tauri://drag-drop',e=>{document.body.classList.remove('drop');const p=e.payload&&e.payload.paths;if(p&&p.length)openPath(p[0])});
 T.event.listen('open-path',e=>openPath(e.payload));
-invoke('initial_path').then(p=>{if(p)openPath(p)});
+// after a crash, reopen what was open; otherwise the file the app was started with, if any
+invoke('resume_point').then(r=>{
+  if(r){resumeAt=r;openPath(r.path)}
+  else return invoke('initial_path').then(p=>{if(p)openPath(p)});
+}).catch(()=>{});
 
 /* ---------- window buttons (the app draws its own title area) ---------- */
 $('#wmin').onclick=()=>win.minimize().catch(()=>{});
