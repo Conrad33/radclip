@@ -6,3 +6,4 @@ installer/*.zip
 installer/ffmpeg.exe
 *.pem
 installer/*.sig
+node_modules/
