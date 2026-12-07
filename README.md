@@ -31,6 +31,8 @@ Download `RadClip-Setup-x.y.z.exe` from [Releases](https://github.com/Conrad33/r
 
 The installer isn't code signed, so Windows SmartScreen may block it. Click More info → Run anyway.
 
+RadClip uses the Microsoft WebView2 Runtime, which comes with Windows 11 and most Windows 10 PCs. If it's missing, the installer offers to open the download page.
+
 ## Keyboard
 
 | Key | Action |
@@ -39,6 +41,8 @@ The installer isn't code signed, so Windows SmartScreen may block it. Click More
 | , / . | Previous / next frame |
 | ← / → | Back / forward 5 s |
 | J / L | Back / forward 10 s |
+| Home / End | Start / end |
+| ↑ / ↓ | Volume up / down |
 | Shift+P / Shift+N | Previous / next video |
 | < / > | Slower / faster |
 | C | Clip |
@@ -46,6 +50,7 @@ The installer isn't code signed, so Windows SmartScreen may block it. Click More
 | I | Video info |
 | F | Full screen |
 | M | Mute |
+| Esc | Close the open panel |
 
 ## Building
 

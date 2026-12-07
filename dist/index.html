@@ -508,14 +508,14 @@ function thGrab(path){
 const thQ=[];let thBusy=false;
 async function thRun(){
   if(thBusy)return;thBusy=true;
-  while(thQ.length){
+  while(thQ.length&&$('#app').classList.contains('showside')){
     const k=thQ.shift();if(TH.has(k))continue;
     const f=files.find(x=>thKey(x)===k);if(!f)continue;
     thPut(k,await thGrab(f.path));
   }
   thBusy=false;
 }
-const thObs=new IntersectionObserver(es=>{for(const e of es)if(e.isIntersecting){const k=e.target.dataset.k;thObs.unobserve(e.target);if(!TH.has(k)&&!thQ.includes(k))thQ.push(k)}thRun()},{root:list,rootMargin:'200px'});
+const thObs=new IntersectionObserver(es=>{if(!$('#app').classList.contains('showside'))return;for(const e of es)if(e.isIntersecting){const k=e.target.dataset.k;thObs.unobserve(e.target);if(!TH.has(k)&&!thQ.includes(k))thQ.push(k)}thRun()},{root:list,rootMargin:'200px'});
 function thWatch(){thObs.disconnect();for(const el of list.querySelectorAll('.th'))if(!TH.has(el.dataset.k))thObs.observe(el)}
 
 /* ---------- autoplay, loop, shuffle ---------- */
@@ -862,7 +862,7 @@ function closeOthers(keep){
   if(keep!=='speed')menu.classList.remove('on');
   if(keep!=='side')$('#app').classList.remove('showside');
 }
-const side=on=>{if(typeof on!=='boolean')on=!$('#app').classList.contains('showside');if(on){if(clip.busy)return;closeOthers('side')}$('#app').classList.toggle('showside',on);$('#lst').classList.toggle('on',on)};
+const side=on=>{if(typeof on!=='boolean')on=!$('#app').classList.contains('showside');if(on){if(clip.busy)return;closeOthers('side')}$('#app').classList.toggle('showside',on);$('#lst').classList.toggle('on',on);if(on)requestAnimationFrame(thWatch)};
 $('#lst').onclick=e=>{e.stopPropagation();side()};
 $('#sclose').onclick=()=>side(false);
 $('#spd').onclick=e=>{e.stopPropagation();const on=!menu.classList.contains('on');if(on){if(clip.busy)return;closeOthers('speed')}menu.classList.toggle('on',on)};
