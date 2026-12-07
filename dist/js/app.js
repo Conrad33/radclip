@@ -1,9 +1,13 @@
+import { fmt, fmt3, durStr, stamp, esc, size, mbStr, fpsStr, chans, dirOf, verNewer } from './lib/format.js';
+import { median, snap, frameAt as frameIn, isVfr, ftTarget as ftTargetIn, srcRate as srcRateIn } from './lib/frames.js';
+import { FMTN, RES, fpsChoices, defaultAudio as defaultAudioFor, isShadowPlayPair, planClip, encInfo as encInfoFor, diagRows } from './lib/clip.js';
+import { sortFiles as sortList, nextIndex, prevIndex } from './lib/playlist.js';
+
 const $=s=>document.querySelector(s);
 const T=window.__TAURI__,invoke=T.core.invoke,win=T.window.getCurrentWindow();
 const v=$('#v'),P=$('#player'),prog=$('#prog'),played=$('#played'),hov=$('#hov'),knob=$('#knob'),tip=$('#tip'),timeEl=$('#time'),list=$('#items'),menu=$('#menu'),vol=$('#vol');
 const S={get(k,d){try{const x=localStorage.getItem('fp.'+k);return x==null?d:JSON.parse(x)}catch(e){return d}},set(k,x){try{localStorage.setItem('fp.'+k,JSON.stringify(x))}catch(e){}}};
 const RATES=[0.25,0.5,0.75,1,1.25,1.5,1.75,2];
-const STD=[23.976,24,25,29.97,30,48,50,59.94,60,72,90,100,119.88,120,144,165,240];
 const hasRVFC='requestVideoFrameCallback' in HTMLVideoElement.prototype;
 let files=[],idx=-1,folder='',vfc=0;
 let ftCounting=null,fIdx=null,fIdxT=null,ft=null,ftFor=null,fd=0,samples=[],lastMT=null,lastPF=0,cur=null,pos=null,probing=false,scrub=false;
@@ -13,13 +17,8 @@ let stepQ=0,stepping=false;
 let tipEl=null;
 v.volume=S.get('vol',1);v.muted=S.get('muted',false);
 
-const fmt=t=>{if(!isFinite(t))t=0;t=Math.max(0,t);const h=Math.floor(t/3600),m=Math.floor(t/60)%60,s=Math.floor(t%60);return (h?h+':'+String(m).padStart(2,'0'):m)+':'+String(s).padStart(2,'0')};
-const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const size=b=>b>=1e9?(b/1e9).toFixed(2)+' GB':(b/1e6).toFixed(b>=1e8?0:1)+' MB';
 const when=ms=>new Date(ms).toLocaleString([],{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'});
 const icon=id=>`<svg><use href="#i-${id}"/></svg>`;
-const median=a=>{const s=[...a].sort((x,y)=>x-y);return s[s.length>>1]};
-const snap=d=>{const r=1/d;let best=null,err=1;for(const s of STD){const e=Math.abs(r-s)/s;if(e<err){err=e;best=s}}return err<0.015?1/best:d};
 
 /* ---------- folder & list ---------- */
 function openTarget(t){
@@ -32,17 +31,13 @@ function openTarget(t){
 async function openPath(p){try{openTarget(await invoke('open_target',{path:p}))}catch(e){osd(String(e))}}
 function sortFiles(){
   const keep=files[idx];
-  const c=new Intl.Collator(undefined,{numeric:true,sensitivity:'base'});
-  if(sort==='new')files.sort((a,b)=>b.lastModified-a.lastModified);
-  else if(sort==='old')files.sort((a,b)=>a.lastModified-b.lastModified);
-  else files.sort((a,b)=>c.compare(a.name,b.name));
+  sortList(files,sort);
   if(keep)idx=files.indexOf(keep);
 }
 /* ---------- up next thumbnails ---------- */
 const thKey=f=>f.path+'|'+f.lastModified+'|'+f.size;
 const TH=new Map(Object.entries(S.get('thumbs2',{})));
 const thGet=f=>TH.get(thKey(f));
-const durStr=d=>{d=Math.round(d);const h=Math.floor(d/3600),m=Math.floor(d%3600/60),x=String(d%60).padStart(2,'0');return h?`${h}:${String(m).padStart(2,'0')}:${x}`:`${m}:${x}`};
 const thHtml=r=>!r?'':(r.p?`<img src="${esc(T.core.convertFileSrc(r.p))}" alt="" loading="lazy" decoding="async">`:'')+(r.d?`<span class="len">${durStr(r.d)}</span>`:'');
 let thSaveT=0;
 function thPut(k,r){
@@ -104,19 +99,10 @@ function setModes(o){
 }
 const shuffling=()=>auto&&shuf;
 function nextIdx(manual){
-  if(idx<0||!files.length)return -1;
-  if(shuffling()){
-    let pool=files.map((f,i)=>i).filter(i=>i!==idx&&!seen.has(files[i].path));
-    if(!pool.length){if(!manual&&!loopAll)return -1;seen=new Set([files[idx].path]);pool=files.map((f,i)=>i).filter(i=>i!==idx);if(!pool.length)return loopAll?idx:-1}
-    return pool[Math.floor(Math.random()*pool.length)];
-  }
-  if(idx<files.length-1)return idx+1;
-  return auto&&loopAll?0:-1;
+  let i;[i,seen]=nextIndex(files,idx,{shuffle:shuffling(),auto,loopAll,manual,seen});
+  return i;
 }
-function prevIdx(){
-  if(shuffling()&&hist.length>1){const p=hist[hist.length-2];const j=files.findIndex(f=>f.path===p);if(j>=0)return j}
-  return idx>0?idx-1:-1;
-}
+const prevIdx=()=>prevIndex(files,idx,{shuffle:shuffling(),hist});
 
 function countLine(q,n){
   const where=files.length?dirOf(files[0].path):'';
@@ -162,12 +148,7 @@ function load(i,play=true){
 /* ---------- video info panel ---------- */
 const infop=$('#infop'),ib=$('#ib');
 let probe=null,probeFor=null;
-// whole rates as is, the common NTSC rates to two places (29.97), halves to one (12.5), anything else rounded (35.218 → 35)
-const fpsStr=r=>{const n=Math.round(r);if(Math.abs(r-n)<0.01)return String(n);
-  if(Math.abs(r*1.001-Math.round(r*1.001))<0.01&&[24,30,48,60,120].includes(Math.round(r*1.001)))return r.toFixed(2);
-  if(Math.abs(r*2-Math.round(r*2))<0.01)return r.toFixed(1);return String(n)};
-const chans=n=>!n?null:n===1?'Mono':n===2?'Stereo':n===6?'5.1':n===8?'7.1':n+' channels';
-const dirOf=p=>p.replace(/[\\/][^\\/]*$/,'');
+
 async function loadProbe(){
   const f=files[idx];if(!f||probeFor===f.path)return;
   probeFor=f.path;probe=null;
@@ -202,10 +183,8 @@ async function loadFrameTimes(){
   try{const r=await invoke('frame_times',{path:f.path});if(files[idx]===f&&r.length>1){ft=r;if(clip.on)clipRender()}}catch(e){}
   if(ftCounting===f.path){ftCounting=null;liveInfo(null,true)}
 }
-// nearest frame start, so small timestamp rounding or offset differences between the file and the player don't land on the frame before
-function frameAt(t){let lo=0,hi=ft.length-1;while(lo<hi){const m=(lo+hi+1)>>1;if(ft[m]<=t)lo=m;else hi=m-1}
-  if(lo+1<ft.length&&ft[lo+1]-t<(ft[lo+1]-ft[lo])/2)lo++;return lo}
-const vfr=()=>{if(!ft||ft.length<10)return false;const g=[];for(let i=1;i<ft.length;i++)g.push(ft[i]-ft[i-1]);const m=[...g].sort((a,b)=>a-b)[g.length>>1];return g.filter(x=>Math.abs(x-m)>m*0.25).length>g.length*0.02};
+const frameAt=t=>frameIn(ft,t);
+const vfr=()=>isVfr(ft);
 // frame number from a time: real timestamps once loaded, else time ÷ frame length
 function idxFromTime(t){
   if(ft)return frameAt(t);
@@ -336,14 +315,7 @@ function noteStep(t0,mt,dir){
   fIdx=Math.max(0,base+dir);fIdxT=mt;
 }
 // exact time to seek to for the neighbouring frame, from the file's frame list (null if not loaded)
-function ftTarget(t0,dir){
-  if(!ft)return null;
-  const i=frameAt(t0),off=t0-ft[i],j=i+dir;
-  if(j<0||j>=ft.length)return null;
-  const g=(j+1<ft.length?ft[j+1]:ft[j]+(fd||1/30))-ft[j];
-  if(Math.abs(off)>g/2)return null;
-  return ft[j]+off+Math.min(0.001,g/4);
-}
+const ftTarget=(t0,dir)=>ft?ftTargetIn(ft,t0,dir,fd):null;
 async function stepOne(dir){
   const d=fd||1/30,lo=clip.on?clip.s:0,hi=clip.on?clip.e:v.duration;
   const t0=cur!=null?cur:v.currentTime;
@@ -564,49 +536,22 @@ P.addEventListener('pointerdown',e=>{if(!e.target.closest('[data-tip]'))tipHide(
 /* ---------- clip ---------- */
 const clip={on:false,s:0,e:0,drag:null,busy:false,file:null,aSel:null,enc:null,last:null,saved:null,done:false,err:null,meta:null};
 const cbox=$('#clipbox');
-const RES=[2160,1440,1080,720,480,360,240];
-// GIF stores frame delays in hundredths of a second, so only 100/n rates play evenly; Auto uses 20 and 10
-const GIFR=[50,25,20,15,10];
 const fpsKey=()=>curFmt()==='gif'?'qFpsGif':'qFps';
-const gifRates=sf=>{const l=GIFR.filter(x=>x<=sf+0.5);return l.length?l:[Math.round(sf)]};
-const fmt3=t=>{t=Math.max(0,t||0);const m=Math.floor(t/60),s=Math.floor((t-m*60)*10)/10;return m+':'+s.toFixed(1).padStart(4,'0')};
 const audTracks=()=>((probe&&probe.tracks)||[]).filter(t=>t.kind==='Audio');
 function clipSrc(){
   const vt=((probe&&probe.tracks)||[]).find(t=>t.kind==='Video');
   return {h:v.videoHeight||(vt&&vt.height)||1080,w:v.videoWidth||(vt&&vt.width)||1920,fps:srcRate((vt&&vt.fps)||(fd?1/fd:60)),codec:(vt&&vt.codec)||''};
 }
-/* The rate a recording runs at. With a variable frame rate the reported rate is an average (a 60 fps
-   game recording that drops frames can report 38.986), so the rate comes from the frame timings instead:
-   the average of the single-frame gaps (those within 1.5x of the shortest, leaving out dropped frames and
-   idle stretches; averaging evens out timestamps rounded to the millisecond), then the nearest standard
-   rate. Picking that rate keeps the recording's own frame timing, since export only resamples when the
-   rate changes. */
-const STD_FPS=[240,165,144,120,100,90,75,60,50,48,30,25,24,20,15,12,10];
-function srcRate(avg){
-  if(!ft||ft.length<40||!vfr())return avg;
-  const g=[];for(let i=1;i<ft.length;i++)if(ft[i]>ft[i-1])g.push(ft[i]-ft[i-1]);
-  g.sort((a,b)=>a-b);const lo=g[Math.floor(g.length*0.05)],one=g.filter(x=>x<=lo*1.5);
-  const gap=one.reduce((a,b)=>a+b,0)/one.length;
-  if(!(gap>0))return avg;
-  const r=Math.max(avg,1/gap),s=STD_FPS.find(x=>Math.abs(x-r)/x<0.03);
-  return s||Math.round(r);
-}/* Format is always shown; Quality (resolution, frame rate, audio) is Auto unless you change one of them.
+// the source's own rate, from its frame timings when it has a variable frame rate
+const srcRate=avg=>srcRateIn(ft,avg);
+/* Format is always shown; Quality (resolution, frame rate, audio) is Auto unless you change one of them.
    Each setting is Auto on its own, so Auto ones keep adapting to the format and size. */
-const FMTN={h264:'H.264',hevc:'HEVC',av1:'AV1',gif:'GIF'};
 const curFmt=()=>S.get('clipFormat','av1');
 const qRes=()=>String(S.get('qRes','auto')),qFps=()=>String(S.get(fpsKey(),'auto'));
 const clipAud=()=>curFmt()==='gif'?[]:(clip.aSel||defaultAudio());
 const audCustom=()=>curFmt()!=='gif'&&!!clip.aSel&&clip.aSel.join()!==defaultAudio().join();
 const isCustom=()=>qRes()!=='auto'||qFps()!=='auto'||audCustom();
-function defaultAudio(){
-  const a=audTracks(),n=a.length;
-  if(n<=1)return a.map((_,i)=>i);
-  // ShadowPlay's separate tracks are game + mic with no mix track, so both belong in the clip
-  if(n===2&&/\.DVR\./i.test(files[idx].name)&&!a.some(t=>t.name))return [0,1];
-  // otherwise follow the file's own default flags; if they don't single anything out, use track 1
-  const flagged=a.map((t,i)=>t.default?i:-1).filter(i=>i>=0);
-  return flagged.length&&flagged.length<n?flagged:[0];
-}
+const defaultAudio=()=>defaultAudioFor(audTracks(),files[idx].name);
 function clipInitFile(){
   if(clip.aSel==null)clip.aSel=defaultAudio();
 }
@@ -635,105 +580,22 @@ function clipFileChanged(){
   const go=()=>{clipToForm();clipResetRange();clipRender();loadProbe().then(()=>{clipInitFile();clipRender()})};
   if(isFinite(v.duration)&&v.duration)go();else v.addEventListener('loadedmetadata',go,{once:true});
 }
-/* Lowest H.264 bitrate (kbps, at 30 fps) at which each resolution is used. From Apple's HLS Authoring
-   Specification ladder: the highest rung Apple lists for that size (game footage is hard to compress),
-   with 1440p/2160p from Apple's HEVC rungs ÷ 0.75, and 480p using Apple's 540p rung. Apple lists
-   720p and up "same as source", so 60 fps rungs are converted with YouTube's 60-vs-30 fps ratio (1.5×). */
-const LAD30=[[2160,14933],[1440,7200],[1080,5200],[720,3000],[480,1333],[360,365],[240,145]];
-function ladK(h){
-  const L=LAD30;
-  if(h>=L[0][0])return L[0][1]*(h/L[0][0])**2;
-  if(h<=L[L.length-1][0])return L[L.length-1][1]*(h/L[L.length-1][0])**2;
-  for(let i=0;i<L.length-1;i++){const [h1,k1]=L[i],[h2,k2]=L[i+1];if(h<=h1&&h>=h2){const t=Math.log(h/h2)/Math.log(h1/h2);return k2*(k1/k2)**t}}
-  return L[L.length-1][1];
-}
-// YouTube's recommended bitrates for 60 fps are 1.5× those for 30 fps: each doubling of frame rate costs 1.5×
-const fpsK=f=>1.5**Math.log2(Math.max(1,f)/30);
+// what an export with the current settings will produce; o overrides the resolution or frame rate setting
 function plan(o={}){
-  const fmt=curFmt(),src=clipSrc(),dur=Math.max(0.05,clip.e-clip.s);
-  const mb=parseFloat(String($('#cmb').value).replace(',','.')),maxB=(mb>0?mb:0)*1e6,noLimit=!(maxB>0),ar=src.w/src.h;
-  const resSel=o.res||qRes(),fpsSel=o.fps||qFps(),custom=isCustom();
-  const hs=[src.h,...RES.filter(h=>h<src.h)];
-  const aSel=clipAud();
-  if(fmt==='gif'){
-    const gl=gifRates(src.fps);
-    const h0=resSel==='auto'?Math.min(src.h,480):Math.min(+resSel,src.h);
-    const f0=fpsSel==='auto'?(gl.find(x=>x<=20)||gl[gl.length-1]):(gl.find(x=>x<=+fpsSel)||gl[gl.length-1]);
-    let h=h0,f=f0;
-    const est=(h,f)=>h*h*ar*f*dur*0.1;
-    // to fit: Auto drops the frame rate from 20 straight to 10 (both play evenly) and then the resolution; a frame rate you picked stays
-    if(!noLimit)for(let i=0;i<20&&est(h,f)>maxB*0.92;i++){
-      if(fpsSel==='auto'&&f>10&&gl.includes(10)&&h<=360)f=10;
-      else if(h>64)h=Math.max(64,Math.round(h*0.85/2)*2);
-      else break;
-    }
-    const low=!noLimit&&(h<h0*0.75||f<f0*0.6);
-    return {fmt,custom,h,f,est:noLimit?est(h,f):Math.min(est(h,f),Math.max(maxB,est(h,f)*0.5)),mb,maxB,noLimit,low,aSel,fpsLocked:fpsSel!=='auto',ok:true};
-  }
-  // AAC 128 kbps; 96 (the bottom of Twitch's recommended range) when 128 would take over a tenth of a tight budget
-  const audK=!noLimit&&maxB*8/1000/dur<1280?96:128,aud=aSel.length?audK:0;
-  // the source's own video bitrate, scaled for the output's size, frame rate and codec efficiency
-  const eff={h264:1,hevc:0.7,av1:0.6};
-  const srcCodec=src.codec.includes('HEVC')?'hevc':src.codec==='AV1'?'av1':'h264';
-  const nA=audTracks().length,f0=files[idx],sd=v.duration||dur;
-  const srcVk=f0&&sd?Math.max(500,f0.size*8/1000/sd-nA*160):0;
-  const needK=(h,f)=>ladK(h)*fpsK(f)*(eff[fmt]||1);
-  const capAt=(h,f)=>srcVk?Math.max(300,srcVk*(h*h)/(src.h*src.h)*(f/src.fps)*(eff[fmt]||1)/(eff[srcCodec]||1)*1.15):0;
-  let f=fpsSel==='auto'?src.fps:Math.min(+fpsSel,src.fps),h;
-  if(noLimit){
-    // full resolution and frame rate (or your picks) at about the recording's own bitrate
-    h=resSel==='auto'?src.h:Math.min(+resSel,src.h);
-    const vk=capAt(h,f)||needK(h,f)*1.5;
-    return {fmt,custom,h,f,est:(vk+aud)*1000/8*dur,mb:0,maxB:0,noLimit,low:false,aSel,audK,cap:vk,ok:true};
-  }
-  const vk=Math.max(30,maxB*8/1000/dur*0.97-aud);
-  const fits=x=>vk>=needK(x,f);
-  if(resSel==='auto'){
-    h=hs.find(fits)||hs[hs.length-1];
-    // below 480p, 30 fps: Apple's ladder also caps its small rungs at 30 fps
-    if(fpsSel==='auto'&&h<480&&h<src.h&&src.fps>32){f=30;h=hs.find(fits)||hs[hs.length-1]}
-  }else h=Math.min(+resSel,src.h);
-  const cap=capAt(h,f);
-  const use=cap?Math.min(vk,cap):vk;
-  const est=(use+aud)*1000/8*dur*1.01;
-  // Low quality: the size limit (not the source) leaves under 70% of the bitrate the ladder lists for this resolution
-  const sizeLimited=!cap||vk<cap;
-  const low=sizeLimited&&vk<needK(h,f)*0.7;
-  return {fmt,custom,h,f,est,mb,maxB,noLimit,low,aSel,audK,cap:cap||null,ok:true};
+  const f=files[idx];
+  return planClip({fmt:curFmt(),src:clipSrc(),len:clip.e-clip.s,mb:parseFloat(String($('#cmb').value).replace(',','.')),
+    res:o.res||qRes(),fps:o.fps||qFps(),custom:isCustom(),aSel:clipAud(),nAudio:audTracks().length,fileSize:f&&f.size,fileDur:v.duration});
 }
 function chips(id,opts,val){
   // the nearest option is lit: a GIF made to fit can land between sizes, and 59.94 fps sources between rates
   val=opts.reduce((a,o)=>Math.abs(o[0]-val)<Math.abs(a[0]-val)?o:a,opts[0])[0];
   $('#'+id).innerHTML=opts.map(([v,l])=>`<button role="radio" aria-checked="${v===val}" class="${v===val?'on':''}" data-v="${esc(v)}">${esc(l)}</button>`).join('');
 }
-/* Frame rates you can pick: the source's own rate and the ones that keep every 2nd, 3rd… frame, so
-   motion stays even (60: 60, 30, 20, 15). GIF keeps its own list, since it times frames in hundredths. */
-function fpsChoices(src,fmt){
-  if(fmt==='gif')return gifRates(src.fps);
-  const r=Math.round(src.fps*1000)/1000,l=[r];
-  // an unusual rate (a recorder that captured as fast as it could, e.g. 35.218): halving it gives nothing
-  // useful, so the choices below it are standard rates
-  const std=STD_FPS.some(x=>Math.abs(r-x)/x<0.002||Math.abs(r*1.001-x)/x<0.002);
-  if(!std)return [r,...[60,30,15,10].filter(x=>x<r*0.97)].slice(0,4);
-  for(let n=2;n<=8&&l.length<4;n++){const x=r/n,xi=Math.round(x);
-    if(x<10)break;
-    if(Math.abs(x-xi)<0.01*n||n===2)l.push(Math.round(x*1000)/1000)}
-  return l;
-}
-/* Where this format will be encoded, and the hover text that says why. */
-function encInfo(fmt){
-  const e=clip.enc;if(!e||!e.ffmpeg)return null;
-  if(fmt==='gif')return null;  // GIFs are always made on the CPU, so there's nothing to say
-  const f=e[fmt]||{};
-  if(f.hw)return {gpu:true,tip:'Using your graphics card'};
-  // a card that's there but failed is the one case the user can fix, so it's marked
-  if(f.reason==='failed')return {gpu:false,warn:true,tip:"Your graphics card didn't respond. See Diagnostics in About."};
-  return {gpu:false,tip:f.reason==='unsupported'?`Your graphics card doesn't support ${FMTN[fmt]}`:'No compatible graphics card'};
-}
+const encInfo=fmt=>encInfoFor(clip.enc,fmt);
 function renderAud(fmt){
   const box=$('#caud'),a=audTracks(),sel=clip.aSel||[];
   if(fmt==='gif'||!a.length){box.innerHTML='';return}
-  const dvr=/\.DVR\./i.test(files[idx].name)&&a.length===2&&!a.some(t=>t.name);
+  const dvr=isShadowPlayPair(a,files[idx].name);
   box.innerHTML='<div class="cbl">Audio</div><div class="trks">'+a.map((t,i)=>{
     const nm=t.name?` <i>· ${esc(t.name)}</i>`:dvr?` <i>· ${i?'mic':'game'}</i>`:'';
     const sub=[chans(t.channels),t.sample_rate?+(t.sample_rate/1000).toFixed(1)+' kHz':null,t.codec].filter(Boolean).join(' · ');
@@ -793,7 +655,6 @@ function clipDraw(){
   if(xb-xa<74){const m=Math.max(half+37,Math.min(W-half-37,(xa+xb)/2));xa=m-37;xb=m+37}
   ls.style.left=xa+'px';le.style.left=xb+'px';
 }
-const mbStr=b=>(b/1e6).toFixed(1)+' MB';
 function clipToForm(){clip.done=false;clip.err=null}
 function clipRender(){
   if(!clip.on)return;
@@ -952,7 +813,6 @@ new ResizeObserver(clipDraw).observe(prog);
    At most once every 20 hours (if allowed), ask GitHub for the latest release. A newer one shows the
    "Update available" pill; installing downloads it, checks its signature and restarts into it. */
 let appVer='',upd=null,updBusy=false;
-const verNewer=(a,b)=>{const x=String(a).replace(/^v/i,'').split('.').map(Number),y=String(b).replace(/^v/i,'').split('.').map(Number);for(let i=0;i<Math.max(x.length,y.length);i++){const p=x[i]||0,q=y[i]||0;if(p!==q)return p>q}return false};
 function updStat(a,b){$('#astat').textContent=a||'';$('#astat2').textContent=b||''}
 function updShow(){
   $('#wupd').hidden=!upd;
@@ -993,17 +853,7 @@ $('#alic').onclick=()=>invoke('open_external',{what:'notices'}).catch(fail);
 let diagCache=null;
 const encLoad=()=>clip.enc?Promise.resolve(clip.enc):invoke('clip_encoders').then(e=>(clip.enc=e,diagLink(),clipRender(),e));
 setTimeout(()=>encLoad().catch(()=>{}),3000);
-// rows for each format: [name, value, state, note, error]
-function diagRows(e){
-  const r=[];
-  for(const f of ['h264','hevc','av1']){
-    const x=e[f]||{};
-    if(x.hw)r.push([FMTN[f],x.vendor,'ok']);
-    else if(x.reason==='failed')r.push([FMTN[f],'CPU','warn',`Your ${x.failed_vendor} graphics card didn't respond.`,x.error]);
-    else r.push([FMTN[f],'CPU','gr',x.reason==='unsupported'?`Your graphics card doesn't support ${FMTN[f]} encoding.`:'No compatible graphics card found.']);
-  }
-  return r;
-}
+
 const diagBad=e=>!e.ffmpeg||diagRows(e).some(x=>x[2]==='warn');
 function diagLink(){const b=$('#adg');b.classList.toggle('warn',!!clip.enc&&diagBad(clip.enc))}
 const FOLDI='<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M10 4H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2h-8l-2-2z"/></svg>';
@@ -1073,8 +923,7 @@ function frameCanvas(){
   const c=document.createElement('canvas');c.width=v.videoWidth;c.height=v.videoHeight;
   c.getContext('2d').drawImage(v,0,0);return c;
 }
-// timestamp for file names, e.g. 0-41.300 or 1-02-03.300 (no colons: not allowed in Windows file names)
-const stampName=()=>{const t=Math.max(0,cur!=null?cur:v.currentTime),h=Math.floor(t/3600),m=Math.floor(t%3600/60),sec=(t%60).toFixed(3).padStart(6,'0');return h?`${h}-${String(m).padStart(2,'0')}-${sec}`:`${m}-${sec}`};
+const stampName=()=>stamp(cur!=null?cur:v.currentTime);
 function copyFrame(){
   if(!v.videoWidth)return;
   const blob=new Promise((ok,no)=>{try{frameCanvas().toBlob(b=>b?ok(b):no(new Error("Couldn't capture the frame")),'image/png')}catch(e){no(e)}});
