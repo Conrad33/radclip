@@ -13,11 +13,12 @@ Video player for Windows with a YouTube-style interface and a clip tool.
 - YouTube-style controls, timeline previews, playback speed and full screen
 - Up next list of the other videos in the folder, with thumbnails, search and sorting
 - Autoplay, loop and shuffle
-- Clip tool: set a start and end, enter a max size or leave it empty, export. H.264, HEVC, AV1 or GIF. Uses NVENC on NVIDIA GPUs. Copy the clip to the clipboard or save it.
+- Clip tool: set a start and end, enter a max size or leave it empty, export. H.264, HEVC, AV1 or GIF. Exports use the graphics card on NVIDIA and AMD cards (AMD support is untested), otherwise the CPU. Copy the clip to the clipboard or save it.
 - Frame by frame stepping, including variable frame rate video
 - Copy or save the current frame as an image
 - Info panel with resolution, codecs, bitrate, audio tracks and frame number
 - Automatic updates, can be turned off in About
+- Diagnostics in About show where each format is encoded and what went wrong if a graphics card failed
 
 | Clip | Clip, customized |
 | --- | --- |
@@ -61,7 +62,7 @@ cd src-tauri
 cargo build --release
 ```
 
-The clip tool uses `ffmpeg.exe` next to the app. `tools/build-ffmpeg.sh` builds it on Linux with MinGW.
+The clip tool uses `ffmpeg.exe` next to the app. `tools/build-ffmpeg.sh` builds it on Linux with MinGW. `tools/check-ffmpeg.sh` then builds a Linux ffmpeg with the same components and runs every command RadClip uses, so a component missing from the build fails there instead of in the app.
 
 The installer is NSIS. Put `RadClip.exe`, `WebView2Loader.dll`, `ffmpeg.exe` and the three licence files in `installer/`, then run `makensis installer/installer.nsi`.
 

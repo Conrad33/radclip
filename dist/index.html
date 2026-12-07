@@ -94,11 +94,18 @@ kbd{font:500 12px/1 Roboto,sans-serif;background:var(--card);border-radius:4px;p
       <div class="about" id="about" hidden>
         <div class="abox" role="dialog" aria-label="About RadClip">
           <button class="abx" id="abx" aria-label="Close"><svg><use href="#i-x"/></svg></button>
+          <div class="amain" id="amain">
           <div class="ahead"><svg viewBox="0 0 256 256" aria-hidden="true"><rect x="1.5" y="1.5" width="253" height="253" rx="57" fill="#151515" stroke="#fff" stroke-opacity=".14" stroke-width="3"/><rect x="64" y="54" width="36" height="150" rx="6" fill="#fff"/><path d="M96 54H142A47 47 0 0 1 142 148H96Z" fill="#fff"/><path d="M122 142H158L196 202H160Z" fill="#fff" stroke="#fff" stroke-width="8" stroke-linejoin="round"/><path d="M110 80L152 101L110 122Z" fill="#ff1f3d" stroke="#ff1f3d" stroke-width="6" stroke-linejoin="round"/></svg><div><b>RadClip</b><small id="aver"></small></div></div>
           <label class="arow"><input type="checkbox" id="aauto"><span>Check for updates automatically</span></label>
           <div class="astat"><div><span id="astat"></span><small id="astat2"></small></div><button class="cexp sm" id="acheck">Check for updates</button></div>
           <div class="anotes" id="anotes" hidden></div>
-          <div class="alinks"><button id="agh">GitHub</button><span>·</span><button id="alic">Licences</button></div>
+          <div class="alinks"><button id="agh">GitHub</button><span>·</span><button id="alic">Licences</button><span>·</span><button id="adg">Diagnostics</button></div>
+          </div>
+          <div class="adiag" id="adiag" hidden>
+            <div class="adtop"><button class="adback" id="adback"><svg><use href="#i-down"/></svg>Back</button><button class="cmode" id="adcopy">Copy details</button></div>
+            <b class="adh">Diagnostics</b>
+            <div id="adrows"></div>
+          </div>
         </div>
       </div>
 <main>
@@ -115,7 +122,6 @@ kbd{font:500 12px/1 Roboto,sans-serif;background:var(--card);border-radius:4px;p
     </div>
     <div class="flash" id="flash"></div>
     <div class="osd" id="osd"></div>
-    <div class="ddm" id="ddpop" role="menu"></div>
     <div class="ytip" id="ytip" aria-hidden="true"><span id="ytt"></span><kbd id="ytk"></kbd></div>
     <div class="err" id="err" hidden>This file's format isn't supported.</div>
     <div class="empty-state">
@@ -166,17 +172,17 @@ kbd{font:500 12px/1 Roboto,sans-serif;background:var(--card);border-radius:4px;p
         <div class="cbform" id="cbform">
           <div class="cbmax"><label class="cbl2" for="cmb">Max size</label><label class="cbsize"><input id="cmb" type="text" inputmode="decimal" autocomplete="off" spellcheck="false" placeholder="No limit"><button class="cbclr" id="cmbx" type="button" aria-label="No limit" tabindex="-1"><svg><use href="#i-x"/></svg></button><span id="cmbu">MB</span></label></div>
           <div class="cbmax"><span class="cbl2">Format</span><div class="cseg" id="cfmt" role="radiogroup" aria-label="Format"><button data-f="av1">AV1</button><button data-f="h264">H.264</button><button data-f="hevc">HEVC</button><button data-f="gif">GIF</button></div></div>
-          <div class="cres" id="cresult"><div class="crb"><span id="crbig"></span><i class="cbadge" id="cbadge"></i></div><div class="crs" id="crsub"></div></div>
           <div class="cerr" id="cerr" hidden><b id="cerrt"></b><small id="cerrs"></small></div>
-          <div class="ccust" id="ccust" hidden>
-            <div class="cbrow">
-              <div class="g1"><div class="cbl">Resolution</div><div class="dd"><button class="ddb" id="cres" aria-haspopup="menu"></button></div></div>
-              <div class="g1"><div class="cbl">Frame rate</div><div class="dd"><button class="ddb" id="cfps" aria-haspopup="menu"></button></div></div>
+          <div class="cres" id="cresult">
+            <div class="crtop"><div class="crl"><div class="crb"><span id="crbig"></span><i class="cbadge" id="cbadge"></i></div><div class="crs" id="crsub"></div></div><button class="cmode" id="cmode" aria-expanded="false">Customize</button></div>
+            <div class="ccust" id="ccust" hidden>
+              <div><div class="cbl">Resolution</div><div class="cseg" id="cres" role="radiogroup" aria-label="Resolution"></div></div>
+              <div><div class="cbl">Frame rate (fps)</div><div class="cseg" id="cfps" role="radiogroup" aria-label="Frame rate"></div></div>
+              <div id="caud"></div>
             </div>
-            <div id="caud"></div>
           </div>
         </div>
-        <div class="cbfoot" id="cbfoot"><button class="ccz" id="ccz" aria-expanded="false"><span>Quality</span><svg><use href="#i-down"/></svg></button><button class="cexp" id="cexp">Export</button></div>
+        <div class="cbfoot" id="cbfoot"><button class="cexp" id="cexp">Export</button></div>
         <div class="cbprog" id="cbprog" hidden><div class="cbbar"><i id="cbbar"></i></div><div class="cbpt"><div><span id="cbpt">Exporting</span><small id="cbps"></small></div><button class="cbtn" id="ccancel">Cancel</button></div></div>
         <div class="cbdone" id="cbdone" hidden>
           <div class="ctile"><canvas id="cthumb" width="192" height="108"></canvas><div><b id="cdn"></b><small id="cdm"></small></div></div>
@@ -225,6 +231,7 @@ kbd{font:500 12px/1 Roboto,sans-serif;background:var(--card);border-radius:4px;p
   @media(max-width:520px){.vol input{display:none}.row{gap:4px}}
   .ytip{position:fixed;left:0;top:0;z-index:1100;display:flex;align-items:center;gap:8px;padding:6px 10px;border-radius:8px;background:rgba(28,28,28,.9);font-size:13px;font-weight:500;white-space:nowrap;pointer-events:none;opacity:0;transition:opacity .1s}
   .ytip.on{opacity:1}
+  .ytip.wrap{background:rgba(28,28,28,.97);white-space:normal;width:max-content;max-width:250px;line-height:1.4}
   .ytip kbd{margin:0;padding:2px 6px;border-radius:4px;background:rgba(255,255,255,.18);font:500 12px Roboto,sans-serif;color:#fff}
   .ytip kbd:empty{display:none}
   .ch,.clab,.cdim{display:none}
@@ -242,8 +249,6 @@ kbd{font:500 12px/1 Roboto,sans-serif;background:var(--card);border-radius:4px;p
   .cbform{display:flex;flex-direction:column;gap:14px}
   .cbform[hidden]{display:none}
   .cbfoot .cexp{margin-left:auto}
-  .cbrow{display:flex;gap:10px;align-items:flex-end}
-  .g1{flex:1;min-width:0}
   .cbl{display:block;font-size:12px;font-weight:500;color:#b5b5b5;margin-bottom:8px}
   .cbmax{display:flex;align-items:center;gap:10px}
   .cbl2{width:62px;flex:none;font-size:13px;font-weight:500;color:#b5b5b5;white-space:nowrap}
@@ -267,25 +272,19 @@ kbd{font:500 12px/1 Roboto,sans-serif;background:var(--card);border-radius:4px;p
   .cerr[hidden],.cres[hidden],.ccust[hidden]{display:none}
   .cerr b{font-size:20px;font-weight:600;color:#ff8a80}
   .cerr small{font-size:12.5px;color:#e0b4b0;overflow-wrap:anywhere}
-  .ccust{display:flex;flex-direction:column;gap:14px}
-  .ccz{display:flex;align-items:center;gap:2px;height:32px;padding:0 6px 0 2px;border-radius:8px;font-size:13.5px;font-weight:500;color:#f1f1f1}
-  .ccz:hover{background:rgba(255,255,255,.08)}
-  .ccz svg{width:20px;height:20px;color:#b5b5b5;transform:rotate(-90deg);transition:transform .15s}
-  .ccz[aria-expanded="true"]{align-self:flex-start}
-  .ccz[aria-expanded="true"] svg{transform:none}
+  .ccust{display:flex;flex-direction:column;gap:14px;margin-top:14px}
+  .crtop{display:flex;align-items:flex-start;justify-content:space-between;gap:10px}
+  .crl{min-width:0}
+  .cmode{flex:none;height:30px;padding:0 12px;border-radius:15px;background:rgba(255,255,255,.1);font-size:13px;font-weight:500;white-space:nowrap}
+  .cmode:hover{background:rgba(255,255,255,.16)}
+  .ccust .cseg button{padding:0 2px}
+  .ccust .cbl{margin-bottom:6px}
+  .enc{font-weight:500;cursor:default}
+  .enc.cpu{color:#ffc46b}
   .cseg{display:flex;padding:4px;border-radius:20px;background:rgba(255,255,255,.08);gap:2px}
   .cseg button{flex:1;height:32px;padding:0 6px;border-radius:16px;color:#d0d0d0;font-size:13px;font-weight:500;white-space:nowrap}
   .cseg button.on{background:#f1f1f1;color:#0f0f0f}
   .cseg button:disabled{opacity:.35}
-  .dd{position:relative}
-  .ddb{width:100%;height:40px;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:0 8px 0 12px;border-radius:10px;background:rgba(255,255,255,.08);font-size:14px;text-align:left;white-space:nowrap}
-  .ddb svg{width:22px;height:22px;color:#b5b5b5;flex:none}
-  .ddb span{overflow:hidden;text-overflow:ellipsis}
-  .ddm{display:none;position:absolute;left:0;top:0;z-index:9;box-sizing:border-box;background:#282828;border-radius:12px;padding:6px 0;box-shadow:0 8px 24px rgba(0,0,0,.5);overflow:auto;cursor:auto}
-  .ddm.on{display:block}
-  .ddm button{display:block;width:100%;text-align:left;padding:8px 14px 8px 32px;font-size:14px;position:relative;white-space:nowrap}
-  .ddm button:hover{background:rgba(255,255,255,.1)}
-  .ddm button.on::before{content:"";position:absolute;left:13px;top:50%;width:7px;height:7px;margin-top:-3.5px;border-radius:50%;background:var(--red)}
   .trk{display:flex;align-items:center;gap:12px;padding:6px 6px 6px 10px;border-radius:10px;background:rgba(255,255,255,.05)}
   .trk+.trk{margin-top:6px}
   .trk label{flex:1;min-width:0;display:flex;align-items:center;gap:12px;cursor:pointer}
@@ -347,6 +346,28 @@ kbd{font:500 12px/1 Roboto,sans-serif;background:var(--card);border-radius:4px;p
   .anotes{max-height:160px;overflow:auto;padding:10px 12px;border-radius:10px;background:rgba(255,255,255,.05);color:#d0d0d0;font-size:12.5px;line-height:1.5;white-space:pre-wrap}
   .anotes[hidden]{display:none}
   .alinks{display:flex;gap:8px;color:#8a8a8a;font-size:13px}.alinks button{color:#b5b5b5}.alinks button:hover{color:#fff;text-decoration:underline}
+  .amain,.adiag{display:flex;flex-direction:column;gap:16px}
+  .amain[hidden],.adiag[hidden]{display:none}
+  .adiag{gap:6px}
+  #adg.warn{display:inline-flex;align-items:center;gap:6px;color:#ffc46b}
+  #adg.warn::before{content:"";width:7px;height:7px;border-radius:50%;background:#ffb74d}
+  .adtop{display:flex;align-items:center;justify-content:space-between;margin:-4px 36px 0 -6px}
+  .adback{display:flex;align-items:center;gap:2px;height:32px;padding:0 10px 0 2px;border-radius:16px;font-size:13.5px;font-weight:500}
+  .adback:hover{background:rgba(255,255,255,.08)}
+  .adback svg{width:22px;height:22px;transform:rotate(90deg);color:#b5b5b5}
+  .adh{font-size:17px;font-weight:600;padding-top:4px}
+  .adsec{padding:14px 0 4px;font-size:12px;font-weight:500;color:#b5b5b5}
+  .adr{display:flex;gap:10px;padding:9px 0;border-top:1px solid rgba(255,255,255,.08)}
+  .adr>i{width:8px;height:8px;border-radius:50%;flex:none;margin-top:6px;background:#9fd65a}
+  .adr.gr>i{background:#8a8a8a}.adr.warn>i{background:#ffb74d}
+  .adr>div{flex:1;min-width:0}
+  .adk{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:20px}
+  .adk b{font-weight:500}.adk span{font-size:13px;color:#c8c8c8}
+  .adr.warn .adk span{color:#ffc46b}
+  .adn{margin-top:3px;font-size:12.5px;line-height:1.4;color:#b5b5b5;overflow-wrap:anywhere}
+  .adn code{display:block;font:12px Consolas,monospace;color:#8a8a8a}
+  .adr:has(.adk .cmode)>i{margin-top:11px}
+  .adk .cmode{display:flex;align-items:center;gap:6px}.adk .cmode svg{width:16px;height:16px}
   .infop{position:absolute;right:14px;bottom:112px;z-index:4;width:400px;max-width:calc(100% - 28px);max-height:calc(100vh - 140px);box-sizing:border-box;display:flex;flex-direction:column;background:rgba(20,20,20,.86);-webkit-backdrop-filter:blur(16px);backdrop-filter:blur(16px);border-radius:16px;box-shadow:inset 0 0 0 1px rgba(255,255,255,.1),0 12px 40px rgba(0,0,0,.45);font-size:13px;cursor:auto;user-select:text;-webkit-user-select:text}
   .infop[hidden]{display:none}
   .ih{display:flex;align-items:center;justify-content:space-between;padding:8px 6px 0 16px;font-size:15px;font-weight:600}
@@ -989,7 +1010,7 @@ function loadThumbs(){
 /* ---------- tooltips ---------- */
 const ytip=$('#ytip');
 function tipShow(b){
-  tipEl=b;$('#ytt').textContent=b.dataset.tip;$('#ytk').textContent=b.dataset.key||'';
+  tipEl=b;$('#ytt').textContent=b.dataset.tip;ytip.classList.toggle('wrap',b.dataset.tip.length>40);$('#ytk').textContent=b.dataset.key||'';
   const r=b.getBoundingClientRect(),w=ytip.offsetWidth,h=ytip.offsetHeight;
   const x=Math.max(8,Math.min(innerWidth-w-8,r.left+r.width/2-w/2));
   let y=r.top-h-10;if(y<44)y=r.bottom+10;
@@ -1011,7 +1032,6 @@ P.addEventListener('pointerdown',e=>{if(!e.target.closest('[data-tip]'))tipHide(
 const clip={on:false,s:0,e:0,drag:null,busy:false,file:null,aSel:null,enc:null,last:null,saved:null,done:false,err:null,meta:null};
 const cbox=$('#clipbox');
 const RES=[2160,1440,1080,720,480,360,240];
-const FPSO=[60,50,30,25,24,15,10];
 // GIF stores frame delays in hundredths of a second, so only 100/n rates play evenly; Auto uses 20 and 10
 const GIFR=[50,25,20,15,10];
 const fpsKey=()=>curFmt()==='gif'?'qFpsGif':'qFps';
@@ -1057,8 +1077,8 @@ function clipOpen(on){
     const mb=+S.get('clipMb',20);$('#cmb').value=mb>0?String(mb):'';
     clipRender();idleKick();
     loadProbe().then(()=>{clipInitFile();clipRender()});
-    if(!clip.enc)invoke('clip_encoders').then(e=>{clip.enc=e;clipRender()}).catch(()=>{});
-  }else{closeDd();applyPreviewAudio()}
+    encLoad().catch(()=>{});
+  }else applyPreviewAudio();
 }
 function clipFileChanged(){
   setExtras(0);audMode=null;clip.file=null;
@@ -1132,23 +1152,31 @@ function plan(o={}){
   const low=sizeLimited&&vk<needK(h,f)*0.7;
   return {fmt,custom,h,f,est,mb,maxB,noLimit,low,aSel,audK,cap:cap||null,ok:true};
 }
-const ddOpts={};let ddFor=null;
-function setDd(id,opts,val){
-  const c=opts.find(o=>o[0]===val)||opts[0];
-  ddOpts[id]={opts,val:c[0]};
-  $('#'+id).innerHTML=`<span>${esc(c[1].replace(/ \(original\)$/,''))}</span>`+icon('down');
+function chips(id,opts,val){
+  // the nearest option is lit: a GIF made to fit can land between sizes, and 59.94 fps sources between rates
+  val=opts.reduce((a,o)=>Math.abs(o[0]-val)<Math.abs(a[0]-val)?o:a,opts[0])[0];
+  $('#'+id).innerHTML=opts.map(([v,l])=>`<button role="radio" aria-checked="${v===val}" class="${v===val?'on':''}" data-v="${esc(v)}">${esc(l)}</button>`).join('');
 }
-function openDd(id,key){
-  const m=$('#ddpop'),b=$('#'+id),o=ddOpts[id];if(!o)return;
-  ddFor=key;
-  m.innerHTML=o.opts.map(x=>`<button role="menuitemradio" aria-checked="${x[0]===o.val}" data-v="${esc(x[0])}" class="${x[0]===o.val?'on':''}">${esc(x[1])}</button>`).join('');
-  const pr=P.getBoundingClientRect(),r=b.getBoundingClientRect();
-  const above=r.top-pr.top-12,below=pr.bottom-r.bottom-12,up=above>below;
-  m.style.width=r.width+'px';m.style.maxHeight=Math.max(120,up?above:below)+'px';m.classList.add('on');
-  const h=m.offsetHeight;
-  m.style.transform=`translate(${r.left-pr.left}px,${up?r.top-pr.top-6-h:r.bottom-pr.top+6}px)`;
+/* Frame rates you can pick: the source's own rate and the ones that keep every 2nd, 3rd… frame, so
+   motion stays even (60: 60, 30, 20, 15). GIF keeps its own list, since it times frames in hundredths. */
+function fpsChoices(src,fmt){
+  if(fmt==='gif')return gifRates(src.fps);
+  const r=Math.round(src.fps*1000)/1000,l=[r];
+  for(let n=2;n<=8&&l.length<4;n++){const x=r/n,xi=Math.round(x);
+    if(x<10)break;
+    if(Math.abs(x-xi)<0.01*n||n===2)l.push(Math.round(x*1000)/1000)}
+  return l;
 }
-function closeDd(){ddFor=null;$('#ddpop').classList.remove('on')}
+/* Where this format will be encoded, and the hover text that says why. */
+function encInfo(fmt){
+  const e=clip.enc;if(!e||!e.ffmpeg)return null;
+  if(fmt==='gif')return {gpu:false,tip:"This export will use the CPU. GIFs can't be made on a graphics card."};
+  const f=e[fmt]||{};
+  if(f.hw)return {gpu:true,tip:'This export will use your graphics card.'};
+  const why=f.reason==='failed'?`Your ${f.failed_vendor} graphics card didn't respond. See Diagnostics in About.`
+    :f.reason==='unsupported'?`Your graphics card can't encode ${FMTN[fmt]}.`:'No compatible graphics card found.';
+  return {gpu:false,tip:'This export will use the CPU, which is slower. '+why};
+}
 function renderAud(fmt){
   const box=$('#caud'),a=audTracks(),sel=clip.aSel||[];
   if(fmt==='gif'||!a.length){box.innerHTML='';return}
@@ -1224,26 +1252,22 @@ function clipRender(){
   if(busy||done){clipDraw();return}
   $('#cmb').parentNode.classList.toggle('empty',!$('#cmb').value.trim());
   document.querySelectorAll('#cfmt button').forEach(b=>{const on=b.dataset.f===pl.fmt;b.classList.toggle('on',on);b.setAttribute('role','radio');b.setAttribute('aria-checked',on)});
-  // Quality: open or closed is only a view; each setting is Auto until you pick something else
-  const qo=!!S.get('clipQ',false),cz=$('#ccz');cz.setAttribute('aria-expanded',qo);$('#ccust').hidden=!qo;
-  if(qo){$('#ccust').before(cz)}else $('#cbfoot').prepend(cz);
-  if(qo){
+  const cu=$('#ccust'),mb=$('#cmode');cu.hidden=!custom;mb.textContent=custom?'Auto':'Customize';mb.setAttribute('aria-expanded',custom);
+  if(custom){
     const hs=[src.h,...RES.filter(h=>h<src.h)];
-    const rs=qRes(),aH=plan({res:'auto'}).h;
-    setDd('cres',[['auto',`Auto (${aH}p)`],...hs.map(h=>[String(h),h+'p'+(h===src.h?' (original)':'')])],rs==='auto'?'auto':String(hs.find(h=>h<=+rs)||hs[hs.length-1]));
-    const fs=qFps(),so=Math.round(src.fps),aF=fpsStr(plan({fps:'auto'}).f);
-    if(pl.fmt==='gif'){const gl=gifRates(src.fps);setDd('cfps',[['auto',`Auto (${aF} fps)`],...gl.map(x=>[String(x),x+' fps'])],fs==='auto'?'auto':String(gl.find(x=>x<=+fs)||gl[gl.length-1]))}
-    else{const fl=[so,...FPSO.filter(x=>x<so-0.5)];setDd('cfps',[['auto',`Auto (${aF} fps)`],...fl.map(x=>[String(x),x+' fps'+(x===so?' (original)':'')])],fs==='auto'?'auto':String(fl.find(x=>x<=+fs+0.5)||fl[fl.length-1]))}
+    chips('cres',hs.map(h=>[String(h),h+'p']),String(pl.h));
+    chips('cfps',fpsChoices(src,pl.fmt).map(x=>[String(x),fpsStr(x)]),String(pl.f));
     renderAud(pl.fmt);
   }
   // result, or an error in its place
-  const noFf=clip.enc&&!clip.enc.ffmpeg,err=noFf?["Can't export",'ffmpeg.exe missing · reinstall RadClip']:clip.err;
-  $('#cerr').hidden=!err;$('#cresult').hidden=!!err;
+  const noFf=clip.enc&&!clip.enc.ffmpeg,err=noFf?["Can't export","ffmpeg.exe isn't in the RadClip folder"]:clip.err;
+  $('#cerr').hidden=!err;$('#cresult').hidden=noFf;
   if(err){$('#cerrt').textContent=err[0];$('#cerrs').textContent=err[1]}
   $('#crbig').textContent=`${pl.h}p · ${fpsStr(pl.f)} fps`;
   const bd=$('#cbadge');bd.textContent=custom?'CUSTOM':'AUTO';bd.classList.toggle('cu',custom);
   const quiet=pl.fmt==='gif'||!pl.aSel.length;
-  $('#crsub').innerHTML=esc(`${pl.noLimit?'About ':''}${mbStr(pl.est)} · ${FMTN[pl.fmt]}${quiet?' · No sound':''}`)+(pl.low?'<span class="lq">Low quality</span>':'');
+  const en=encInfo(pl.fmt),et=en?` · <span class="enc${en.gpu?'':' cpu'}" data-tip="${esc(en.tip)}">${en.gpu?'GPU':'CPU'}</span>`:'';
+  $('#crsub').innerHTML=esc(`${pl.noLimit?'About ':''}${mbStr(pl.est)} · ${FMTN[pl.fmt]}`)+et+(quiet?' · No sound':'')+(pl.low?'<span class="lq">Low quality</span>':'');
   applyPreviewAudio();
   const ex=$('#cexp');ex.textContent=clip.err?'Try again':'Export';ex.disabled=noFf||len<0.05;
   clipDraw();
@@ -1292,7 +1316,7 @@ async function clipExport(){
     height:pl.fmt==='gif'||pl.h<src.h?pl.h:null,
     fps:pl.fmt==='gif'||Math.abs(pl.f-src.fps)>0.01?pl.f:null,
     audio:pl.aSel,audioKbps:pl.audK||128,fpsLocked:!!pl.fpsLocked,srcHeight:src.h,maxVideoKbps:pl.fmt==='gif'?null:pl.cap};
-  clip.err=null;clip.busy=true;closeDd();tipHide();
+  clip.err=null;clip.busy=true;tipHide();
   if(!v.paused)v.pause();
   // a still of the current frame for the done tile
   try{const c=$('#cthumb'),g=c.getContext('2d');g.fillStyle='#000';g.fillRect(0,0,c.width,c.height);
@@ -1324,19 +1348,21 @@ $('#clipb').onclick=()=>clipOpen();
 $('#cfmt').onclick=e=>{const b=e.target.closest('[data-f]');if(!b)return;
   const was=curFmt(),now=b.dataset.f;S.set('clipFormat',now);
   // GIF and video sizes differ so much that a fixed resolution doesn't carry over between them
-  if((was==='gif')!==(now==='gif'))S.set('qRes','auto');
+  // a Custom resolution moves to the new kind's starting size (480p for GIF, Auto's pick for video)
+  if((was==='gif')!==(now==='gif')&&qRes()!=='auto'){S.set('qRes','auto');S.set('qRes',String(now==='gif'?Math.min(clipSrc().h,480):plan().h))}
   clip.err=null;clipRender()};
 $('#cmb').addEventListener('input',e=>{const n=parseFloat(e.target.value.replace(',','.'));S.set('clipMb',n>0?n:0);clip.err=null;clipRender()});
 $('#cmb').addEventListener('keydown',e=>{if(e.key==='Escape'||e.key==='Enter'){e.stopPropagation();e.target.blur();if(e.key==='Enter')clipExport()}});
 $('#cmbx').onclick=e=>{e.preventDefault();$('#cmb').value='';S.set('clipMb',0);clip.err=null;clipRender()};
-// Quality only opens and closes; it doesn't change any setting
-$('#ccz').onclick=()=>{const qo=!S.get('clipQ',false);S.set('clipQ',qo);if(!qo)closeDd();clipRender()};
-[['cres',()=>'qRes'],['cfps',fpsKey]].forEach(([id,kf])=>{
-  $('#'+id).onclick=e=>{e.stopPropagation();const key=kf();const was=ddFor===key;closeDd();if(!was)openDd(id,key)};
-});
-$('#ddpop').onclick=e=>{e.stopPropagation();const b=e.target.closest('[data-v]');if(!b||!ddFor)return;S.set(ddFor,b.dataset.v);closeDd();clipRender()};
-document.addEventListener('click',e=>{if(!e.target.closest('.dd,#ddpop'))closeDd()});
-cbox.addEventListener('scroll',closeDd);addEventListener('resize',closeDd);
+/* Customize starts from what Auto picked, so nothing changes until you pick something else; Auto puts
+   resolution, frame rate and audio back to automatic. The card is open exactly when it's Custom. */
+$('#cmode').onclick=()=>{
+  if(isCustom()){S.set('qRes','auto');S.set('qFps','auto');S.set('qFpsGif','auto');clip.aSel=null;clipInitFile()}
+  else{const pl=plan();S.set('qRes',String(pl.h));S.set(fpsKey(),String(pl.f))}
+  clip.err=null;clipRender();
+};
+$('#cres').onclick=e=>{const b=e.target.closest('[data-v]');if(!b)return;S.set('qRes',b.dataset.v);clip.err=null;clipRender()};
+$('#cfps').onclick=e=>{const b=e.target.closest('[data-v]');if(!b)return;S.set(fpsKey(),b.dataset.v);clip.err=null;clipRender()};
 $('#caud').addEventListener('change',e=>{
   const t=e.target;
   if(t.dataset.a!=null){const n=+t.dataset.a;clip.aSel=t.checked?[...new Set([...(clip.aSel||[]),n])].sort((a,b)=>a-b):(clip.aSel||[]).filter(x=>x!==n)}
@@ -1398,7 +1424,7 @@ async function updInstall(){
   catch(e){updBusy=false;$('#acheck').disabled=false;updStat('Update failed',String(e).split('\n')[0].slice(0,140))}
 }
 function aboutOpen(on){
-  $('#about').hidden=!on;
+  $('#about').hidden=!on;diagShow(false);
   if(on){closeOthers('about');$('#aauto').checked=S.get('autoUpdate',true)!==false;if(!updBusy){updStat('','');updShow()}}
 }
 $('#wupd').onclick=()=>aboutOpen(true);
@@ -1409,6 +1435,58 @@ $('#aauto').onchange=e=>S.set('autoUpdate',e.target.checked);
 $('#acheck').onclick=()=>upd?updInstall():updCheck(true);
 $('#agh').onclick=()=>invoke('open_external',{what:'github'}).catch(fail);
 $('#alic').onclick=()=>invoke('open_external',{what:'notices'}).catch(fail);
+/* ---------- Diagnostics (in About) ---------- */
+// The encoder tests run once, a few seconds after start, so the Diagnostics link can turn amber
+let diagCache=null;
+const encLoad=()=>clip.enc?Promise.resolve(clip.enc):invoke('clip_encoders').then(e=>(clip.enc=e,diagLink(),clipRender(),e));
+setTimeout(()=>encLoad().catch(()=>{}),3000);
+// rows for each format: [name, value, state, note, error]
+function diagRows(e){
+  const r=[];
+  for(const f of ['h264','hevc','av1']){
+    const x=e[f]||{};
+    if(x.hw)r.push([FMTN[f],x.vendor,'ok']);
+    else if(x.reason==='failed')r.push([FMTN[f],'CPU','warn',`Your ${x.failed_vendor} graphics card didn't respond.`,x.error]);
+    else r.push([FMTN[f],'CPU','gr',x.reason==='unsupported'?`Your graphics card can't encode ${FMTN[f]}.`:'No compatible graphics card found.']);
+  }
+  r.push(['GIF','CPU','gr']);
+  return r;
+}
+const diagBad=e=>!e.ffmpeg||diagRows(e).some(x=>x[2]==='warn');
+function diagLink(){const b=$('#adg');b.classList.toggle('warn',!!clip.enc&&diagBad(clip.enc))}
+const FOLDI='<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M10 4H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2h-8l-2-2z"/></svg>';
+function adRow(k,v,st,note,err,right){
+  return `<div class="adr ${st}"><i></i><div><div class="adk"><b>${esc(k)}</b>${right||`<span>${esc(v)}</span>`}</div>${note||err?`<div class="adn">${esc(note||'')}${err?`<code>${esc(err)}</code>`:''}</div>`:''}</div></div>`;
+}
+function diagRender(){
+  const e=clip.enc,c=diagCache;let h='';
+  if(!e){$('#adrows').innerHTML='<div class="adn">Checking…</div>';return}
+  h+=e.ffmpeg?adRow('ffmpeg',e.version,'ok'):adRow('ffmpeg','Missing','warn',"ffmpeg.exe isn't in the RadClip folder.");
+  if(e.ffmpeg){h+='<div class="adsec">Encoding</div>';for(const x of diagRows(e))h+=adRow(...x)}
+  h+='<div class="adsec">Storage</div>';
+  h+=adRow('Thumbnail cache','','gr',c?`${c.videos.toLocaleString()} video${c.videos===1?'':'s'} · ${mbStr(c.bytes)}`:'',null,`<button class="cmode" id="adopen">${FOLDI}Open folder</button>`);
+  $('#adrows').innerHTML=h;
+}
+function diagShow(on){
+  $('#amain').hidden=on;$('#adiag').hidden=!on;
+  if(!on)return;
+  diagRender();
+  encLoad().then(diagRender).catch(()=>{});
+  invoke('cache_info').then(c=>{diagCache=c;diagRender()}).catch(()=>{});
+}
+function diagText(){
+  const e=clip.enc||{},c=diagCache,L=[`RadClip ${appVer||''}`.trim(),`ffmpeg: ${e.ffmpeg?e.version:'missing'}`];
+  if(e.ffmpeg){
+    for(const x of diagRows(e))L.push(`${x[0]}: ${x[1]}${x[3]?' ('+x[3]+')':''}`);
+    for(const t of e.tests||[])L.push(`  ${t.name}: ${t.status}${t.error?' - '+t.error:''}`);
+  }
+  if(c)L.push(`Thumbnail cache: ${c.videos} videos, ${mbStr(c.bytes)}`);
+  return L.join('\n');
+}
+$('#adg').onclick=()=>diagShow(true);
+$('#adback').onclick=()=>diagShow(false);
+$('#adcopy').onclick=()=>navigator.clipboard.writeText(diagText()).then(()=>{const b=$('#adcopy');b.textContent='✓ Copied';setTimeout(()=>b.textContent='Copy details',2000)},fail);
+$('#adrows').addEventListener('click',e=>{if(e.target.closest('#adopen'))invoke('open_cache_folder').catch(fail)});
 invoke('app_version').then(v=>{
   appVer=v;$('#aver').textContent='Version '+v;
   const f=S.get('updFound',null);if(f&&verNewer(f.version,v)){upd=f;updShow()}
@@ -1488,7 +1566,7 @@ addEventListener('contextmenu',e=>{
       {label:'Copy file path',run:()=>copyText(f.path)},
     ]);
   }
-  if(!P.contains(t)||t.closest('.controls,.clipbox,.infop,.wbar,#ddpop'))return ctxClose();
+  if(!P.contains(t)||t.closest('.controls,.clipbox,.infop,.wbar'))return ctxClose();
   if(idx<0)return ctxOpen(x,y,[
     {label:'Open file…',run:()=>$('#pickF').click()},
     {label:'Open folder…',run:()=>$('#pick1').click()},
@@ -1542,7 +1620,7 @@ document.addEventListener('keydown',e=>{
     case 'c':clipOpen();break;
     case '[':clipSet('s');break;
     case ']':clipSet('e');break;
-    case 'Escape':if(!$('#about').hidden)aboutOpen(false);else if(menu.classList.contains('on'))menu.classList.remove('on');else if(smenu.classList.contains('on'))smenu.classList.remove('on');else if(ddFor)closeDd();else if(!infop.hidden)showInfo(false);else if(clip.on&&!clip.busy)clipOpen(false);else if($('#app').classList.contains('showside'))side(false);else if(fsOn)fullscreen(false);else h=false;break;
+    case 'Escape':if(!$('#about').hidden)aboutOpen(false);else if(menu.classList.contains('on'))menu.classList.remove('on');else if(smenu.classList.contains('on'))smenu.classList.remove('on');else if(!infop.hidden)showInfo(false);else if(clip.on&&!clip.busy)clipOpen(false);else if($('#app').classList.contains('showside'))side(false);else if(fsOn)fullscreen(false);else h=false;break;
     default:if(/^[0-9]$/.test(k)&&isFinite(v.duration))seekTo(v.duration*(+k)/10);else h=false;
   }
   if(h){e.preventDefault();idleKick()}

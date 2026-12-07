@@ -50,12 +50,40 @@ pub struct ClipDone {
     pub size: u64,
 }
 
+/// One graphics-card encoder's startup test.
+#[derive(Serialize, Clone)]
+pub struct EncTest {
+    pub name: String,
+    pub vendor: String,
+    /// "ok", "absent" (no card or driver of this make), "unsupported" (the card can't encode this
+    /// format) or "failed" (the card is there but the encoder didn't work)
+    pub status: String,
+    /// ffmpeg's message when it didn't work
+    pub error: Option<String>,
+}
+
+/// Where one format gets encoded.
+#[derive(Serialize, Clone, Default)]
+pub struct FormatEnc {
+    /// the graphics-card encoder used, None for the CPU
+    pub hw: Option<String>,
+    /// "NVIDIA" or "AMD" when `hw` is set
+    pub vendor: Option<String>,
+    /// why it's on the CPU: "none" (no compatible card), "unsupported" or "failed"
+    pub reason: Option<String>,
+    /// the make of the card that failed, and its message
+    pub failed_vendor: Option<String>,
+    pub error: Option<String>,
+}
+
 #[derive(Serialize, Clone, Default)]
 pub struct Encoders {
-    pub h264_nvenc: bool,
-    pub hevc_nvenc: bool,
-    pub av1_nvenc: bool,
     pub ffmpeg: bool,
+    pub version: Option<String>,
+    pub h264: FormatEnc,
+    pub hevc: FormatEnc,
+    pub av1: FormatEnc,
+    pub tests: Vec<EncTest>,
 }
 
 #[derive(Serialize, Clone)]
@@ -132,32 +160,88 @@ fn run(c: &mut Command) -> bool {
 
 static ENCODERS: OnceLock<Encoders> = OnceLock::new();
 
-fn try_encoder(name: &str) -> bool {
-    run(command()
-        // the frame comes from a filter, not a lavfi input: an input would need the wrapped_avframe
-        // decoder, which the trimmed ffmpeg doesn't include, and the test would always fail
-        .args(["-hide_banner", "-nostdin", "-loglevel", "error", "-filter_complex", "color=c=black:s=256x144:d=0.1", "-frames:v", "1", "-c:v", name, "-f", "null", "-"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null()))
+fn output(args: &[&str]) -> Option<std::process::Output> {
+    let mut c = command();
+    c.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let child = c.spawn().ok()?;
+    track(&child);
+    child.wait_with_output().ok()
+}
+
+/// What a failed test's ffmpeg output means. The "absent" messages are the ones ffmpeg prints when
+/// the driver files of that make aren't installed; "unsupported" when the card is there but can't
+/// encode the format (NVIDIA RTX 30 and AV1, AMD RX 6000 and AV1).
+fn classify(stderr: &str) -> &'static str {
+    const ABSENT: [&str; 4] = ["Cannot load nvcuda.dll", "Cannot load nvEncodeAPI", "No CUDA capable devices found", "amfrt64.dll failed to open"];
+    const UNSUPPORTED: [&str; 2] = ["Codec not supported", "CreateComponent("];
+    if ABSENT.iter().any(|m| stderr.contains(m)) {
+        "absent"
+    } else if UNSUPPORTED.iter().any(|m| stderr.contains(m)) {
+        "unsupported"
+    } else {
+        "failed"
+    }
+}
+
+/// The encoder's own first message (lines tagged "[name @ 0x...]"), else ffmpeg's last line.
+fn encoder_message(name: &str, stderr: &str) -> Option<String> {
+    let tag = format!("[{name} @");
+    let own = stderr.lines().find_map(|l| {
+        let i = l.find(&tag)?;
+        let rest = &l[i..];
+        rest.find("] ").map(|j| rest[j + 2..].trim().to_string())
+    });
+    own.or_else(|| stderr.lines().map(str::trim).filter(|l| !l.is_empty()).last().map(String::from))
+        .map(|m| m.chars().take(200).collect())
+}
+
+/// A one-frame test encode. The frame comes from a filter, not a lavfi input: an input would need
+/// the wrapped_avframe decoder, which the trimmed ffmpeg doesn't include, and the test would always fail.
+fn try_encoder(name: &str, vendor: &str) -> EncTest {
+    let o = output(&["-hide_banner", "-nostdin", "-loglevel", "warning", "-filter_complex", "color=c=black:s=256x144:d=0.1", "-frames:v", "1", "-c:v", name, "-f", "null", "-"]);
+    let ok = o.as_ref().is_some_and(|o| o.status.success());
+    let stderr = o.map(|o| String::from_utf8_lossy(&o.stderr).into_owned()).unwrap_or_default();
+    EncTest {
+        name: name.into(),
+        vendor: vendor.into(),
+        status: if ok { "ok".into() } else { classify(&stderr).into() },
+        error: if ok { None } else { encoder_message(name, &stderr) },
+    }
+}
+
+/// NVIDIA first (the tested one), then AMD; the first that works is used. When none does, a card that
+/// is there but failed says more than one that can't do the format, which says more than no card.
+fn choose(tests: &[&EncTest]) -> FormatEnc {
+    if let Some(t) = tests.iter().find(|t| t.status == "ok") {
+        return FormatEnc { hw: Some(t.name.clone()), vendor: Some(t.vendor.clone()), ..Default::default() };
+    }
+    if let Some(t) = tests.iter().find(|t| t.status == "failed") {
+        return FormatEnc { reason: Some("failed".into()), failed_vendor: Some(t.vendor.clone()), error: t.error.clone(), ..Default::default() };
+    }
+    let reason = if tests.iter().any(|t| t.status == "unsupported") { "unsupported" } else { "none" };
+    FormatEnc { reason: Some(reason.into()), ..Default::default() }
 }
 
 pub fn encoders() -> Encoders {
     ENCODERS
         .get_or_init(|| {
-            let ffmpeg = run(command()
-                .arg("-version")
-                .stdout(Stdio::null())
-                .stderr(Stdio::null()));
-            if !ffmpeg {
+            let version = output(&["-hide_banner", "-version"]).filter(|o| o.status.success()).map(|o| {
+                let t = String::from_utf8_lossy(&o.stdout).to_string();
+                t.split_whitespace().nth(2).map(|v| v.trim_start_matches('n').to_string()).unwrap_or_default()
+            });
+            if version.is_none() {
                 return Encoders::default();
             }
-            Encoders {
-                h264_nvenc: try_encoder("h264_nvenc"),
-                hevc_nvenc: try_encoder("hevc_nvenc"),
-                av1_nvenc: try_encoder("av1_nvenc"),
-                ffmpeg: true,
-            }
+            const ALL: [(&str, &str); 6] = [
+                ("h264_nvenc", "NVIDIA"), ("hevc_nvenc", "NVIDIA"), ("av1_nvenc", "NVIDIA"),
+                ("h264_amf", "AMD"), ("hevc_amf", "AMD"), ("av1_amf", "AMD"),
+            ];
+            let tests: Vec<EncTest> = std::thread::scope(|s| {
+                let hs: Vec<_> = ALL.iter().map(|(n, v)| s.spawn(move || try_encoder(n, v))).collect();
+                hs.into_iter().map(|h| h.join().unwrap()).collect()
+            });
+            let pick = |f: &str| choose(&tests.iter().filter(|t| t.name.starts_with(f)).collect::<Vec<_>>());
+            Encoders { ffmpeg: true, version, h264: pick("h264_"), hevc: pick("hevc_"), av1: pick("av1_"), tests: tests.clone() }
         })
         .clone()
 }
@@ -417,16 +501,20 @@ impl ClipState {
                 a.extend(sv(&["-movflags", "+faststart", "-f", "mp4"]));
                 a.push(part.to_string_lossy().into_owned());
             };
-            let nv = match o.format.as_str() {
-                "hevc" if enc.hevc_nvenc => Some("hevc_nvenc"),
-                "av1" if enc.av1_nvenc => Some("av1_nvenc"),
-                "h264" if enc.h264_nvenc => Some("h264_nvenc"),
+            let hw = match o.format.as_str() {
+                "hevc" => enc.hevc.hw.clone(),
+                "av1" => enc.av1.hw.clone(),
+                "h264" => enc.h264.hw.clone(),
                 _ => None,
             };
-            if let Some(name) = nv {
+            if let Some(name) = hw.as_deref() {
                 let mut a = head(true);
-                a.extend(nvenc(name, b, limited));
-                if name == "h264_nvenc" {
+                if name.ends_with("_amf") {
+                    a.extend(amf(name, b, limited));
+                } else {
+                    a.extend(nvenc(name, b, limited));
+                }
+                if name.starts_with("h264_") {
                     a.extend(sv(&["-profile:v", "high"]));
                 }
                 tail(&mut a);
@@ -539,6 +627,21 @@ fn nvenc(name: &str, kbps: u64, limited: bool) -> Vec<String> {
         "-rc".into(), "vbr".into(),
         "-multipass".into(), "fullres".into(),
         "-spatial-aq".into(), "1".into(),
+        "-b:v".into(), format!("{kbps}k"),
+        "-maxrate".into(), format!("{max}k"),
+        "-bufsize".into(), format!("{buf}k"),
+    ]
+}
+
+/// AMD encoder settings, matching the NVIDIA ones: the quality preset for offline encoding, and with a
+/// size limit the peak capped at the average. Untested on real hardware; the size retry still applies.
+fn amf(name: &str, kbps: u64, limited: bool) -> Vec<String> {
+    let (max, buf) = if limited { (kbps, kbps) } else { (kbps * 3 / 2, kbps * 2) };
+    vec![
+        "-c:v".into(), name.into(),
+        "-usage".into(), "transcoding".into(),
+        "-quality".into(), "quality".into(),
+        "-rc".into(), "vbr_peak".into(),
         "-b:v".into(), format!("{kbps}k"),
         "-maxrate".into(), format!("{max}k"),
         "-bufsize".into(), format!("{buf}k"),
@@ -855,4 +958,35 @@ pub fn list_thumb(path: &str) -> Result<ListThumb, String> {
     }
     let _ = std::fs::write(&durf, dur.map(|d| format!("{d:.3}")).unwrap_or_default());
     Ok(found(dur))
+}
+
+// ---------- Diagnostics (About) ----------
+
+/// The thumbnail cache's size, for About's Diagnostics. The encoder results come from `encoders()`.
+#[derive(Serialize, Default)]
+pub struct CacheInfo {
+    pub videos: u64,
+    pub bytes: u64,
+}
+
+pub fn cache_info() -> CacheInfo {
+    let mut c = CacheInfo::default();
+    if let Ok(rd) = std::fs::read_dir(list_thumb_dir()) {
+        for e in rd.flatten() {
+            if let Ok(m) = e.metadata() {
+                c.bytes += m.len();
+                if e.path().extension().is_some_and(|x| x == "dur") {
+                    c.videos += 1;
+                }
+            }
+        }
+    }
+    c
+}
+
+pub fn open_cache_folder() -> Result<(), String> {
+    let dir = list_thumb_dir();
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let prog = if cfg!(windows) { "explorer" } else { "xdg-open" };
+    Command::new(prog).arg(&dir).spawn().map(|_| ()).map_err(|e| e.to_string())
 }
