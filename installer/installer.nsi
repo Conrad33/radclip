@@ -2,7 +2,7 @@ Unicode true
 !include "MUI2.nsh"
 
 !define APP "RadClip"
-!define VERSION "1.13.0"
+!define VERSION "1.0.0"
 !define EXE "RadClip.exe"
 !define PROGID "RadClip.Video"
 !define UNKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\RadClip"
