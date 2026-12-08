@@ -12,7 +12,9 @@ import { clipFileChanged } from './clip.js';
 
 let folder = '', hist = [], seen = new Set();
 let sort = ['name', 'new', 'old'].includes(S.get('sort', 'name')) ? S.get('sort', 'name') : 'name';
-const when = ms => new Date(ms).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+// one formatter for every row: toLocaleString makes a new one per call, 200 ms for a 3000-video folder
+const WHEN = new Intl.DateTimeFormat([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+const when = ms => WHEN.format(ms);
 const item = f => ({ name: f.name, path: f.path, size: f.size, lastModified: f.mtime });
 
 /* ---------- opening ---------- */
@@ -22,7 +24,8 @@ function openTarget(t) {
   if (!ok.length) { osd('No playable videos found there'); return false }
   st.files = ok; folder = t.folder; st.idx = -1; $('#q').value = ''; hist = []; seen = new Set(); sortFiles();
   let i = t.start ? st.files.findIndex(f => f.path === t.start) : 0; if (i < 0) i = 0;
-  renderList(); load(i); return true;
+  // the video starts loading first; the list (long for a big folder) is drawn while it does
+  load(i); setTimeout(renderList); return true;
 }
 /** Opens a file or folder; resolves to whether anything opened. */
 export async function openPath(p) { try { return openTarget(await invoke('open_target', { path: p })) } catch (e) { osd(String(e)); return false } }
@@ -77,7 +80,8 @@ function countLine(q, n) {
 let listFor = null;
 // switching videos only moves the highlight; the list is rebuilt when the folder, search or sort changes
 function markCur() {
-  if (listFor !== st.files || list.querySelector('.none')) return renderList();
+  if (listFor !== st.files) return; // a new folder: openTarget draws its list
+  if (list.querySelector('.none')) return renderList();
   const q = $('#q').value.trim().toLowerCase();
   for (const li of list.querySelectorAll('.it.cur')) { li.classList.remove('cur'); li.querySelector('.n').textContent = +li.dataset.i + 1 }
   const li = list.querySelector(`.it[data-i="${st.idx}"]`);
