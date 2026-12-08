@@ -33,7 +33,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: out
-          key: ffmpeg-${{ hashFiles('tools/build-ffmpeg.sh', 'tools/check-ffmpeg.sh', 'tools/ffmpeg-components.sh') }}
+          key: ffmpeg-${{ hashFiles('tools/build-ffmpeg.sh', 'tools/check-ffmpeg.sh', 'tools/ffmpeg-components.sh', 'tools/versions.sh') }}
       - name: Install build tools
         if: steps.cache.outputs.cache-hit != 'true'
         run: |
@@ -138,6 +138,26 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+  # real exports in every format, through the app's own code, with the ffmpeg.exe built above (on the
+  # CPU encoders: this machine has no graphics card)
+  exports:
+    needs: [ffmpeg, av]
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/download-artifact@v8
+        with:
+          name: ffmpeg
+          path: bin
+      - uses: actions/download-artifact@v8
+        with:
+          name: av
+          path: bin
+      - run: Add-Content $env:GITHUB_PATH "$pwd\bin"
+      - run: cargo test --locked -- --ignored export_
+
   package:
     needs: [ffmpeg, av, app]
     # Inno Setup only runs on Windows; the steps are bash (Git's), as on Linux
@@ -215,3 +235,16 @@ jobs:
           # the page shows a label in place of the file's name; the updater finds the files by name
           inst=$(ls release/*.exe)
           gh release create "$GITHUB_REF_NAME" "$inst" "$inst.sig#Signature" "release/RadClip-Source-ffmpeg.tar.xz#Source code (ffmpeg)" --draft --verify-tag --generate-notes --title "RadClip ${{ steps.version.outputs.version }}"
+
+  # installs the installer on a clean machine, updates over the running app as the updater does, and
+  # uninstalls, checking files, shortcuts and file types at each step
+  install:
+    needs: package
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: installer
+          path: release
+      - run: ./tools/test-installer.ps1 -Installer (Get-Item release/RadClip-Setup-*.exe).FullName

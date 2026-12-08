@@ -4,6 +4,7 @@
 # can be replaced. (Exports use ffmpeg.exe, built by build-ffmpeg.sh, which is GPL and runs on its own.)
 set -euo pipefail
 here="$(dirname "$(readlink -f "$0")")"
+. "$here/versions.sh"
 P=/opt/av64
 H=x86_64-w64-mingw32
 J=$(nproc)
@@ -12,7 +13,7 @@ cd /opt/avsrc
 export PKG_CONFIG_PATH="$P/lib/pkgconfig" PKG_CONFIG_LIBDIR="$P/lib/pkgconfig"
 clone() { [ -d "$2" ] || git clone -q --depth 1 --branch "$3" "https://github.com/$1" "$2"; }
 
-clone videolan/dav1d dav1d 1.5.1
+clone videolan/dav1d dav1d "$DAV1D_VERSION"
 cat > cross.txt <<EOF
 [binaries]
 c = '$H-gcc'
@@ -32,7 +33,7 @@ EOF
   --buildtype=release --default-library=static -Denable_tools=false -Denable_tests=false >/dev/null
 ninja -C dav1d/bw >/dev/null && ninja -C dav1d/bw install >/dev/null
 
-clone FFmpeg/FFmpeg ffmpeg n7.1.6
+clone FFmpeg/FFmpeg ffmpeg "$FFMPEG_VERSION"
 cd ffmpeg
 ./configure --prefix="$P" --arch=x86_64 --target-os=mingw32 --cross-prefix=$H- \
   --pkg-config=pkg-config --pkg-config-flags=--static --enable-static --disable-shared --enable-pic \
