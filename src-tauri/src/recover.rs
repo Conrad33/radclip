@@ -7,13 +7,13 @@
 //! Each failure is added to a plain text log, with WebView2's own values for it, in a folder that
 //! also holds a copy of WebView2's crash dump for each crash, named after the log entry's time.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime};
 
 /// Where the page was: the video, the time in it, and whether it was playing.
-#[derive(Serialize, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Resume {
     pub path: String,
     pub at: f64,
@@ -143,6 +143,40 @@ impl State {
     pub fn should_restart(&self) -> bool {
         self.cause.is_none() || *lock(&self.ready)
     }
+}
+
+/* ---------- picking up after an update ----------
+The installer starts the new version with no arguments, so where the page was is left in a file
+that the new version reads and removes as it starts. One older than ten minutes is from an update
+that never got as far as starting the new version, and is ignored. */
+const AFTER_UPDATE_MAX_AGE: Duration = Duration::from_secs(600);
+
+fn after_update_path() -> PathBuf {
+    crash_dir().with_file_name("resume-after-update.json")
+}
+
+/// Keeps where the page is, for the version an update is about to install.
+pub fn save_for_update(r: &Resume) {
+    let _ = std::fs::write(after_update_path(), serde_json::to_vec(r).unwrap_or_default());
+}
+
+/// The update didn't start: the saved place shouldn't be picked up later.
+pub fn forget_update() {
+    let _ = std::fs::remove_file(after_update_path());
+}
+
+/// Where to pick up after an update, if this start follows one. The file is removed either way.
+pub fn take_after_update() -> Option<Resume> {
+    read_after_update(&after_update_path(), SystemTime::now())
+}
+
+fn read_after_update(path: &Path, now: SystemTime) -> Option<Resume> {
+    let modified = std::fs::metadata(path).and_then(|m| m.modified()).ok();
+    let data = std::fs::read(path).ok();
+    let _ = std::fs::remove_file(path);
+    let age = now.duration_since(modified?).unwrap_or_default();
+    let r: Resume = serde_json::from_slice(&data?).ok()?;
+    (age <= AFTER_UPDATE_MAX_AGE && r.at.is_finite() && r.at >= 0.0 && !r.path.is_empty()).then_some(r)
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -489,6 +523,27 @@ mod tests {
         let r = Relaunch::parse(&args(&["RadClip.exe", "--at=NaN", "--wait-pid=x", "--recovered=maybe", "--playing=yes"]));
         assert_eq!(r, Relaunch::default());
         assert_eq!(Relaunch::parse(&args(&["RadClip.exe", "--at=-5"])).at, None);
+    }
+
+    #[test]
+    fn an_update_leaves_where_the_page_was_for_the_new_version_once() {
+        let dir = std::env::temp_dir().join(format!("radclip-after-update-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("resume-after-update.json");
+        let r = Resume { path: r"D:\Clips\match.mp4".into(), at: 83.4, playing: true };
+        std::fs::write(&p, serde_json::to_vec(&r).unwrap()).unwrap();
+        let now = SystemTime::now();
+        assert_eq!(read_after_update(&p, now), Some(r.clone()));
+        assert!(!p.exists(), "read once, then removed");
+        assert_eq!(read_after_update(&p, now), None);
+        // from an update that never started the new version
+        std::fs::write(&p, serde_json::to_vec(&r).unwrap()).unwrap();
+        assert_eq!(read_after_update(&p, now + Duration::from_secs(3600)), None);
+        assert!(!p.exists());
+        // damaged
+        std::fs::write(&p, b"not json").unwrap();
+        assert_eq!(read_after_update(&p, now), None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
