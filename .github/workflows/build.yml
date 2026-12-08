@@ -33,7 +33,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: out
-          key: ffmpeg-${{ hashFiles('tools/build-ffmpeg.sh', 'tools/check-ffmpeg.sh', 'tools/ffmpeg-components.sh') }}
+          key: ffmpeg-${{ hashFiles('tools/build-ffmpeg.sh', 'tools/check-ffmpeg.sh', 'tools/ffmpeg-components.sh', 'tools/versions.sh') }}
       - name: Install build tools
         if: steps.cache.outputs.cache-hit != 'true'
         run: |
@@ -137,6 +137,26 @@ jobs:
           path: screenshot.png
           if-no-files-found: ignore
           retention-days: 7
+
+  # real exports in every format, through the app's own code, with the ffmpeg.exe built above (on the
+  # CPU encoders: this machine has no graphics card)
+  exports:
+    needs: [ffmpeg, av]
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/download-artifact@v8
+        with:
+          name: ffmpeg
+          path: bin
+      - uses: actions/download-artifact@v8
+        with:
+          name: av
+          path: bin
+      - run: Add-Content $env:GITHUB_PATH "$pwd\bin"
+      - run: cargo test --locked -- --ignored export_
 
   package:
     needs: [ffmpeg, av, app]

@@ -71,7 +71,13 @@ the silent clips in `test/media`, with the volume at zero, and never read or sav
 
 Tests and the app need `radclip-av.dll` next to the exe or on PATH, and exporting needs `ffmpeg.exe`:
 take both from an installed RadClip or a Build run. `tools/build-av.sh` and `tools/build-ffmpeg.sh`
-make them on Linux. After changing export settings try a real export of each format.
+make them on Linux.
+
+The real export tests (`clip::exports`) run `ffmpeg.exe` on the test clips through `export` and read
+the result back; plain `cargo test` skips them. Run them with `cargo test -- --ignored export_` and
+`ffmpeg.exe` on PATH. CI runs them on the CPU encoders in Build's `exports` job; on a PC with a
+graphics card they use its encoder, which CI can't test, so after changing hardware encoder settings
+also export with one.
 
 ## Workflow
 
@@ -80,5 +86,8 @@ make them on Linux. After changing export settings try a real export of each for
 - CI (`.github/workflows/ci.yml`) runs the checks above plus `cargo deny`; it must be green.
   `build.yml` opens a video with the built app, then makes an installer for every PR (artifact
   `installer`), every push to `main`, and releases from `v*` tags.
+- Dependencies: Renovate (`renovate.json`) opens update PRs weekly, for the crates, the Actions, and
+  what the build scripts build. Those versions live in `tools/versions.sh`; change them there.
+  `advisories.yml` checks the crates against RustSec every week.
 - Several agents may work in parallel on separate branches. Keep changes to the area you were asked
   about.

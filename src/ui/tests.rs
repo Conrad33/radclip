@@ -6,6 +6,7 @@ use crate::app::{App, Open, Req};
 use crate::clip::Format;
 use crate::engine::Engine;
 use crate::gpu::Gpu;
+use crate::logic::keys::Action;
 use egui::accesskit::Role;
 use egui_kittest::kittest::Queryable;
 use egui_kittest::Harness;
@@ -108,4 +109,48 @@ fn search_narrows_up_next_and_enter_plays_the_first() {
     assert!(h.query_by_label("alpha.mp4").is_none());
     h.key_press(egui::Key::Enter);
     until(&mut h, "bravo", |a| a.cur().is_some_and(|f| f.name == "bravo.mp4") && a.ready());
+}
+
+#[test]
+fn on_top_shows_a_pin_that_turns_it_off() {
+    let mut h = stage();
+    assert!(h.query_by_label("Turn off always on top").is_none());
+    h.state_mut().act(Action::OnTop, false); // what T does
+    h.run_steps(2);
+    assert!(h.state().on_top);
+    h.get_by_label("Turn off always on top").click();
+    h.run_steps(2);
+    assert!(!h.state().on_top);
+    let reqs: Vec<_> = h.state().reqs.iter().filter(|r| matches!(r, Req::OnTop(_))).collect();
+    assert!(matches!(reqs[..], [Req::OnTop(true), Req::OnTop(false)]), "{reqs:?}");
+}
+
+#[test]
+fn the_wheel_over_the_volume_control_changes_it() {
+    let mut h = opened("alpha.mp4");
+    // a clip with no sound, so a volume above zero is still silent
+    h.state_mut().set_volume(0.5, false);
+    h.run_steps(2);
+    let at = h.get_by_label("Mute").rect().center();
+    let wheel = |h: &mut Harness<'_, App>, lines: f32| {
+        h.event(egui::Event::PointerMoved(at));
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta: egui::vec2(0.0, lines),
+            phase: egui::TouchPhase::Move,
+            modifiers: egui::Modifiers::NONE,
+            source: egui::MouseWheelSource::Wheel,
+        });
+        h.run_steps(2);
+    };
+    // one notch up, then two down
+    wheel(&mut h, 3.0);
+    assert!((h.state().volume - 0.55).abs() < 1e-9, "{}", h.state().volume);
+    wheel(&mut h, -6.0);
+    assert!((h.state().volume - 0.45).abs() < 1e-9, "{}", h.state().volume);
+    // half a notch does nothing until the other half comes
+    wheel(&mut h, 1.5);
+    assert!((h.state().volume - 0.45).abs() < 1e-9);
+    wheel(&mut h, 1.5);
+    assert!((h.state().volume - 0.5).abs() < 1e-9, "{}", h.state().volume);
 }
