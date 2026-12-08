@@ -16,6 +16,7 @@ src-tauri/src/*.rs         one module per area; each starts with a //! comment s
 tools/page-server.mjs      the page in a normal browser with a fake backend (see Checking)
 tools/screenshots.mjs      makes the README screenshots in docs/ (npm run screenshots -- <folder>)
 test/*.test.js             node:test unit tests for dist/js/lib
+test/ui/*.spec.mjs         Playwright smoke tests: the page in headless Edge with the fake backend
 ```
 
 ### Page modules (`dist/js/ui/`)
@@ -60,7 +61,7 @@ Buttons show their shortcut in their tooltip (`data-key` in `index.html`); keep 
 ## Checking a change
 
 ```
-npm run lint && npm test                       # page
+npm run lint && npm test && npm run test:ui    # page
 cd src-tauri && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
 npm run page -- "C:\path\to\videos"            # try the page at http://localhost:5173
 ```
@@ -69,7 +70,9 @@ npm run page -- "C:\path\to\videos"            # try the page at http://localhos
 list, and commands that need the real app return the fixed answers in `FAKE` in
 `tools/page-server.mjs` (add one there if a new command needs it). `--restarted` starts the page as
 if after a crash; `--delay 500` holds every answer that long, to see loading states; `--port`
-changes the port. Use it for UI work. Anything touching ffmpeg, files or
+changes the port. Use it for UI work. `npm run test:ui` runs the smoke tests in `test/ui` against it
+(headless, muted Edge; two short silent clips in `test/ui/media`); a UI change that adds or changes
+something a user does should add or update a test there. Anything touching ffmpeg, files or
 the window needs the real app: the PR's installer from CI. Tests don't run ffmpeg, so after
 changing export settings try a real export of each format.
 

@@ -7,3 +7,5 @@ installer/ffmpeg.exe
 *.pem
 installer/*.sig
 node_modules/
+test-results/
+playwright-report/

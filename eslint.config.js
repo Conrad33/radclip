@@ -9,8 +9,13 @@ export default [
     languageOptions: { sourceType: 'module', globals: globals.browser },
   },
   {
-    files: ['test/**/*.js', 'tools/**/*.mjs', 'eslint.config.js'],
+    files: ['test/**/*.js', 'test/**/*.mjs', 'tools/**/*.mjs', 'eslint.config.js', 'playwright.config.mjs'],
     languageOptions: { sourceType: 'module', globals: globals.node },
+  },
+  {
+    // UI tests: code passed to page.evaluate runs in the browser
+    files: ['test/ui/**/*.mjs'],
+    languageOptions: { globals: { ...globals.node, ...globals.browser } },
   },
   {
     rules: {
