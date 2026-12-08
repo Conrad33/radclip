@@ -33,7 +33,10 @@ pub struct Media {
 }
 
 enum Cmd {
-    Open { path: String, at: f64 },
+    Open {
+        path: String,
+        at: f64,
+    },
     Seek(f64),
     /// the frame before this time
     Back(f64),
@@ -95,7 +98,13 @@ pub struct Now {
 impl Engine {
     /// `wake` is called from the decoder thread when there's something new to show.
     pub fn new(wake: impl Fn() + Send + Sync + 'static) -> Engine {
-        let sh = Arc::new(Shared { st: Mutex::default(), cv: Condvar::new(), audio: Audio::start(), wake: Box::new(wake), gpu: Mutex::default() });
+        let sh = Arc::new(Shared {
+            st: Mutex::default(),
+            cv: Condvar::new(),
+            audio: Audio::start(),
+            wake: Box::new(wake),
+            gpu: Mutex::default(),
+        });
         let s2 = sh.clone();
         let _ = std::thread::Builder::new().name("decode".into()).spawn(move || Worker::new(s2).run());
         Engine { sh }
@@ -443,7 +452,13 @@ impl Worker {
             .iter()
             .map(|s| {
                 let b = input.base(*s);
-                Track { stream: *s, base: b, dec: Decoder::open(input.params(*s), b, Mode::One, None).ok(), swr: Resampler::new(), next: None }
+                Track {
+                    stream: *s,
+                    base: b,
+                    dec: Decoder::open(input.params(*s), b, Mode::One, None).ok(),
+                    swr: Resampler::new(),
+                    next: None,
+                }
             })
             .collect();
         let duration = input.duration;
@@ -512,18 +527,10 @@ impl Worker {
         // while stepping back the sound isn't needed, but it's only a little work
         let want_sound = !f.read_all && !f.tracks.is_empty() && f.queued < 64 << 20 && self.sh.audio.buffered() < 0.5;
         if want_video {
-            while let Some(frame) = f.video.receive() {
-                if self.frame(frame) {
-                    return true;
-                }
-                let Some(g) = &self.f else { return true };
-                // stop once enough is ready, or when the seek was replaced
-                if g.goal.is_none() && self.sh.lock().ahead() >= AHEAD {
-                    return true;
-                }
+            if let Some(frame) = f.video.receive() {
+                self.frame(frame);
                 return true;
             }
-            let Some(f) = &mut self.f else { return true };
             if let Some(p) = f.queue.pop_front() {
                 f.queued -= p.size();
                 // frames nothing else needs can be skipped until the goal is near
@@ -588,10 +595,10 @@ impl Worker {
         f.drain_sound(i, &self.sh.audio);
     }
 
-    /// Takes a decoded frame. True when the decoder was replaced and must start over.
-    fn frame(&mut self, av: AvFrame) -> bool {
-        let Some(up) = self.uploader() else { return false };
-        let Some(f) = &mut self.f else { return false };
+    /// Takes a decoded frame.
+    fn frame(&mut self, av: AvFrame) {
+        let Some(up) = self.uploader() else { return };
+        let Some(f) = &mut self.f else { return };
         if f.video.mode == Mode::Card && !av.on_card() {
             // the card can't decode this after all, and FFmpeg fell back to one CPU thread: use them all
             let t = av.pts().map_or(0.0, |p| p as f64 * f.base - f.input.origin);
@@ -613,13 +620,13 @@ impl Worker {
                 if !had_goal {
                     self.sh.audio.hold(false);
                 }
-                return true;
+                return;
             }
         }
         let t = av.pts().map_or(f.done_to.max(0.0) + f.fd, |p| p as f64 * f.base - f.input.origin);
         let dur = if av.duration() > 0 { av.duration() as f64 * f.base } else { f.fd };
         if t <= f.done_to + EPS {
-            return false;
+            return;
         }
         let (turns, sar) = (f.turns, f.sar);
         let put = |av: &AvFrame, t, dur| av.upload(&up, t, dur, turns, sar).ok().map(Arc::new);
@@ -630,14 +637,14 @@ impl Worker {
                 if running && t + dur < now - 0.05 && f.late < 10 {
                     f.late += 1;
                     f.done_to = t;
-                    return false;
+                    return;
                 }
                 f.late = 0;
-                let Some(x) = put(&av, t, dur) else { return false };
+                let Some(x) = put(&av, t, dur) else { return };
                 f.done_to = t;
                 let mut st = self.sh.lock();
                 if matches!(st.cmd, Some(Cmd::Open { .. })) {
-                    return false;
+                    return;
                 }
                 st.frames.push_back(x);
                 if let Some(m) = &mut st.media {
@@ -668,7 +675,7 @@ impl Worker {
                         }
                     }
                     f.held = Some((av, t, dur));
-                    return false;
+                    return;
                 }
                 // past the goal with nothing before it: the seek landed too late, so reach further back
                 if f.held.is_none() && t > aim + EPS && aim > 0.0 && f.reach < aim.max(1.0) {
@@ -676,7 +683,7 @@ impl Worker {
                     f.input.seek((aim - f.reach).max(0.0));
                     f.restart(goal);
                     self.sh.audio.seek(aim, f.tracks.len());
-                    return true;
+                    return;
                 }
                 let mut frames = std::mem::take(&mut f.ring);
                 if frames.is_empty() {
@@ -690,7 +697,6 @@ impl Worker {
                 self.reached(frames, cur, av.on_card());
             }
         }
-        false
     }
 
     /// A seek's frames are ready.

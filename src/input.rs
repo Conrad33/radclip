@@ -49,7 +49,9 @@ impl App {
         match self.hot {
             Some(Id::Mb | Id::Search) => Cursor::Text,
             Some(Id::Prog) if self.drag.is_none() && self.mouse.is_some_and(|m| self.edge_at(m.0).is_some()) => Cursor::Sideways,
-            None | Some(Id::Video | Id::Panel | Id::Title | Id::Min | Id::Max | Id::Close | Id::Hint(_) | Id::Backdrop | Id::Bar) => Cursor::Arrow,
+            None | Some(Id::Video | Id::Panel | Id::Title | Id::Min | Id::Max | Id::Close | Id::Hint(_) | Id::Backdrop | Id::Bar) => {
+                Cursor::Arrow
+            }
             _ => Cursor::Hand,
         }
     }
@@ -126,7 +128,7 @@ impl App {
     fn drag_edge(&mut self, w: Edge, x: f32) {
         let t = self.frac(x) * self.dur();
         (self.clip.s, self.clip.e) = lr::drag_edge((self.clip.s, self.clip.e), w, t, self.dur(), self.fd());
-        self.to_form();
+        self.back_to_form();
         self.scrub_to(if w == Edge::Start { self.clip.s } else { self.clip.e });
     }
     fn drag_volume(&mut self, x: f32) {
@@ -234,7 +236,8 @@ impl App {
                 Open::Settings | Open::Side => self.show(Open::None),
                 _ => self.toggle(),
             },
-            Id::Panel | Id::Title | Id::Prog | Id::Volume | Id::FrameBack | Id::FrameNext | Id::Hint(_) | Id::Bar | Id::Mb | Id::Search => {}
+            Id::Panel | Id::Title | Id::Prog | Id::Volume | Id::FrameBack | Id::FrameNext | Id::Hint(_) | Id::Bar | Id::Mb | Id::Search => {
+            }
             Id::Min => self.reqs.push(Req::Minimize),
             Id::Max => self.reqs.push(Req::ToggleMax),
             Id::Close => self.reqs.push(Req::Close),
@@ -276,11 +279,11 @@ impl App {
             Id::Mode => self.flip_custom(),
             Id::Res(h) => {
                 self.clip.res = Some(h);
-                self.to_form();
+                self.back_to_form();
             }
             Id::Fps(f) => {
                 self.clip.fps = Some(f);
-                self.to_form();
+                self.back_to_form();
             }
             Id::ClipTrack(i) => {
                 let now = self.clip_tracks();
@@ -307,7 +310,7 @@ impl App {
             }
             Id::NewClip => {
                 if self.cur().is_some_and(|f| f.path == self.clip.file) {
-                    self.to_form();
+                    self.back_to_form();
                 } else {
                     self.show(Open::None);
                     self.show(Open::Clip);
@@ -426,14 +429,24 @@ impl App {
         let it = |label, act| CtxItem { label, key: "", check: None, off: false, act };
         let line = || it("", Do::Line);
         let file = |f: &pl::VideoFile| {
-            [it("Show in folder", Do::Show(f.path.clone())), it("Copy file", Do::CopyFile(f.path.clone())), it("Copy file path", Do::CopyPath(f.path.clone()))]
+            [
+                it("Show in folder", Do::Show(f.path.clone())),
+                it("Copy file", Do::CopyFile(f.path.clone())),
+                it("Copy file path", Do::CopyPath(f.path.clone())),
+            ]
         };
         let items = match self.hot {
             Some(id @ (Id::Mb | Id::Search)) => {
                 self.field = Some(if id == Id::Mb { Field::Mb } else { Field::Search });
                 let (none, empty) = self.edit().map_or((true, true), |e| (e.selected().is_empty(), e.is_empty()));
                 let t = |label, key, off, act| CtxItem { label, key, check: None, off, act };
-                vec![t("Cut", "Ctrl+X", none, Do::Cut), t("Copy", "Ctrl+C", none, Do::Copy), t("Paste", "Ctrl+V", false, Do::Paste), line(), t("Select all", "Ctrl+A", empty, Do::SelectAll)]
+                vec![
+                    t("Cut", "Ctrl+X", none, Do::Cut),
+                    t("Copy", "Ctrl+C", none, Do::Copy),
+                    t("Paste", "Ctrl+V", false, Do::Paste),
+                    line(),
+                    t("Select all", "Ctrl+A", empty, Do::SelectAll),
+                ]
             }
             Some(Id::Item(i)) if i < self.files.len() => {
                 let mut v = vec![it("Play", Do::Play(i)), line()];
@@ -515,7 +528,8 @@ impl App {
     }
 
     pub fn paste(&mut self, s: &str) {
-        let s: String = if self.field == Some(Field::Mb) { s.chars().filter(|c| c.is_ascii_digit() || ".,".contains(*c)).collect() } else { s.into() };
+        let s: String =
+            if self.field == Some(Field::Mb) { s.chars().filter(|c| c.is_ascii_digit() || ".,".contains(*c)).collect() } else { s.into() };
         if let Some(e) = self.edit() {
             e.put(&s);
             self.edited();
@@ -687,9 +701,11 @@ impl App {
     pub fn load_sheet(&mut self) {
         let (Some(f), Some(m)) = (self.cur(), &self.media) else { return };
         let (p, d, (w, h)) = (f.path.clone(), m.duration, m.size);
-        self.spawn(move || match thumbs::timeline(&p, d, w, h).and_then(|t| load_image(&t.sheet).map(|i| (t, i)).map_err(|e| e.message())) {
-            Ok((t, px)) => Msg::Sheet(p, t, px),
-            Err(_) => Msg::Path(String::new()),
+        self.spawn(move || {
+            match thumbs::timeline(&p, d, w, h).and_then(|t| load_image(&t.sheet).map(|i| (t, i)).map_err(|e| e.message())) {
+                Ok((t, px)) => Msg::Sheet(p, t, px),
+                Err(_) => Msg::Path(String::new()),
+            }
         });
     }
 
@@ -703,10 +719,13 @@ impl App {
         let most = if side { std::thread::available_parallelism().map_or(2, |n| (n.get() / 2).clamp(2, 6)) } else { 1 };
         while self.thumb_jobs < most {
             let t = &self.thumbs;
-            let no_picture = |p: &&String| t.get(*p).is_none_or(|x| !x.loading && !x.bad && x.img.is_none() && (!x.known || x.path.is_some()));
+            let no_picture =
+                |p: &&String| t.get(*p).is_none_or(|x| !x.loading && !x.bad && x.img.is_none() && (!x.known || x.path.is_some()));
             let picked = self.visible.iter().find(no_picture).cloned().map(|p| (p, true)).or_else(|| {
                 let near = pl::nearest_first(self.idx.unwrap_or(0), self.files.len().min(4000));
-                near.filter_map(|i| self.files.get(i)).find(|f| t.get(&f.path).is_none_or(|x| !x.known && !x.loading)).map(|f| (f.path.clone(), false))
+                near.filter_map(|i| self.files.get(i))
+                    .find(|f| t.get(&f.path).is_none_or(|x| !x.known && !x.loading))
+                    .map(|f| (f.path.clone(), false))
             });
             let Some((p, picture)) = picked else { return };
             let x = self.thumbs.entry(p.clone()).or_default();
@@ -747,6 +766,6 @@ pub fn tip_spot(b: Rect, (w, h): (f32, f32), (ww, _): (f32, f32)) -> Rect {
 }
 
 /// How long a "Copied" label stays.
-pub fn copied_until() -> Option<Instant> {
-    Some(Instant::now() + Duration::from_secs(2))
+pub fn copied_until() -> Instant {
+    Instant::now() + Duration::from_secs(2)
 }

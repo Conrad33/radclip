@@ -239,7 +239,7 @@ impl Gfx {
     }
 
     pub fn end(&mut self) -> Result<()> {
-        if self.frame % 64 == 0 {
+        if self.frame.is_multiple_of(64) {
             let f = self.frame;
             self.laid.retain(|_, l| f.wrapping_sub(l.used) < 120);
         }
@@ -357,7 +357,8 @@ impl Gfx {
         let family = if t.mono { &mono } else { &self.family };
         // SAFETY: COM calls on live objects.
         unsafe {
-            let f = self.write.CreateTextFormat(family, None, weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, t.size, w!(""))?;
+            let f =
+                self.write.CreateTextFormat(family, None, weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, t.size, w!(""))?;
             if t.lead > 0.0 {
                 f.SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, t.size * t.lead, t.size * t.lead * 0.78)?;
             }
@@ -472,7 +473,12 @@ impl Gfx {
             return None;
         }
         // SAFETY: the pixels are w×h×4 bytes, checked above.
-        unsafe { self.c.CreateBitmap(D2D_SIZE_U { width: p.w, height: p.h }, Some(p.data.as_ptr().cast()), p.w * 4, &raw const props).ok().map(Rc::new) }
+        unsafe {
+            self.c
+                .CreateBitmap(D2D_SIZE_U { width: p.w, height: p.h }, Some(p.data.as_ptr().cast()), p.w * 4, &raw const props)
+                .ok()
+                .map(Rc::new)
+        }
     }
 
     /// Draws part of an image (in its own pixels) into a rounded box.
@@ -661,7 +667,12 @@ pub fn load_image(path: &str) -> Result<Pixels> {
     // SAFETY: the buffer is the size CopyPixels is told.
     unsafe {
         let f = wic()?;
-        let d = f.CreateDecoderFromFilename(&HSTRING::from(path), None, windows::Win32::Foundation::GENERIC_READ, WICDecodeMetadataCacheOnDemand)?;
+        let d = f.CreateDecoderFromFilename(
+            &HSTRING::from(path),
+            None,
+            windows::Win32::Foundation::GENERIC_READ,
+            WICDecodeMetadataCacheOnDemand,
+        )?;
         let c = f.CreateFormatConverter()?;
         c.Initialize(&d.GetFrame(0)?, &GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom)?;
         let (mut w, mut h) = (0, 0);
@@ -680,7 +691,7 @@ pub fn png(p: &Pixels) -> Result<Vec<u8>> {
     // SAFETY: COM calls on objects made here; the stream is read back at its own length.
     unsafe {
         let f = wic()?;
-        let s = CreateStreamOnHGlobal(Default::default(), true)?;
+        let s = CreateStreamOnHGlobal(windows::Win32::Foundation::HGLOBAL::default(), true)?;
         let e = f.CreateEncoder(&GUID_ContainerFormatPng, std::ptr::null())?;
         e.Initialize(&s, WICBitmapEncoderNoCache)?;
         let mut fr = None;

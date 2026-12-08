@@ -196,11 +196,8 @@ impl Uploader {
                 let mut t = None;
                 self.gpu.dev.CreateTexture2D(&desc(d.Width, d.Height, d.Format, D3D11_BIND_SHADER_RESOURCE), None, Some(&raw mut t))?;
                 let t = t.ok_or_else(windows::core::Error::empty)?;
-                let (y, uv) = if deep {
-                    (DXGI_FORMAT_R16_UNORM, DXGI_FORMAT_R16G16_UNORM)
-                } else {
-                    (DXGI_FORMAT_R8_UNORM, DXGI_FORMAT_R8G8_UNORM)
-                };
+                let (y, uv) =
+                    if deep { (DXGI_FORMAT_R16_UNORM, DXGI_FORMAT_R16G16_UNORM) } else { (DXGI_FORMAT_R8_UNORM, DXGI_FORMAT_R8G8_UNORM) };
                 let s = [Some(self.view(&t, y)?), Some(self.view(&t, uv)?), None];
                 (t, s)
             };
@@ -389,7 +386,11 @@ impl Renderer {
                 Some(s.GetFrameLatencyWaitableObject()).filter(|h| !h.is_invalid())
             });
             let mut vs = None;
-            gpu.dev.CreateVertexShader(&shader(include_bytes!(concat!(env!("OUT_DIR"), "/vs.cso")), "vs", "vs_4_0"), None, Some(&raw mut vs))?;
+            gpu.dev.CreateVertexShader(
+                &shader(include_bytes!(concat!(env!("OUT_DIR"), "/vs.cso")), "vs", "vs_4_0"),
+                None,
+                Some(&raw mut vs),
+            )?;
             let pixel = |cso: &[u8], entry| {
                 let mut ps = None;
                 gpu.dev.CreatePixelShader(&shader(cso, entry, "ps_4_0"), None, Some(&raw mut ps))?;
@@ -508,13 +509,14 @@ impl Renderer {
             }
         }
         let rtv = self.rtv.as_ref().ok_or_else(windows::core::Error::empty)?;
-        match frame {
-            Some(f) => self.pass(rtv, true, (at.0 as f32, at.1 as f32, at.2 as f32, at.3 as f32), 0, &f.constants(), &f.planes.srv),
+        if let Some(f) = frame {
+            self.pass(rtv, true, (at.0 as f32, at.1 as f32, at.2 as f32, at.3 as f32), 0, &f.constants(), &f.planes.srv);
+        } else {
             // SAFETY: COM calls on live objects.
-            None => unsafe {
+            unsafe {
                 self.gpu.ctx.OMSetRenderTargets(Some(&[Some(rtv.clone())]), None);
                 self.gpu.ctx.ClearRenderTargetView(rtv, &[0.0, 0.0, 0.0, 1.0]);
-            },
+            }
         }
         Ok(())
     }

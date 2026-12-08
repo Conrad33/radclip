@@ -66,7 +66,15 @@ mod tests {
         assert_eq!([(1.0, 1), (1.0, -1), (2.0, 1), (0.25, -1), (1.1, 1)].map(|(r, d)| step_rate(r, d)), [1.25, 0.75, 2.0, 0.25, 1.25]);
         assert_eq!([rate_label(1.0), rate_label(1.5)], ["Normal", "1.5×"]);
         assert_eq!([seek_text(5.0), seek_text(-10.0)], ["+5 s", "−10 s"]);
-        assert_eq!([seek_limit(-3., 60., None), seek_limit(70., 60., None), seek_limit(5., 60., Some((10., 20.))), seek_limit(25., 60., Some((10., 20.)))], [0., 60., 10., 20.]);
+        assert_eq!(
+            [
+                seek_limit(-3., 60., None),
+                seek_limit(70., 60., None),
+                seek_limit(5., 60., Some((10., 20.))),
+                seek_limit(25., 60., Some((10., 20.)))
+            ],
+            [0., 60., 10., 20.]
+        );
     }
 
     #[test]

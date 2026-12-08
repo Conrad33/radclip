@@ -102,7 +102,10 @@ mod tests {
         assert_eq!(play_tracks(Some(&[0, 1]), 2, 2, &[0]), [0, 1]);
         assert_eq!(play_tracks(Some(&[0, 1]), 2, 3, &[0]), [0]);
         assert_eq!(play_tracks(Some(&[]), 2, 2, &[0]), [0]);
-        assert_eq!((pick_track(&[0], 1), pick_track(&[2], 0), pick_track(&[0, 1], 0), pick_track(&[1], 1)), (vec![0, 1], vec![0, 2], vec![1], vec![1]));
+        assert_eq!(
+            (pick_track(&[0], 1), pick_track(&[2], 0), pick_track(&[0, 1], 0), pick_track(&[1], 1)),
+            (vec![0, 1], vec![0, 2], vec![1], vec![1])
+        );
         assert_eq!((toggle_track(&[0, 2], 2, true), toggle_track(&[0], 0, false)), (vec![0, 2], vec![]));
     }
 

@@ -335,7 +335,8 @@ impl Host {
 
     /// The graphics device was lost (a driver update or reset): make a new one and pick up from here.
     fn recover(&mut self, e: &Error) {
-        let lost = [DXGI_ERROR_DEVICE_REMOVED, DXGI_ERROR_DEVICE_RESET].contains(&e.code()) || self.rend.as_ref().is_none_or(|r| r.gpu.lost());
+        let lost =
+            [DXGI_ERROR_DEVICE_REMOVED, DXGI_ERROR_DEVICE_RESET].contains(&e.code()) || self.rend.as_ref().is_none_or(|r| r.gpu.lost());
         if !lost {
             // a one-off failure (the window is being resized): just draw again
             self.app.dirty = true;
@@ -575,7 +576,11 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
             });
         }
         WM_NCMOUSELEAVE => {
-            with(|h| if !h.tracking { h.app.mouse_leave() });
+            with(|h| {
+                if !h.tracking {
+                    h.app.mouse_leave();
+                }
+            });
         }
         WM_NCLBUTTONDOWN | WM_NCLBUTTONDBLCLK if w.0 as u32 == HTMAXBUTTON => return done,
         WM_NCLBUTTONUP if w.0 as u32 == HTMAXBUTTON => {
@@ -589,7 +594,12 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
         WM_MOUSEMOVE => {
             with(|h| {
                 if !h.tracking {
-                    let mut t = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: hwnd, dwHoverTime: 0 };
+                    let mut t = TRACKMOUSEEVENT {
+                        cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                        dwFlags: TME_LEAVE,
+                        hwndTrack: hwnd,
+                        dwHoverTime: 0,
+                    };
                     h.tracking = TrackMouseEvent(&raw mut t).is_ok();
                 }
                 let (x, y) = h.at(l);
@@ -653,7 +663,11 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
             }
         }
         WM_KEYUP => {
-            with(|h| if h.step_key == w.0 as u16 { h.app.hold_end() });
+            with(|h| {
+                if h.step_key == w.0 as u16 {
+                    h.app.hold_end();
+                }
+            });
         }
         WM_CHAR => {
             with(|h| {
@@ -781,7 +795,11 @@ unsafe fn request(hwnd: HWND, r: Req) {
         Req::CopyText(s, tell) => {
             let t: Vec<u8> = wide(&s).iter().flat_map(|c| c.to_le_bytes()).collect();
             let ok = clipboard(hwnd, &[(CF_UNICODETEXT.0.into(), t)]).is_ok();
-            with(|h| if ok && h.app.about.diag { h.app.about.copied = copied_until() });
+            with(|h| {
+                if ok && h.app.about.diag {
+                    h.app.about.copied = Some(copied_until());
+                }
+            });
             if tell || !ok {
                 say(if ok { "Copied" } else { "Couldn't copy" }.into());
             }
@@ -790,7 +808,7 @@ unsafe fn request(hwnd: HWND, r: Req) {
             let ok = copy_file(hwnd, &p).is_ok();
             let clip = with(|h| h.app.clip.done && h.app.clip.last.as_ref().is_some_and(|c| c.path == p)).unwrap_or(false);
             if ok && clip {
-                with(|h| h.app.clip.copied = copied_until());
+                with(|h| h.app.clip.copied = Some(copied_until()));
             } else {
                 say(if ok { "Copied" } else { "Couldn't copy the file" }.into());
             }
@@ -829,7 +847,10 @@ unsafe fn pick(hwnd: HWND, folder: bool) -> Option<String> {
     if folder {
         d.SetOptions(o | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM).ok()?;
     } else {
-        let f = [COMDLG_FILTERSPEC { pszName: w!("Videos"), pszSpec: w!("*.mp4;*.m4v;*.mkv;*.webm;*.mov;*.ogv") }, COMDLG_FILTERSPEC { pszName: w!("All files"), pszSpec: w!("*.*") }];
+        let f = [
+            COMDLG_FILTERSPEC { pszName: w!("Videos"), pszSpec: w!("*.mp4;*.m4v;*.mkv;*.webm;*.mov;*.ogv") },
+            COMDLG_FILTERSPEC { pszName: w!("All files"), pszSpec: w!("*.*") },
+        ];
         d.SetOptions(o | FOS_FORCEFILESYSTEM).ok()?;
         d.SetFileTypes(&f).ok()?;
     }
@@ -923,7 +944,13 @@ unsafe fn clipboard_text(hwnd: HWND) -> Option<String> {
 struct Drop;
 
 unsafe fn dropped(d: Ref<IDataObject>) -> Option<String> {
-    let f = FORMATETC { cfFormat: CF_HDROP.0, ptd: std::ptr::null_mut(), dwAspect: DVASPECT_CONTENT.0, lindex: -1, tymed: TYMED_HGLOBAL.0 as u32 };
+    let f = FORMATETC {
+        cfFormat: CF_HDROP.0,
+        ptd: std::ptr::null_mut(),
+        dwAspect: DVASPECT_CONTENT.0,
+        lindex: -1,
+        tymed: TYMED_HGLOBAL.0 as u32,
+    };
     let mut m = d.as_ref()?.GetData(&raw const f).ok()?;
     let h = HDROP(m.u.hGlobal.0);
     let mut b = vec![0u16; DragQueryFileW(h, 0, None) as usize + 1];
@@ -968,4 +995,3 @@ impl IDropTarget_Impl for Drop_Impl {
         Ok(())
     }
 }
-

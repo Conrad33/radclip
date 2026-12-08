@@ -62,7 +62,10 @@ pub fn tiles(o: &Tiles) -> [(String, &'static str); 6] {
 /// An audio track's row: its name (or Track n) and codec · kHz · channels.
 pub fn audio_row(t: &TrackInfo, i: usize) -> (String, String) {
     let d = [Some(t.codec.clone()).filter(|c| !c.is_empty()), khz(t.sample_rate), chans(t.channels)];
-    (t.name.clone().filter(|n| !n.is_empty()).unwrap_or_else(|| format!("Track {}", i + 1)), d.into_iter().flatten().collect::<Vec<_>>().join(" · "))
+    (
+        t.name.clone().filter(|n| !n.is_empty()).unwrap_or_else(|| format!("Track {}", i + 1)),
+        d.into_iter().flatten().collect::<Vec<_>>().join(" · "),
+    )
 }
 
 /// Frame 1,234 of 5,678.
@@ -84,7 +87,15 @@ mod tests {
 
     #[test]
     fn tile_text() {
-        let mut o = Tiles { height: 1080, fps: 59.94, codec: Some("H.264 (AVC)"), dur: 60., file_size: 75_000_000, container: "MPEG-4".into(), ft: None };
+        let mut o = Tiles {
+            height: 1080,
+            fps: 59.94,
+            codec: Some("H.264 (AVC)"),
+            dur: 60.,
+            file_size: 75_000_000,
+            container: "MPEG-4".into(),
+            ft: None,
+        };
         assert_eq!(tiles(&o).map(|t| t.0), ["1080p60", "H.264", "10.0", "1:00", "75.0 MB", "MPEG-4"]);
         let ft = crate::logic::frames::tests::dropping(400, 10);
         o.ft = Some(&ft);

@@ -1,2 +1,0 @@
-# names clippy should not ask to put in backticks in doc comments
-doc-valid-idents = ["WebView2", ".."]

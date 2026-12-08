@@ -5,9 +5,9 @@
 //! instead of looping.
 
 use serde::{Deserialize, Serialize};
-use std::path::{Path, PathBuf};
 use std::ffi::c_void;
 use std::os::windows::io::AsRawHandle;
+use std::path::{Path, PathBuf};
 use std::sync::{Condvar, Mutex, OnceLock};
 use std::time::{Duration, SystemTime};
 use windows::core::{w, PCWSTR};
@@ -151,7 +151,7 @@ impl State {
 The installer starts the new version with no arguments, so where playback was is left in a file
 that the new version reads and removes as it starts. One older than ten minutes is from an update
 that never got as far as starting the new version, and is ignored. */
-const AFTER_UPDATE_MAX_AGE: Duration = Duration::from_secs(600);
+const AFTER_UPDATE_MAX_AGE: Duration = Duration::from_mins(10);
 
 fn after_update_path() -> PathBuf {
     crash_dir().with_file_name("resume-after-update.json")
@@ -355,7 +355,7 @@ fn fail(report: Report, cause: Cause, info: usize) -> ! {
         }
     }
     loop {
-        std::thread::sleep(Duration::from_secs(60));
+        std::thread::sleep(Duration::from_mins(1));
     }
 }
 
@@ -458,7 +458,12 @@ fn handle(f: &Failure) {
     } else {
         // SAFETY: plain calls with constant strings.
         let open = unsafe {
-            MessageBoxW(None, w!("RadClip stopped working. Open the crash logs?"), w!("RadClip"), MB_YESNO | MB_ICONERROR | MB_SETFOREGROUND)
+            MessageBoxW(
+                None,
+                w!("RadClip stopped working. Open the crash logs?"),
+                w!("RadClip"),
+                MB_YESNO | MB_ICONERROR | MB_SETFOREGROUND,
+            )
         };
         if open == IDYES {
             let _ = open_folder();

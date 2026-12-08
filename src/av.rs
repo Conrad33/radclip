@@ -98,10 +98,8 @@ impl Input {
             let streams = me.streams();
             let is = |s: &*mut AVStream, t| (*(**s).codecpar).codec_type == t;
             let cover = AV_DISPOSITION_ATTACHED_PIC as c_int;
-            let video = streams
-                .iter()
-                .position(|s| is(s, AVMEDIA_TYPE_VIDEO) && (**s).disposition & cover == 0)
-                .ok_or("No video in this file")?;
+            let video =
+                streams.iter().position(|s| is(s, AVMEDIA_TYPE_VIDEO) && (**s).disposition & cover == 0).ok_or("No video in this file")?;
             let audio = (0..streams.len()).filter(|i| is(&streams[*i], AVMEDIA_TYPE_AUDIO)).collect();
             for (i, s) in streams.iter().enumerate() {
                 if i != video && !is(s, AVMEDIA_TYPE_AUDIO) {
@@ -204,7 +202,12 @@ impl Input {
 unsafe fn complete(s: *mut AVStream) -> bool {
     let p = &*(*s).codecpar;
     match p.codec_type {
-        AVMEDIA_TYPE_VIDEO => p.codec_id != AV_CODEC_ID_NONE && p.width > 0 && p.height > 0 && (p.extradata_size > 0 || !matches!(p.codec_id, AV_CODEC_ID_H264 | AV_CODEC_ID_HEVC)),
+        AVMEDIA_TYPE_VIDEO => {
+            p.codec_id != AV_CODEC_ID_NONE
+                && p.width > 0
+                && p.height > 0
+                && (p.extradata_size > 0 || !matches!(p.codec_id, AV_CODEC_ID_H264 | AV_CODEC_ID_HEVC))
+        }
         AVMEDIA_TYPE_AUDIO => p.codec_id != AV_CODEC_ID_NONE && p.sample_rate > 0 && p.ch_layout.nb_channels > 0,
         _ => true,
     }
@@ -300,7 +303,10 @@ impl Decoder {
                 Mode::Card => {
                     let gpu = gpu.ok_or("No graphics card")?;
                     gpu.dev.cast::<ID3D11VideoDevice>().map_err(|e| e.message())?;
-                    let offered = (0..).map(|i| avcodec_get_hw_config(codec, i)).take_while(|h| !h.is_null()).any(|h| (*h).device_type == AV_HWDEVICE_TYPE_D3D11VA);
+                    let offered = (0..64)
+                        .map(|i| avcodec_get_hw_config(codec, i))
+                        .take_while(|h| !h.is_null())
+                        .any(|h| (*h).device_type == AV_HWDEVICE_TYPE_D3D11VA);
                     if !offered {
                         return Err("Not decoded by graphics cards".into());
                     }
@@ -435,7 +441,8 @@ impl AvFrame {
             let (fw, fh) = (f.width as u32, f.height as u32);
             let plane = |i: usize, w, h| PlaneData { ptr: f.data[i], stride: f.linesize[i] as u32, w, h };
             let (uw, uh) = (fw.div_ceil(cw), fh.div_ceil(ch));
-            up.planar([plane(0, fw, fh), plane(1, uw, uh), plane(2, uw, uh)], depth, pts, dur, look((cl, ct, w, h))).map_err(|e| e.message())
+            up.planar([plane(0, fw, fh), plane(1, uw, uh), plane(2, uw, uh)], depth, pts, dur, look((cl, ct, w, h)))
+                .map_err(|e| e.message())
         }
     }
 
@@ -445,7 +452,18 @@ impl AvFrame {
         // alive by FFmpeg's buffer reference.
         unsafe {
             let f = &*self.0;
-            let sws = sws_getContext(f.width, f.height, f.format, f.width, f.height, AV_PIX_FMT_YUV444P, SWS_POINT as c_int, null_mut(), null_mut(), null());
+            let sws = sws_getContext(
+                f.width,
+                f.height,
+                f.format,
+                f.width,
+                f.height,
+                AV_PIX_FMT_YUV444P,
+                SWS_POINT as c_int,
+                null_mut(),
+                null_mut(),
+                null(),
+            );
             if sws.is_null() {
                 return Err("This format isn't supported".into());
             }
@@ -502,7 +520,17 @@ impl Resampler {
                     av_channel_layout_default(&raw mut src, f.ch_layout.nb_channels);
                 }
                 let rate = crate::audio::RATE as c_int;
-                swr_alloc_set_opts2(&raw mut self.swr, &raw const stereo, AV_SAMPLE_FMT_FLT, rate, &raw const src, f.format, f.sample_rate, 0, null_mut());
+                swr_alloc_set_opts2(
+                    &raw mut self.swr,
+                    &raw const stereo,
+                    AV_SAMPLE_FMT_FLT,
+                    rate,
+                    &raw const src,
+                    f.format,
+                    f.sample_rate,
+                    0,
+                    null_mut(),
+                );
                 if self.swr.is_null() || swr_init(self.swr) < 0 {
                     return;
                 }

@@ -61,6 +61,18 @@ struct_excessive_bools = "allow"
 fn_params_excessive_bools = "allow"
 wildcard_imports = "allow"
 unreadable_literal = "allow"
+# Product and file names in comments don't need backticks.
+doc_markdown = "allow"
+# FFmpeg hands out typed memory as byte pointers.
+cast_ptr_alignment = "allow"
+# From the windows crate's implement macro.
+inline_always = "allow"
+ref_as_ptr = "allow"
+items_after_statements = "allow"
+missing_const_for_thread_local = "allow"
+
+[profile.dev.package."*"]
+opt-level = 2
 
 [profile.release]
 opt-level = 2

@@ -124,8 +124,14 @@ pub enum Req {
     Title(String),
     PickFile,
     PickFolder,
-    SaveClip { from: String, to: String, gif: bool },
-    SaveFrame { to: String },
+    SaveClip {
+        from: String,
+        to: String,
+        gif: bool,
+    },
+    SaveFrame {
+        to: String,
+    },
     CopyFrame,
     CopyText(String, bool),
     CopyFile(String),
@@ -260,7 +266,7 @@ pub enum Msg {
     Probe(String, Result<Probe, String>),
     Thumb(String, thumbs::ListThumb, Option<Pixels>),
     Sheet(String, Thumbs, Pixels),
-    Encoders(Encoders),
+    Encoders(Box<Encoders>),
     Progress(f64),
     Exported(Result<ClipDone, String>),
     Update(Result<Option<UpdateInfo>, String>, bool),
@@ -413,7 +419,7 @@ pub struct App {
     pub moving: bool,
 }
 
-const NEVER: Duration = Duration::from_secs(3600);
+const NEVER: Duration = Duration::from_hours(1);
 
 impl App {
     pub fn new(engine: Engine, wake: Arc<dyn Fn() + Send + Sync>) -> App {
@@ -554,7 +560,11 @@ impl App {
             let buttons = vec![("Send", SnackDo::Send), ("Don't send", SnackDo::DontSend)];
             Snack { text: format!("{what}. Send crash reports?"), buttons, until: None }
         } else {
-            Snack { text: what.into(), buttons: vec![("Open crash logs", SnackDo::Logs)], until: Some(Instant::now() + Duration::from_secs(10)) }
+            Snack {
+                text: what.into(),
+                buttons: vec![("Open crash logs", SnackDo::Logs)],
+                until: Some(Instant::now() + Duration::from_secs(10)),
+            }
         });
     }
 
@@ -916,7 +926,11 @@ impl App {
         self.idle_at = Some(Instant::now() + Duration::from_millis(2500));
     }
     fn may_idle(&self) -> bool {
-        self.playing && self.drag.is_none() && !matches!(self.open, Open::Settings | Open::Clip | Open::Info) && self.ctx.is_none() && !self.about.open
+        self.playing
+            && self.drag.is_none()
+            && !matches!(self.open, Open::Settings | Open::Clip | Open::Info)
+            && self.ctx.is_none()
+            && !self.about.open
     }
 
     // ---------- next and previous ----------
@@ -1092,7 +1106,7 @@ impl App {
         self.dirty = true;
     }
 
-    pub fn to_form(&mut self) {
+    pub fn back_to_form(&mut self) {
         self.clip.done = false;
         self.clip.err.clear();
         self.dirty = true;
@@ -1143,7 +1157,7 @@ impl App {
             self.show(Open::Clip);
         }
         (self.clip.s, self.clip.e) = lr::set_edge((self.clip.s, self.clip.e), which, t, self.dur());
-        self.to_form();
+        self.back_to_form();
         self.say(format!("{} {}", if which == Edge::Start { "Start" } else { "End" }, lf::fmt3(t)));
     }
 
@@ -1151,7 +1165,7 @@ impl App {
         self.enc_at = None;
         if self.enc.is_none() && !self.enc_loading {
             self.enc_loading = true;
-            self.spawn(|| Msg::Encoders(crate::encoders::detect()));
+            self.spawn(|| Msg::Encoders(Box::new(crate::encoders::detect())));
         }
     }
     pub fn no_ffmpeg(&self) -> bool {
@@ -1228,7 +1242,8 @@ impl App {
         self.dirty = true;
     }
     fn upd_stat(&mut self) {
-        self.about.stat = self.about.upd.as_ref().map_or_else(Default::default, |u| (format!("Version {} is available", u.version), String::new()));
+        self.about.stat =
+            self.about.upd.as_ref().map_or_else(Default::default, |u| (format!("Version {} is available", u.version), String::new()));
     }
     pub fn check_update(&mut self, manual: bool) {
         self.upd_at = None;
@@ -1508,7 +1523,7 @@ impl App {
                 }
             }
             Msg::Sheet(p, t, px) if here(self, &p) => self.fresh.push((Fresh::Sheet(t), px)),
-            Msg::Encoders(e) => (self.enc, self.enc_loading) = (Some(e), false),
+            Msg::Encoders(e) => (self.enc, self.enc_loading) = (Some(*e), false),
             Msg::Progress(p) => self.clip.pct = p,
             Msg::Exported(r) => self.exported(r),
             Msg::Update(r, manual) => self.updated(r, manual),

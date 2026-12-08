@@ -1,12 +1,12 @@
 # cargo-deny: known vulnerabilities, licences compatible with the app's MIT licence (ffmpeg, the only
-# GPL part, ships as a separate exe and isn't a crate), and crates only from crates.io. Run `cargo deny check` in src-tauri.
+# GPL part, ships as a separate exe and isn't a crate), and crates only from crates.io. Run `cargo deny check` here.
 
 [graph]
 targets = ["x86_64-pc-windows-msvc"]
 all-features = false
 
 [advisories]
-# unmaintained crates deep in Tauri's tree are reported but don't fail the build; vulnerabilities do
+# unmaintained crates deep in the tree are reported but don't fail the build; vulnerabilities do
 unmaintained = "none"
 ignore = [
     # curve25519-dalek's AVX-512 bug only exists in nightly builds (4.x picks that backend only on nightly);

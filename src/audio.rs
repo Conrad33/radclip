@@ -386,14 +386,25 @@ impl Drop for Event {
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn mix(n: usize) -> Audio {
         let clock = Clock { t: 0.0, at: Instant::now(), running: false };
-        let a = Audio(Arc::new(Mutex::new(Mix { tracks: vec![], on: vec![], pos: 0, gen: 0, eof: false, playing: true, hold: false, rate: 1.0, volume: 1.0, clock, quit: false })));
+        let a = Audio(Arc::new(Mutex::new(Mix {
+            tracks: vec![],
+            on: vec![],
+            pos: 0,
+            gen: 0,
+            eof: false,
+            playing: true,
+            hold: false,
+            rate: 1.0,
+            volume: 1.0,
+            clock,
+            quit: false,
+        })));
         a.seek(1.0, n);
         a
     }

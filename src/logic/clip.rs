@@ -162,7 +162,8 @@ pub fn plan(i: &PlanIn) -> Plan {
         Some((vk * (f64::from(h) / src_h).powi(2) * (f / src_f) * eff / src_eff * 1.15).max(300.0))
     };
     let mut f = i.fps.map_or(src_f, |f| f.min(src_f));
-    let out = |h, f, est, low, cap| Plan { fmt: i.fmt, h, f, est, mb, low, audio: i.audio.clone(), audio_kbps: aud_k, fps_locked: false, cap };
+    let out =
+        |h, f, est, low, cap| Plan { fmt: i.fmt, h, f, est, mb, low, audio: i.audio.clone(), audio_kbps: aud_k, fps_locked: false, cap };
     if no_limit {
         // full resolution and frame rate (or your picks) at about the recording's own bitrate
         let h = i.res.map_or(i.src.h, |r| r.min(i.src.h));
@@ -333,7 +334,8 @@ pub fn diag_rows(e: &Encoders) -> Vec<DiagRow> {
         .into_iter()
         .map(|f| {
             let x = fmt_enc(e, f);
-            let row = |value: &str, light, note: String, error: String| DiagRow { name: name(f).into(), value: value.into(), light, note, error };
+            let row =
+                |value: &str, light, note: String, error: String| DiagRow { name: name(f).into(), value: value.into(), light, note, error };
             match (&x.hw, x.reason) {
                 (Some(_), _) => row(x.vendor.as_deref().unwrap_or(""), Light::Ok, String::new(), String::new()),
                 (_, Some(CpuReason::Failed)) => {
@@ -415,7 +417,7 @@ mod tests {
             for mb in [1., 4., 8., 25., 100.] {
                 for len in [5., 30., 300.] {
                     if mb * 8000. / len >= 130. {
-                        assert!(plan(&PlanIn { fmt, mb, len, ..base() }).est <= mb * 1e6);
+                        assert!(plan(&PlanIn { fmt, len, mb, ..base() }).est <= mb * 1e6);
                     }
                 }
             }

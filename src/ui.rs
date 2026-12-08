@@ -336,7 +336,16 @@ impl App {
         let vw = 48.0 + 88.0 * k;
         pill(g, x, vw);
         let silent = self.muted || self.volume == 0.0;
-        self.button(g, rect(x + 4.0, y + 4.0, 40.0, 40.0), if silent { ic::MUTED } else { ic::VOL }, 24.0, Id::Mute, (if silent { "Unmute" } else { "Mute" }, "M"), false, false);
+        self.button(
+            g,
+            rect(x + 4.0, y + 4.0, 40.0, 40.0),
+            if silent { ic::MUTED } else { ic::VOL },
+            24.0,
+            Id::Mute,
+            (if silent { "Unmute" } else { "Mute" }, "M"),
+            false,
+            false,
+        );
         if k > 0.05 {
             let t = rect(x + 48.0, y + 22.0, 72.0 * k, 4.0);
             let v = if silent { 0.0 } else { self.volume as f32 };
@@ -364,7 +373,16 @@ impl App {
             let a = g.alpha;
             g.alpha = a * k;
             self.button(g, rect(x + 4.0, y + 4.0, bw, 40.0), ic::BACK1, 24.0 * k, Id::FrameBack, ("Previous frame", ","), false, false);
-            self.button(g, rect(x + 4.0 + bw + tw, y + 4.0, bw, 40.0), ic::FWD1, 24.0 * k, Id::FrameNext, ("Next frame", "."), false, false);
+            self.button(
+                g,
+                rect(x + 4.0 + bw + tw, y + 4.0, bw, 40.0),
+                ic::FWD1,
+                24.0 * k,
+                Id::FrameNext,
+                ("Next frame", "."),
+                false,
+                false,
+            );
             g.alpha = a;
         }
         if !small {
@@ -614,7 +632,11 @@ impl App {
         let gif = self.fmt() == Format::Gif;
         let rows = if gif { 0 } else { tracks.len() };
         // each part's height, with 14 between parts
-        let card = if custom { 66.0 + 14.0 + 64.0 + 14.0 + 64.0 + if rows > 0 { 14.0 + 22.0 + rows as f32 * 56.0 - 6.0 } else { 0.0 } + 12.0 } else { 78.0 };
+        let card = if custom {
+            66.0 + 14.0 + 64.0 + 14.0 + 64.0 + if rows > 0 { 14.0 + 22.0 + rows as f32 * 56.0 - 6.0 } else { 0.0 } + 12.0
+        } else {
+            78.0
+        };
         let over = self.clip.meta.zip(self.clip.last.as_ref()).map_or(0.0, |(m, l)| if m.4 > 0.0 { l.size as f64 - m.4 } else { 0.0 });
         let body = if busy {
             20.0 + 14.0 + 6.0 + 10.0 + 40.0
@@ -679,7 +701,11 @@ impl App {
                 let b = rect(x, y, iw, 66.0);
                 g.fill(b, 12.0, 0xff6b6b14);
                 g.stroke(b, 12.0, 0xff6b6b40, 1.0);
-                let (a, c) = if no_ff { ("Can't export", "ffmpeg.exe isn't in the RadClip folder".to_string()) } else { ("Export failed", self.clip.err.clone()) };
+                let (a, c) = if no_ff {
+                    ("Can't export", "ffmpeg.exe isn't in the RadClip folder".to_string())
+                } else {
+                    ("Export failed", self.clip.err.clone())
+                };
                 g.text(a, x + 14.0, y + 8.0, iw - 28.0, text(20.0).bold(), 0xff8a80ff);
                 g.text(&c, x + 14.0, y + 38.0, iw - 28.0, text(12.5), 0xe0b4b0ff);
                 y += 80.0;
@@ -722,7 +748,11 @@ impl App {
         g.fill(b, 5.0, bg);
         g.mid(s, b, t, ink);
         if !custom {
-            let tip = if p.mb > 0.0 { "Quality is set automatically to fit the max size" } else { "Quality is set automatically to match the original" };
+            let tip = if p.mb > 0.0 {
+                "Quality is set automatically to fit the max size"
+            } else {
+                "Quality is set automatically to match the original"
+            };
             self.spot(b, Id::Hint(2), (tip, ""), false);
         }
         let est = format!("{}{}", if p.mb > 0.0 { "" } else { "About " }, lf::mb_str(p.est));
@@ -798,7 +828,15 @@ impl App {
                 self.spot(b, Id::Hint(3), (&tip, ""), false);
             }
         }
-        self.pill(g, rect(r.right() - 76.0, r.y + 16.0, 76.0, 36.0), "Cancel", text(14.0).bold(), Id::Cancel, (0xffffff1f, 0xffffff33, INK), false);
+        self.pill(
+            g,
+            rect(r.right() - 76.0, r.y + 16.0, 76.0, 36.0),
+            "Cancel",
+            text(14.0).bold(),
+            Id::Cancel,
+            (0xffffff1f, 0xffffff33, INK),
+            false,
+        );
     }
 
     fn draw_done(&mut self, g: &mut Gfx, x: f32, mut y: f32, iw: f32, over: f64) {
@@ -866,7 +904,8 @@ impl App {
             (None, true) => " · couldn't read details".into(),
             (None, false) => " · reading…".into(),
         };
-        let file = format!("{}\nModified {}{}{state}", f.path, when(f.mtime, true), app.map_or_else(String::new, |a| format!(" · muxed by {a}")));
+        let file =
+            format!("{}\nModified {}{}{state}", f.path, when(f.mtime, true), app.map_or_else(String::new, |a| format!(" · muxed by {a}")));
         let ft = text(12.0).wrap(6, 1.5);
         let fh = g.size(&file, ft, iw).1;
         let ah = if audio.is_empty() { 0.0 } else { 22.0 + audio.len() as f32 * 38.0 - 6.0 + 12.0 };
@@ -944,7 +983,16 @@ impl App {
         y += 54.0;
         if self.auto {
             let a = rect(x - 2.0, y, 40.0, 40.0);
-            self.button(g, a, ic::LOOP, 22.0, Id::LoopAll, (if self.loop_all { "Stop looping" } else { "Loop all videos" }, ""), false, false);
+            self.button(
+                g,
+                a,
+                ic::LOOP,
+                22.0,
+                Id::LoopAll,
+                (if self.loop_all { "Stop looping" } else { "Loop all videos" }, ""),
+                false,
+                false,
+            );
             if self.loop_all {
                 g.circle(a.cx(), a.cy(), 1.8, WHITE);
             }
@@ -1011,7 +1059,12 @@ impl App {
         }
         self.list_scroll = self.list_scroll.clamp(0.0, (self.list_h - r.h).max(0.0));
         if self.shown.is_empty() {
-            g.left(if self.files.is_empty() { "No videos" } else { "No matches" }, rect(r.x + 14.0, r.y + 10.0, r.w, 24.0), text(14.0), MUTE);
+            g.left(
+                if self.files.is_empty() { "No videos" } else { "No matches" },
+                rect(r.x + 14.0, r.y + 10.0, r.w, 24.0),
+                text(14.0),
+                MUTE,
+            );
             return;
         }
         g.clip(r);
@@ -1043,7 +1096,14 @@ impl App {
             }
             let tx = th.right() + 8.0;
             let nh = g.text(&f.name, tx, b.y + 7.0, b.right() - tx - 8.0, text(14.0).bold().wrap(2, 1.35), INK);
-            g.text(&format!("{} · {}", when(f.mtime, false), lf::size(f.size)), tx, b.y + 10.0 + nh, b.right() - tx - 8.0, text(12.5), MUTE);
+            g.text(
+                &format!("{} · {}", when(f.mtime, false), lf::size(f.size)),
+                tx,
+                b.y + 10.0 + nh,
+                b.right() - tx - 8.0,
+                text(12.5),
+                MUTE,
+            );
             self.spot(b.clip(r), Id::Item(i), NO_TIP, true);
         }
         g.unclip();
@@ -1160,7 +1220,15 @@ impl App {
         if !s2.is_empty() {
             g.text(&s2, x, y + (st - 20.0 - sh) / 2.0 + 22.0, iw - cw - 12.0, sub, SOFT);
         }
-        self.pill(g, rect(x + iw - cw, y + (st - 36.0) / 2.0, cw, 36.0), check, text(14.0).bold(), Id::Check, (INK, WHITE, DARK), self.about.busy);
+        self.pill(
+            g,
+            rect(x + iw - cw, y + (st - 36.0) / 2.0, cw, 36.0),
+            check,
+            text(14.0).bold(),
+            Id::Check,
+            (INK, WHITE, DARK),
+            self.about.busy,
+        );
         y += st + 16.0;
         if let Some(n) = notes {
             let b = rect(x, y, iw, nh);
@@ -1184,7 +1252,13 @@ impl App {
                 lx += 14.0;
             }
             let b = rect(lx, y, g.width(s, t) + 2.0, 20.0);
-            let c = if self.hot(id) { WHITE } else if amber { 0xffc46bff } else { SOFT };
+            let c = if self.hot(id) {
+                WHITE
+            } else if amber {
+                0xffc46bff
+            } else {
+                SOFT
+            };
             g.left(s, b, t, c);
             self.spot(b, id, NO_TIP, true);
             lx = b.right();
@@ -1203,7 +1277,13 @@ impl App {
                 rows.push(section("Encoding"));
                 rows.extend(lc::diag_rows(e).into_iter().map(|r| Row(r.name, r.value, r.light, r.note, r.error)));
             } else {
-                rows.push(Row("ffmpeg".into(), "Missing".into(), lc::Light::Warn, "ffmpeg.exe isn't in the RadClip folder.".into(), none()));
+                rows.push(Row(
+                    "ffmpeg".into(),
+                    "Missing".into(),
+                    lc::Light::Warn,
+                    "ffmpeg.exe isn't in the RadClip folder.".into(),
+                    none(),
+                ));
             }
         } else {
             rows.push(Row("Checking…".into(), none(), lc::Light::Grey, none(), none()));
@@ -1281,7 +1361,12 @@ impl App {
                     h.r = h.r.clip(view);
                 }
             } else {
-                g.right(v, rect(x + 100.0, y + 9.0, iw - 100.0, line), text(13.0), if *light == lc::Light::Warn { 0xffc46bff } else { 0xc8c8c8ff });
+                g.right(
+                    v,
+                    rect(x + 100.0, y + 9.0, iw - 100.0, line),
+                    text(13.0),
+                    if *light == lc::Light::Warn { 0xffc46bff } else { 0xc8c8c8ff },
+                );
             }
             let mut ny = y + 12.0 + line;
             if !note.is_empty() {
