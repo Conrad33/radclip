@@ -555,7 +555,7 @@ impl Renderer {
         self.read(&s.tex, w, h)
     }
 
-    fn read(&self, tex: &ID3D11Texture2D, w: u32, h: u32) -> Result<Vec<u8>> {
+    pub fn read(&self, tex: &ID3D11Texture2D, w: u32, h: u32) -> Result<Vec<u8>> {
         let d = D3D11_TEXTURE2D_DESC {
             Usage: D3D11_USAGE_STAGING,
             BindFlags: 0,

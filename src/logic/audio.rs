@@ -122,7 +122,7 @@ mod tests {
 
     #[test]
     fn defaults() {
-        assert!(default_audio(&[], "a.mp4").is_empty());
+        assert_eq!(default_audio(&[], "a.mp4"), Vec::<usize>::new());
         assert_eq!(default_audio(&[t("", false)], "a.mp4"), [0]);
         assert_eq!(default_audio(&[t("", false), t("", false)], "Game 2026.DVR.mp4"), [0, 1]);
         assert_eq!(default_audio(&[t("Game", false), t("Mic", false)], "Game.DVR.mp4"), [0]);

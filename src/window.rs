@@ -995,3 +995,106 @@ impl IDropTarget_Impl for Drop_Impl {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::gfx::{rect, text};
+    use windows::Win32::Graphics::Direct3D11::ID3D11Texture2D;
+
+    /// A renderer on a hidden window, and a test video's first frame.
+    fn stage(video: &str) -> (Renderer, Arc<Frame>) {
+        // SAFETY: plain window and COM calls.
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            let h = CreateWindowExW(WINDOW_EX_STYLE(0), w!("STATIC"), None, WS_POPUP, 0, 0, 640, 360, None, None, None, None).unwrap();
+            let gpu = Gpu::new().unwrap();
+            let e = Engine::new(|| {});
+            e.set_gpu(gpu.clone());
+            e.open(&format!("{}/test/media/{video}", env!("CARGO_MANIFEST_DIR")), 0.0);
+            let t = Instant::now();
+            loop {
+                if let Some(f) = e.now().frame {
+                    return (Renderer::new(gpu, h, (640, 360)).unwrap(), f);
+                }
+                assert!(t.elapsed().as_secs() < 20, "no frame");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+    }
+
+    /// Compares a BGRA picture's pixels with ffmpeg's own decoding.
+    fn check(px: &[u8], width: usize, want: &[(usize, usize, [i32; 3])]) {
+        for (x, y, rgb) in want {
+            let i = (y * width + x) * 4;
+            let got = [px[i + 2], px[i + 1], px[i]].map(i32::from);
+            assert!(got.iter().zip(rgb).all(|(a, b)| (a - b).abs() <= 4), "at {x},{y}: {got:?}, not {rgb:?}");
+        }
+    }
+
+    const BARS: [(usize, usize, [i32; 3]); 6] = [
+        (10, 90, [253, 0, 0]),
+        (80, 90, [0, 254, 0]),
+        (140, 90, [253, 253, 0]),
+        (180, 90, [0, 0, 254]),
+        (240, 170, [254, 0, 253]),
+        (310, 30, [0, 255, 255]),
+    ];
+
+    /// The first three would differ if it were mirrored.
+    const TURNED: [(usize, usize, [i32; 3]); 6] = [
+        (28, 12, [253, 0, 0]),
+        (32, 20, [253, 0, 0]),
+        (32, 24, [253, 0, 0]),
+        (90, 10, [253, 0, 0]),
+        (90, 90, [0, 254, 0]),
+        (10, 300, [0, 255, 255]),
+    ];
+
+    #[test]
+    fn frames_have_the_right_colours() {
+        let (r, f) = stage("steps.mp4");
+        assert_eq!(f.shown, (320, 180));
+        check(&r.capture(&f, 320, 180).unwrap(), 320, &BARS);
+    }
+
+    #[test]
+    fn rotated_videos_are_upright() {
+        let (r, f) = stage("turned.mp4");
+        assert_eq!(f.shown, (180, 320));
+        check(&r.capture(&f, 180, 320).unwrap(), 180, &TURNED);
+    }
+
+    #[test]
+    fn the_interface_draws_over_the_video() {
+        let (mut r, f) = stage("steps.mp4");
+        let at = (0, 0, 640, 360);
+        let blur = r.blurred(Some(&f), at).unwrap();
+        r.draw(Some(&f), at).unwrap();
+        let mut g = Gfx::new(&r.gpu).unwrap();
+        g.begin(&r.swap, Some(&blur), 1.0).unwrap();
+        g.fill(rect(0.0, 0.0, 40.0, 40.0), 0.0, 0x336699ff);
+        g.glass(rect(100.0, 100.0, 60.0, 60.0), 4.0, 0x00000000);
+        g.text("██", 400.0, 100.0, 200.0, text(40.0), 0xffffffff);
+        g.end().unwrap();
+        // SAFETY: a plain COM call.
+        let back: ID3D11Texture2D = unsafe { r.swap.GetBuffer(0).unwrap() };
+        let px = r.read(&back, 640, 360).unwrap();
+        let bars = BARS.map(|(x, y, c)| (x * 2, y * 2, c));
+        check(&px, 640, &bars[1..4]);
+        check(&px, 640, &[(20, 20, [0x33, 0x66, 0x99])]);
+        let at = |x: usize, y: usize| px[(y * 640 + x) * 4 + 1];
+        // glass over the green bar is blurred green, and text leaves white pixels
+        assert!(at(150, 130) > 150, "glass: {}", at(150, 130));
+        let white =
+            (100..150).flat_map(|y| (400..460).map(move |x| (y * 640 + x) * 4)).filter(|i| px[*i..*i + 3].iter().all(|c| *c > 240)).count();
+        assert!(white > 100, "text: {white}");
+        // and again after the window is resized, with nothing holding its old buffer
+        drop(back);
+        g.release();
+        r.resize((320, 180)).unwrap();
+        r.draw(Some(&f), (0, 0, 320, 180)).unwrap();
+        g.begin(&r.swap, None, 1.5).unwrap();
+        g.end().unwrap();
+    }
+}

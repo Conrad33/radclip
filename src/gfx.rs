@@ -687,7 +687,7 @@ pub fn load_image(path: &str) -> Result<Pixels> {
 pub fn png(p: &Pixels) -> Result<Vec<u8>> {
     use windows::Win32::System::Com::{StructuredStorage::CreateStreamOnHGlobal, STATFLAG_NONAME, STATSTG, STREAM_SEEK_SET};
     // opaque 24-bit pixels
-    let rgb: Vec<u8> = p.data.chunks_exact(4).flat_map(|x| [x[0], x[1], x[2]]).collect();
+    let rgb: Vec<u8> = p.data.as_chunks::<4>().0.iter().flat_map(|x| [x[0], x[1], x[2]]).collect();
     // SAFETY: COM calls on objects made here; the stream is read back at its own length.
     unsafe {
         let f = wic()?;
