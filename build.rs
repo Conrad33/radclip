@@ -1,0 +1,53 @@
+//! Compiles the shaders with Windows' own compiler, so the app doesn't spend its start doing it, and
+//! adds the icon and manifest. A cross-compile from Linux leaves the shaders to be compiled at start.
+
+use std::path::PathBuf;
+
+const SHADERS: [(&str, &str); 4] = [("vs", "vs_4_0"), ("ps", "ps_4_0"), ("ps_small", "ps_4_0"), ("ps_blur", "ps_4_0")];
+
+#[cfg(windows)]
+fn compile(src: &[u8], entry: &str, target: &str) -> Vec<u8> {
+    use windows::core::PCSTR;
+    use windows::Win32::Graphics::Direct3D::Fxc::{D3DCompile, D3DCOMPILE_OPTIMIZATION_LEVEL3};
+    let (e, t) = (format!("{entry}\0"), format!("{target}\0"));
+    let (mut code, mut err) = (None, None);
+    // SAFETY: the source and names outlive the call, and the blobs are read within their own size.
+    unsafe {
+        let blob = |b: &windows::Win32::Graphics::Direct3D::ID3DBlob| {
+            std::slice::from_raw_parts(b.GetBufferPointer().cast::<u8>(), b.GetBufferSize()).to_vec()
+        };
+        let r = D3DCompile(
+            src.as_ptr().cast(),
+            src.len(),
+            PCSTR::null(),
+            None,
+            None,
+            PCSTR(e.as_ptr()),
+            PCSTR(t.as_ptr()),
+            D3DCOMPILE_OPTIMIZATION_LEVEL3,
+            0,
+            &raw mut code,
+            Some(&raw mut err),
+        );
+        if r.is_err() {
+            panic!("{entry}: {}", err.map_or_else(String::new, |b| String::from_utf8_lossy(&blob(&b)).into_owned()));
+        }
+        blob(&code.expect("no shader"))
+    }
+}
+#[cfg(not(windows))]
+fn compile(_: &[u8], _: &str, _: &str) -> Vec<u8> {
+    Vec::new()
+}
+
+fn main() {
+    println!("cargo:rerun-if-changed=src/video.hlsl");
+    println!("cargo:rerun-if-changed=radclip.rc");
+    println!("cargo:rerun-if-changed=radclip.manifest");
+    let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR"));
+    let src = std::fs::read("src/video.hlsl").expect("src/video.hlsl");
+    for (entry, target) in SHADERS {
+        std::fs::write(out.join(format!("{entry}.cso")), compile(&src, entry, target)).expect("write shader");
+    }
+    embed_resource::compile("radclip.rc", embed_resource::NONE).manifest_optional().expect("resources");
+}

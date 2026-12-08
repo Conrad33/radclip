@@ -1,0 +1,519 @@
+//! FFmpeg's libraries (radclip-av.dll) behind small safe-to-drop types.
+
+use crate::avsys::*;
+use crate::gpu::{Colour, Frame, Gpu, Look, PlaneData, Uploader};
+use crate::stretch::Sample;
+use std::ffi::{c_int, c_void, CStr, CString};
+use std::ptr::{null, null_mut};
+use windows::core::Interface;
+use windows::Win32::Graphics::Direct3D11::{ID3D11Texture2D, ID3D11VideoDevice};
+
+pub const NOPTS: i64 = i64::MIN;
+const EAGAIN: c_int = -11;
+
+fn err(code: c_int) -> String {
+    let mut b = [0i8; 128];
+    // SAFETY: the buffer's own size is given, and FFmpeg ends it with a null.
+    unsafe {
+        av_strerror(code, b.as_mut_ptr(), b.len() as _);
+        CStr::from_ptr(b.as_ptr()).to_string_lossy().into_owned()
+    }
+}
+
+fn q(r: AVRational) -> f64 {
+    if r.den == 0 {
+        0.0
+    } else {
+        f64::from(r.num) / f64::from(r.den)
+    }
+}
+
+macro_rules! owned {
+    ($name:ident, $t:ty, $alloc:expr, $free:ident) => {
+        pub struct $name(pub *mut $t);
+        // SAFETY: FFmpeg objects may move between threads; nothing shares them.
+        unsafe impl Send for $name {}
+        impl $name {
+            pub fn new() -> Self {
+                // SAFETY: a plain allocation.
+                let p = unsafe { $alloc };
+                assert!(!p.is_null(), "out of memory");
+                $name(p)
+            }
+        }
+        impl Drop for $name {
+            fn drop(&mut self) {
+                // SAFETY: the pointer is this struct's own.
+                unsafe { $free(&raw mut self.0) }
+            }
+        }
+    };
+}
+owned!(Packet, AVPacket, av_packet_alloc(), av_packet_free);
+owned!(AvFrame, AVFrame, av_frame_alloc(), av_frame_free);
+
+/// A video file being read.
+pub struct Input {
+    ctx: *mut AVFormatContext,
+    pub video: usize,
+    /// stream numbers of the audio tracks, in order
+    pub audio: Vec<usize>,
+    /// seconds; 0 when unknown
+    pub duration: f64,
+    /// seconds taken off every timestamp
+    pub origin: f64,
+}
+// SAFETY: only the thread that owns it uses the context.
+unsafe impl Send for Input {}
+
+impl Drop for Input {
+    fn drop(&mut self) {
+        // SAFETY: the context is this struct's own.
+        unsafe { avformat_close_input(&raw mut self.ctx) }
+    }
+}
+
+impl Input {
+    pub fn open(path: &str) -> Result<Input, String> {
+        // SAFETY: FFmpeg calls on this function's own objects, with strings that outlive them; stream
+        // pointers are valid for as long as the context.
+        unsafe {
+            av_log_set_level(AV_LOG_QUIET as c_int);
+            // the file protocol by name, so a path can't be taken for another one
+            let url = CString::new(format!("file:{path}")).map_err(|e| e.to_string())?;
+            let mut ctx = null_mut();
+            let r = avformat_open_input(&raw mut ctx, url.as_ptr(), null(), null_mut());
+            if r < 0 {
+                return Err(err(r));
+            }
+            let mut me = Input { ctx, video: 0, audio: vec![], duration: 0.0, origin: 0.0 };
+            // MP4 and MKV headers say everything needed. Reading packets to find out more takes a
+            // while, so it's only done when something is missing.
+            if me.streams().is_empty() || (*ctx).duration <= 0 || me.streams().iter().any(|s| !complete(*s)) {
+                avformat_find_stream_info(ctx, null_mut());
+            }
+            if (*ctx).start_time != NOPTS && (*ctx).start_time.abs() > 500_000 {
+                me.origin = (*ctx).start_time as f64 / 1e6;
+            }
+            let streams = me.streams();
+            let is = |s: &*mut AVStream, t| (*(**s).codecpar).codec_type == t;
+            let cover = AV_DISPOSITION_ATTACHED_PIC as c_int;
+            let video = streams
+                .iter()
+                .position(|s| is(s, AVMEDIA_TYPE_VIDEO) && (**s).disposition & cover == 0)
+                .ok_or("No video in this file")?;
+            let audio = (0..streams.len()).filter(|i| is(&streams[*i], AVMEDIA_TYPE_AUDIO)).collect();
+            for (i, s) in streams.iter().enumerate() {
+                if i != video && !is(s, AVMEDIA_TYPE_AUDIO) {
+                    (**s).discard = AVDISCARD_ALL;
+                }
+            }
+            (me.video, me.audio) = (video, audio);
+            me.duration = if (*ctx).duration > 0 { (*ctx).duration as f64 / 1e6 } else { 0.0 };
+            Ok(me)
+        }
+    }
+
+    fn streams(&self) -> &[*mut AVStream] {
+        // SAFETY: the context holds nb_streams pointers.
+        unsafe {
+            let n = (*self.ctx).nb_streams as usize;
+            if n == 0 {
+                &[]
+            } else {
+                std::slice::from_raw_parts((*self.ctx).streams, n)
+            }
+        }
+    }
+
+    pub fn params(&self, stream: usize) -> *const AVCodecParameters {
+        // SAFETY: streams live as long as the context.
+        unsafe { (*self.streams()[stream]).codecpar }
+    }
+
+    /// Seconds per timestamp unit.
+    pub fn base(&self, stream: usize) -> f64 {
+        // SAFETY: as above.
+        unsafe { q((*self.streams()[stream]).time_base) }
+    }
+
+    /// The video's average frame rate, if the file says.
+    pub fn fps(&self) -> f64 {
+        // SAFETY: as above.
+        unsafe {
+            let s = &*self.streams()[self.video];
+            let f = q(s.avg_frame_rate);
+            if f > 0.0 {
+                f
+            } else {
+                q(s.r_frame_rate)
+            }
+        }
+    }
+
+    /// Clockwise quarter turns to show the video upright, and its pixel shape.
+    pub fn look(&self) -> (u32, f64) {
+        // SAFETY: the display matrix side data is nine ints when it's there.
+        unsafe {
+            let s = self.streams()[self.video];
+            let p = &*(*s).codecpar;
+            let sd = av_packet_side_data_get(p.coded_side_data, p.nb_coded_side_data, AV_PKT_DATA_DISPLAYMATRIX);
+            let turns = if sd.is_null() || (*sd).size < 36 {
+                0
+            } else {
+                let a = av_display_rotation_get((*sd).data.cast());
+                if a.is_finite() {
+                    ((-a / 90.0).round() as i32).rem_euclid(4) as u32
+                } else {
+                    0
+                }
+            };
+            let sar = q(av_guess_sample_aspect_ratio(self.ctx, s, null_mut()));
+            (turns, if sar > 0.0 { sar } else { 1.0 })
+        }
+    }
+
+    /// The next packet; None at the end (or when the rest can't be read).
+    pub fn read(&mut self) -> Option<Packet> {
+        let p = Packet::new();
+        for _ in 0..100 {
+            // SAFETY: FFmpeg fills the packet it's given.
+            match unsafe { av_read_frame(self.ctx, p.0) } {
+                0 => return Some(p),
+                EAGAIN => {}
+                _ => return None,
+            }
+        }
+        None
+    }
+
+    /// Moves to the keyframe at or before t.
+    pub fn seek(&mut self, t: f64) {
+        // SAFETY: plain FFmpeg calls on this context.
+        unsafe {
+            let ts = ((t + self.origin) / self.base(self.video)).floor() as i64;
+            let r = avformat_seek_file(self.ctx, self.video as c_int, i64::MIN, ts, ts, 0);
+            if r < 0 {
+                avformat_seek_file(self.ctx, self.video as c_int, i64::MIN, ts, i64::MAX, AVSEEK_FLAG_BACKWARD as c_int);
+            }
+        }
+    }
+}
+
+/// Whether a stream's header is enough to decode it.
+unsafe fn complete(s: *mut AVStream) -> bool {
+    let p = &*(*s).codecpar;
+    match p.codec_type {
+        AVMEDIA_TYPE_VIDEO => p.codec_id != AV_CODEC_ID_NONE && p.width > 0 && p.height > 0 && (p.extradata_size > 0 || !matches!(p.codec_id, AV_CODEC_ID_H264 | AV_CODEC_ID_HEVC)),
+        AVMEDIA_TYPE_AUDIO => p.codec_id != AV_CODEC_ID_NONE && p.sample_rate > 0 && p.ch_layout.nb_channels > 0,
+        _ => true,
+    }
+}
+
+impl Packet {
+    pub fn stream(&self) -> usize {
+        // SAFETY: the packet is valid.
+        unsafe { (*self.0).stream_index as usize }
+    }
+    pub fn size(&self) -> usize {
+        // SAFETY: as above.
+        unsafe { (*self.0).size as usize }
+    }
+    pub fn key(&self) -> bool {
+        // SAFETY: as above.
+        unsafe { (*self.0).flags & AV_PKT_FLAG_KEY as c_int != 0 }
+    }
+    /// The timestamp (pts, else dts).
+    pub fn ts(&self) -> Option<i64> {
+        // SAFETY: as above.
+        unsafe { [(*self.0).pts, (*self.0).dts].into_iter().find(|t| *t != NOPTS) }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Mode {
+    /// on the graphics card
+    Card,
+    /// on the CPU, all threads
+    Cpu,
+    /// on the CPU, for a single frame with no delay
+    One,
+}
+
+pub struct Decoder {
+    ctx: *mut AVCodecContext,
+    pub mode: Mode,
+}
+// SAFETY: only the thread that owns it uses the context.
+unsafe impl Send for Decoder {}
+
+impl Drop for Decoder {
+    fn drop(&mut self) {
+        // SAFETY: the context is this struct's own.
+        unsafe { avcodec_free_context(&raw mut self.ctx) }
+    }
+}
+
+/// Picks the graphics card's format when it's offered, else the first one in memory.
+unsafe extern "C" fn pick_card(_: *mut AVCodecContext, mut f: *const AVPixelFormat) -> AVPixelFormat {
+    let mut memory = AV_PIX_FMT_NONE;
+    while *f != AV_PIX_FMT_NONE {
+        match *f {
+            AV_PIX_FMT_D3D11 => return AV_PIX_FMT_D3D11,
+            AV_PIX_FMT_D3D11VA_VLD | AV_PIX_FMT_DXVA2_VLD | AV_PIX_FMT_D3D12 | AV_PIX_FMT_VULKAN | AV_PIX_FMT_CUDA => {}
+            x if memory == AV_PIX_FMT_NONE => memory = x,
+            _ => {}
+        }
+        f = f.add(1);
+    }
+    memory
+}
+
+/// The start of FFmpeg's `AVD3D11VADeviceContext`.
+#[repr(C)]
+struct D3d11Context {
+    device: *mut c_void,
+}
+
+impl Decoder {
+    pub fn open(par: *const AVCodecParameters, base: f64, mode: Mode, gpu: Option<&Gpu>) -> Result<Decoder, String> {
+        // SAFETY: FFmpeg calls on this function's own objects; the device reference given to FFmpeg is
+        // its own (into_raw), released when its context goes.
+        unsafe {
+            let id = (*par).codec_id;
+            // dav1d decodes AV1 on the CPU; FFmpeg's own AV1 decoder only drives graphics cards
+            let mut codec = null();
+            if mode == Mode::Card && id == AV_CODEC_ID_AV1 {
+                codec = avcodec_find_decoder_by_name(c"av1".as_ptr());
+            }
+            if codec.is_null() {
+                codec = avcodec_find_decoder(id);
+            }
+            if codec.is_null() {
+                return Err("This format isn't supported".into());
+            }
+            let me = Decoder { ctx: avcodec_alloc_context3(codec), mode };
+            let c = &mut *me.ctx;
+            avcodec_parameters_to_context(c, par);
+            c.pkt_timebase = AVRational { num: 1, den: (1.0 / base).round().max(1.0) as c_int };
+            match mode {
+                Mode::Card => {
+                    let gpu = gpu.ok_or("No graphics card")?;
+                    gpu.dev.cast::<ID3D11VideoDevice>().map_err(|e| e.message())?;
+                    let offered = (0..).map(|i| avcodec_get_hw_config(codec, i)).take_while(|h| !h.is_null()).any(|h| (*h).device_type == AV_HWDEVICE_TYPE_D3D11VA);
+                    if !offered {
+                        return Err("Not decoded by graphics cards".into());
+                    }
+                    let mut hw = av_hwdevice_ctx_alloc(AV_HWDEVICE_TYPE_D3D11VA);
+                    if hw.is_null() {
+                        return Err("out of memory".into());
+                    }
+                    let d = (*(*hw).data.cast::<AVHWDeviceContext>()).hwctx.cast::<D3d11Context>();
+                    (*d).device = gpu.dev.clone().into_raw();
+                    let r = av_hwdevice_ctx_init(hw);
+                    if r < 0 {
+                        av_buffer_unref(&raw mut hw);
+                        return Err(err(r));
+                    }
+                    c.hw_device_ctx = hw;
+                    c.get_format = Some(pick_card);
+                    c.extra_hw_frames = 4;
+                    c.thread_count = 1;
+                }
+                Mode::Cpu => c.thread_count = 0,
+                Mode::One => {
+                    c.thread_count = std::thread::available_parallelism().map_or(4, |n| n.get().min(8)) as c_int;
+                    c.thread_type = FF_THREAD_SLICE as c_int;
+                }
+            }
+            let r = avcodec_open2(c, codec, null_mut());
+            if r < 0 {
+                return Err(err(r));
+            }
+            Ok(me)
+        }
+    }
+
+    /// Gives the decoder a packet, or None to get its last frames out.
+    pub fn send(&mut self, p: Option<&Packet>) -> bool {
+        // SAFETY: the packet, when given, is valid for the call.
+        unsafe { avcodec_send_packet(self.ctx, p.map_or(null(), |p| p.0.cast_const())) >= 0 }
+    }
+
+    pub fn receive(&mut self) -> Option<AvFrame> {
+        let f = AvFrame::new();
+        // SAFETY: FFmpeg fills the frame it's given.
+        (unsafe { avcodec_receive_frame(self.ctx, f.0) } >= 0).then_some(f)
+    }
+
+    pub fn flush(&mut self) {
+        // SAFETY: a plain call on this context.
+        unsafe { avcodec_flush_buffers(self.ctx) }
+    }
+
+    /// Skips frames no other frame needs, to reach a seek's target sooner.
+    pub fn skip_nonref(&mut self, on: bool) {
+        // SAFETY: the field may be changed between packets.
+        unsafe { (*self.ctx).skip_frame = if on { AVDISCARD_NONREF } else { AVDISCARD_DEFAULT } }
+    }
+}
+
+impl AvFrame {
+    pub fn pts(&self) -> Option<i64> {
+        // SAFETY: the frame is valid.
+        unsafe { [(*self.0).best_effort_timestamp, (*self.0).pts].into_iter().find(|t| *t != NOPTS) }
+    }
+    pub fn duration(&self) -> i64 {
+        // SAFETY: as above.
+        unsafe { (*self.0).duration.max(0) }
+    }
+    pub fn on_card(&self) -> bool {
+        // SAFETY: as above.
+        unsafe { (*self.0).format == AV_PIX_FMT_D3D11 }
+    }
+    pub fn bytes(&self) -> usize {
+        // SAFETY: as above.
+        unsafe { ((*self.0).width * (*self.0).height) as usize * 3 / 2 }
+    }
+
+    fn colour(&self) -> Colour {
+        // SAFETY: the frame is valid; the mastering data is FFmpeg's own struct.
+        unsafe {
+            let f = &*self.0;
+            let hd = f.height >= 720 || f.width >= 1280;
+            let matrix = match f.colorspace {
+                AVCOL_SPC_RGB => 0,
+                AVCOL_SPC_BT709 => 709,
+                AVCOL_SPC_BT2020_NCL | AVCOL_SPC_BT2020_CL => 2020,
+                AVCOL_SPC_UNSPECIFIED | AVCOL_SPC_RESERVED if hd => 709,
+                _ => 601,
+            };
+            let transfer = match f.color_trc {
+                AVCOL_TRC_SMPTE2084 => 1,
+                AVCOL_TRC_ARIB_STD_B67 => 2,
+                _ => 0,
+            };
+            let jpeg = matches!(f.format, AV_PIX_FMT_YUVJ420P | AV_PIX_FMT_YUVJ422P | AV_PIX_FMT_YUVJ444P);
+            Colour {
+                full_range: f.color_range == AVCOL_RANGE_JPEG || jpeg || matrix == 0,
+                matrix,
+                transfer,
+                wide: f.color_primaries == AVCOL_PRI_BT2020,
+                peak: 1000.0 / 203.0,
+            }
+        }
+    }
+
+    /// Puts the frame in textures. `turns` and `sar` are the file's rotation and pixel shape.
+    pub fn upload(&self, up: &Uploader, pts: f64, dur: f64, turns: u32, sar: f64) -> Result<Frame, String> {
+        // SAFETY: the frame is valid; its planes are as big as its format says, and a D3D11 frame's
+        // first two pointers are its texture and the index in it.
+        unsafe {
+            let f = &*self.0;
+            let (cl, ct) = (f.crop_left as u32, f.crop_top as u32);
+            let (w, h) = (f.width as u32 - cl - f.crop_right as u32, f.height as u32 - ct - f.crop_bottom as u32);
+            let wide = (f64::from(w) * sar).round() as u32;
+            let shown = if turns % 2 == 1 { (h, wide) } else { (wide, h) };
+            let look = |crop| Look { crop, colour: self.colour(), turns, shown };
+            if self.on_card() {
+                let p = f.data[0].cast::<c_void>();
+                let tex = ID3D11Texture2D::from_raw_borrowed(&p).ok_or("no texture")?;
+                return up.decoded(tex, f.data[1] as usize as u32, pts, dur, look((cl, ct, w, h))).map_err(|e| e.message());
+            }
+            let (cw, ch, depth) = match f.format {
+                AV_PIX_FMT_YUV420P | AV_PIX_FMT_YUVJ420P => (2, 2, 8),
+                AV_PIX_FMT_YUV422P | AV_PIX_FMT_YUVJ422P => (2, 1, 8),
+                AV_PIX_FMT_YUV444P | AV_PIX_FMT_YUVJ444P | AV_PIX_FMT_GBRP => (1, 1, 8),
+                AV_PIX_FMT_YUV420P10LE => (2, 2, 10),
+                AV_PIX_FMT_YUV422P10LE => (2, 1, 10),
+                AV_PIX_FMT_YUV444P10LE | AV_PIX_FMT_GBRP10LE => (1, 1, 10),
+                AV_PIX_FMT_YUV420P12LE => (2, 2, 12),
+                AV_PIX_FMT_YUV422P12LE => (2, 1, 12),
+                AV_PIX_FMT_YUV444P12LE | AV_PIX_FMT_GBRP12LE => (1, 1, 12),
+                _ => return self.converted()?.upload(up, pts, dur, turns, sar),
+            };
+            let (fw, fh) = (f.width as u32, f.height as u32);
+            let plane = |i: usize, w, h| PlaneData { ptr: f.data[i], stride: f.linesize[i] as u32, w, h };
+            let (uw, uh) = (fw.div_ceil(cw), fh.div_ceil(ch));
+            up.planar([plane(0, fw, fh), plane(1, uw, uh), plane(2, uw, uh)], depth, pts, dur, look((cl, ct, w, h))).map_err(|e| e.message())
+        }
+    }
+
+    /// The frame as 4:4:4, for formats the shader doesn't read.
+    fn converted(&self) -> Result<AvFrame, String> {
+        // SAFETY: the new frame's planes are allocated here to the size the scaler writes, and kept
+        // alive by FFmpeg's buffer reference.
+        unsafe {
+            let f = &*self.0;
+            let sws = sws_getContext(f.width, f.height, f.format, f.width, f.height, AV_PIX_FMT_YUV444P, SWS_POINT as c_int, null_mut(), null_mut(), null());
+            if sws.is_null() {
+                return Err("This format isn't supported".into());
+            }
+            let out = AvFrame::new();
+            let o = &mut *out.0;
+            (o.width, o.height, o.format) = (f.width, f.height, AV_PIX_FMT_YUV444P);
+            (o.color_range, o.color_trc, o.color_primaries) = (f.color_range, f.color_trc, f.color_primaries);
+            o.colorspace = if f.colorspace == AVCOL_SPC_RGB { AVCOL_SPC_SMPTE170M } else { f.colorspace };
+            let r = av_frame_get_buffer(out.0, 0);
+            if r >= 0 {
+                sws_scale(sws, f.data.as_ptr().cast(), f.linesize.as_ptr(), 0, f.height, o.data.as_ptr(), o.linesize.as_ptr());
+            }
+            sws_freeContext(sws);
+            if r < 0 {
+                Err(err(r))
+            } else {
+                Ok(out)
+            }
+        }
+    }
+}
+
+/// Turns an audio track's frames into 48 kHz stereo.
+pub struct Resampler {
+    swr: *mut SwrContext,
+    from: (c_int, c_int, c_int),
+}
+// SAFETY: only the thread that owns it uses the context.
+unsafe impl Send for Resampler {}
+
+impl Drop for Resampler {
+    fn drop(&mut self) {
+        // SAFETY: the context is this struct's own.
+        unsafe { swr_free(&raw mut self.swr) }
+    }
+}
+
+impl Resampler {
+    pub fn new() -> Self {
+        Resampler { swr: null_mut(), from: (0, 0, 0) }
+    }
+
+    pub fn convert(&mut self, f: &AvFrame, out: &mut Vec<Sample>) {
+        // SAFETY: the output has room for what swr_convert is told it may write.
+        unsafe {
+            let f = &*f.0;
+            let from = (f.format, f.sample_rate, f.ch_layout.nb_channels);
+            if from != self.from || self.swr.is_null() {
+                swr_free(&raw mut self.swr);
+                let mut stereo: AVChannelLayout = std::mem::zeroed();
+                av_channel_layout_default(&raw mut stereo, 2);
+                let mut src = f.ch_layout;
+                if src.order == AV_CHANNEL_ORDER_UNSPEC {
+                    av_channel_layout_default(&raw mut src, f.ch_layout.nb_channels);
+                }
+                let rate = crate::audio::RATE as c_int;
+                swr_alloc_set_opts2(&raw mut self.swr, &raw const stereo, AV_SAMPLE_FMT_FLT, rate, &raw const src, f.format, f.sample_rate, 0, null_mut());
+                if self.swr.is_null() || swr_init(self.swr) < 0 {
+                    return;
+                }
+                self.from = from;
+            }
+            let room = (i64::from(f.nb_samples) * i64::from(crate::audio::RATE) / i64::from(f.sample_rate.max(1)) + 256) as usize;
+            let start = out.len();
+            out.resize(start + room, [0.0; 2]);
+            let p = out[start..].as_mut_ptr().cast::<u8>();
+            let n = swr_convert(self.swr, &raw const p, room as c_int, f.extended_data.cast(), f.nb_samples);
+            out.truncate(start + n.max(0) as usize);
+        }
+    }
+}

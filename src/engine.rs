@@ -1,0 +1,915 @@
+//! Plays one video at a time. A decoder thread keeps a short run of frames ready around the one on
+//! screen, some ahead for playing and some behind for stepping back, and feeds the sound.
+//!
+//! Opening shows the first frame as soon as possible: it's decoded on the CPU while the graphics card
+//! is still getting ready, and the card's decoder takes over from the next one.
+
+use crate::audio::{Audio, RATE};
+use crate::av::{AvFrame, Decoder, Input, Mode, Packet, Resampler};
+use crate::gpu::{Frame, Gpu, Uploader};
+use std::collections::VecDeque;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::time::Duration;
+
+/// Frames kept ready ahead of the one on screen.
+const AHEAD: usize = 5;
+/// Frames kept behind it while playing.
+const BEHIND: usize = 4;
+/// Graphics memory for the frames made ready when stepping back.
+const BACK_BYTES: usize = 256 << 20;
+/// Timestamps closer than this are the same moment.
+const EPS: f64 = 0.0005;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Media {
+    pub duration: f64,
+    /// shown size
+    pub size: (u32, u32),
+    pub fps: f64,
+    pub audio_tracks: usize,
+    /// the first frame's time
+    pub first: f64,
+    pub on_card: bool,
+}
+
+enum Cmd {
+    Open { path: String, at: f64 },
+    Seek(f64),
+    /// the frame before this time
+    Back(f64),
+    Quit,
+}
+
+#[derive(Default)]
+struct State {
+    cmd: Option<Cmd>,
+    frames: VecDeque<Arc<Frame>>,
+    /// the frame on screen, in `frames`
+    cur: usize,
+    media: Option<Media>,
+    error: Option<String>,
+    seeking: bool,
+    /// every frame up to the end is in `frames`
+    eof: bool,
+    playing: bool,
+    ended: bool,
+    starved: bool,
+    /// goes up with every Open
+    opened: u32,
+}
+
+impl State {
+    fn ahead(&self) -> usize {
+        self.frames.len().saturating_sub(self.cur + 1)
+    }
+}
+
+struct Shared {
+    st: Mutex<State>,
+    cv: Condvar,
+    audio: Audio,
+    wake: Box<dyn Fn() + Send + Sync>,
+    gpu: Mutex<Option<Gpu>>,
+}
+
+impl Shared {
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.st.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+pub struct Engine {
+    sh: Arc<Shared>,
+}
+
+/// What to show now.
+pub struct Now {
+    pub frame: Option<Arc<Frame>>,
+    /// where playback is, seconds
+    pub t: f64,
+    pub ended: bool,
+    /// seconds until the next frame is due, when playing
+    pub next: Option<f64>,
+}
+
+impl Engine {
+    /// `wake` is called from the decoder thread when there's something new to show.
+    pub fn new(wake: impl Fn() + Send + Sync + 'static) -> Engine {
+        let sh = Arc::new(Shared { st: Mutex::default(), cv: Condvar::new(), audio: Audio::start(), wake: Box::new(wake), gpu: Mutex::default() });
+        let s2 = sh.clone();
+        let _ = std::thread::Builder::new().name("decode".into()).spawn(move || Worker::new(s2).run());
+        Engine { sh }
+    }
+
+    /// The graphics device is ready, or a new one replaces one that was lost.
+    pub fn set_gpu(&self, gpu: Gpu) {
+        *self.sh.gpu.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(gpu);
+        // notify under the state lock, so a worker about to wait doesn't miss it
+        let _st = self.sh.lock();
+        self.sh.cv.notify_all();
+    }
+
+    fn send(&self, cmd: Cmd) {
+        let mut st = self.sh.lock();
+        st.cmd = Some(cmd);
+        st.seeking = true;
+        st.ended = false;
+        self.sh.audio.hold(true);
+        self.sh.cv.notify_all();
+    }
+
+    /// Opens a video at a time in it. The last one stays on screen until the new one's frame is ready.
+    pub fn open(&self, path: &str, at: f64) {
+        {
+            let mut st = self.sh.lock();
+            st.media = None;
+            st.error = None;
+            st.opened = st.opened.wrapping_add(1);
+        }
+        self.send(Cmd::Open { path: path.into(), at });
+    }
+
+    pub fn seek(&self, t: f64) {
+        // an open still waiting its turn starts at t instead
+        {
+            let mut st = self.sh.lock();
+            if let Some(Cmd::Open { at, .. }) = &mut st.cmd {
+                *at = t;
+                return;
+            }
+            if st.media.is_none() {
+                return;
+            }
+        }
+        self.send(Cmd::Seek(t));
+    }
+
+    /// Moves one frame. False when it has to wait for the decoder, or there's nowhere to go.
+    pub fn step(&self, dir: i32) -> bool {
+        let mut st = self.sh.lock();
+        if st.media.is_none() || st.seeking || st.frames.is_empty() {
+            return false;
+        }
+        st.ended = false;
+        if dir > 0 {
+            if st.ahead() == 0 {
+                return false;
+            }
+            st.cur += 1;
+            let keep = back_keep(&st.frames[st.cur]);
+            while st.cur > keep {
+                st.frames.pop_front();
+                st.cur -= 1;
+            }
+            self.sh.cv.notify_all();
+        } else if st.cur > 0 {
+            st.cur -= 1;
+        } else {
+            let t = st.frames[0].pts;
+            if t <= st.media.as_ref().map_or(0.0, |m| m.first) + EPS {
+                return false;
+            }
+            st.cmd = Some(Cmd::Back(t));
+            st.seeking = true;
+            self.sh.audio.hold(true);
+            self.sh.cv.notify_all();
+        }
+        true
+    }
+
+    /// Whether there's a later frame to step to, or may be.
+    pub fn at_last(&self) -> bool {
+        let st = self.sh.lock();
+        st.eof && st.ahead() == 0
+    }
+
+    /// Plays or pauses. Playing after stepping starts from the frame on screen.
+    pub fn play(&self, on: bool, from: Option<f64>) {
+        if let Some(t) = from {
+            self.seek(t);
+        }
+        self.sh.lock().playing = on;
+        self.sh.audio.set_playing(on);
+        self.sh.cv.notify_all();
+    }
+
+    pub fn audio(&self) -> &Audio {
+        &self.sh.audio
+    }
+    pub fn media(&self) -> Option<Media> {
+        self.sh.lock().media.clone()
+    }
+    pub fn error(&self) -> Option<String> {
+        self.sh.lock().error.clone()
+    }
+    pub fn seeking(&self) -> bool {
+        self.sh.lock().seeking
+    }
+    /// Drops every frame (they belong to a lost graphics device).
+    pub fn drop_frames(&self) {
+        let mut st = self.sh.lock();
+        st.frames.clear();
+        st.cur = 0;
+    }
+
+    /// Moves on to the frame due now.
+    pub fn now(&self) -> Now {
+        let mut st = self.sh.lock();
+        let (t, _) = self.sh.audio.now();
+        let frame_now = |st: &State| st.frames.get(st.cur).cloned();
+        if !st.playing || st.seeking || st.frames.is_empty() {
+            let frame = frame_now(&st);
+            let t = if st.seeking { t } else { frame.as_ref().map_or(t, |f| f.pts) };
+            return Now { frame, t, ended: st.ended, next: None };
+        }
+        let mut moved = false;
+        while st.ahead() > 0 && st.frames[st.cur + 1].pts <= t + 0.002 {
+            st.cur += 1;
+            moved = true;
+        }
+        while st.cur > BEHIND {
+            st.frames.pop_front();
+            st.cur -= 1;
+        }
+        if moved {
+            self.sh.cv.notify_all();
+        }
+        let cur = st.frames[st.cur].clone();
+        let dry = st.ahead() == 0 && !st.eof;
+        // the decoder fell well behind: wait for it instead of leaving the picture behind the sound
+        if dry && !st.starved && t > cur.pts + cur.dur + 0.5 {
+            st.starved = true;
+            self.sh.audio.hold(true);
+        } else if st.starved && (st.ahead() >= 3 || st.eof) {
+            st.starved = false;
+            self.sh.audio.hold(false);
+        }
+        let end = st.media.as_ref().map_or(0.0, |m| m.duration).max(cur.pts + cur.dur);
+        if st.eof && st.ahead() == 0 && t >= end - 0.01 {
+            st.ended = true;
+            st.playing = false;
+            self.sh.audio.set_playing(false);
+        }
+        let next = st.frames.get(st.cur + 1).map_or(0.01, |f| (f.pts - t).max(0.0));
+        Now { t: t.min(end), ended: st.ended, next: Some(next), frame: Some(cur) }
+    }
+}
+
+impl Drop for Engine {
+    fn drop(&mut self) {
+        self.send(Cmd::Quit);
+        self.sh.audio.quit();
+    }
+}
+
+/// How many frames to keep for stepping back, by their size.
+fn back_keep(f: &Frame) -> usize {
+    (BACK_BYTES / (f.crop.2 as usize * f.crop.3 as usize * 3 / 2).max(1)).clamp(4, 24)
+}
+
+/// What a seek is heading for.
+#[derive(Clone, Copy, PartialEq)]
+enum Goal {
+    /// the frame showing at t
+    At(f64),
+    /// the last frame before t
+    Before(f64),
+}
+
+struct Track {
+    stream: usize,
+    base: f64,
+    dec: Option<Decoder>,
+    swr: Resampler,
+    /// the sample number after the last one decoded
+    next: Option<i64>,
+}
+
+struct File {
+    path: String,
+    input: Input,
+    video: Decoder,
+    base: f64,
+    tracks: Vec<Track>,
+    /// video packets read but not decoded
+    queue: VecDeque<Packet>,
+    queued: usize,
+    read_all: bool,
+    sent_end: bool,
+    decoded_all: bool,
+    goal: Option<Goal>,
+    /// the latest frame before the goal
+    held: Option<(AvFrame, f64, f64)>,
+    /// frames made ready on the way to a step back
+    ring: VecDeque<Arc<Frame>>,
+    /// frames up to here are already shown (the CPU's first frame)
+    done_to: f64,
+    /// how far back the last seek went, when the one before landed too late
+    reach: f64,
+    late: u32,
+    turns: u32,
+    sar: f64,
+    /// a typical frame's length
+    fd: f64,
+}
+
+struct Worker {
+    sh: Arc<Shared>,
+    up: Option<Uploader>,
+    f: Option<File>,
+}
+
+impl Worker {
+    fn new(sh: Arc<Shared>) -> Self {
+        Worker { sh, up: None, f: None }
+    }
+
+    fn run(mut self) {
+        loop {
+            let cmd = self.sh.lock().cmd.take();
+            match cmd {
+                Some(Cmd::Quit) => return,
+                Some(Cmd::Open { path, at }) => {
+                    self.f = None;
+                    if let Err(e) = self.open(&path, at) {
+                        self.f = None;
+                        let mut st = self.sh.lock();
+                        // a newer video may have been asked for meanwhile
+                        if st.cmd.is_none() {
+                            st.frames.clear();
+                            st.cur = 0;
+                            st.seeking = false;
+                            st.error = Some(e);
+                        }
+                        drop(st);
+                        (self.sh.wake)();
+                    }
+                }
+                Some(Cmd::Seek(t)) => self.seek(Goal::At(t), t),
+                Some(Cmd::Back(t)) => self.seek(Goal::Before(t), t - EPS),
+                None => {
+                    if !self.work() {
+                        let st = self.sh.lock();
+                        if st.cmd.is_none() {
+                            drop(self.sh.cv.wait_timeout(st, Duration::from_millis(50)));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// The graphics device, waiting for it at startup. Frames go on the newest one.
+    fn uploader(&mut self) -> Option<Uploader> {
+        loop {
+            let gpu = self.sh.gpu.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+            if let Some(g) = gpu {
+                if self.up.as_ref().is_none_or(|u| u.gpu.dev != g.dev) {
+                    self.up = Some(Uploader::new(g));
+                }
+                return self.up.clone();
+            }
+            let st = self.sh.lock();
+            if matches!(st.cmd, Some(Cmd::Quit)) {
+                return None;
+            }
+            drop(self.sh.cv.wait_timeout(st, Duration::from_millis(20)));
+        }
+    }
+
+    fn open(&mut self, path: &str, at: f64) -> Result<(), String> {
+        let mut input = Input::open(path)?;
+        crate::timing::mark("file open");
+        let base = input.base(input.video);
+        let (turns, sar) = input.look();
+        let par = input.params(input.video);
+        let mut queue = VecDeque::new();
+        let mut others = vec![];
+        // the first video packet; sound read on the way is kept for later
+        while let Some(p) = input.read() {
+            let video = p.stream() == input.video;
+            if video {
+                queue.push_back(p);
+                break;
+            }
+            others.push(p);
+            if others.len() > 2000 {
+                break;
+            }
+        }
+        // the CPU decodes the first frame while the card gets ready
+        let early = queue.front().filter(|p| at <= 0.0 && p.key()).and_then(|p| {
+            let mut d = Decoder::open(par, base, Mode::One, None).ok()?;
+            d.send(Some(p));
+            d.send(None);
+            d.receive()
+        });
+        crate::timing::mark("first frame decoded");
+        let up = self.uploader().ok_or("closing")?;
+        let fps = input.fps();
+        let fd = if fps > 0.0 { 1.0 / fps } else { 1.0 / 30.0 };
+        let mut done_to = f64::MIN;
+        if let Some(ts) = queue.front().and_then(Packet::ts) {
+            // some files count from a time of their own (a recording cut from a stream)
+            let t = ts as f64 * base;
+            if input.origin == 0.0 && !(-1.0..=1.0).contains(&t) {
+                input.origin = t;
+            }
+        }
+        let origin = input.origin;
+        let time = |f: &AvFrame| f.pts().map_or(0.0, |p| p as f64 * base - origin);
+        let n = input.audio.len();
+        self.sh.audio.seek(at, n);
+        let mut first = None;
+        if let Some(f) = &early {
+            let t = time(f);
+            let frame = Arc::new(f.upload(&up, t, fd, turns, sar)?);
+            done_to = t;
+            first = Some(t);
+            let media = Media { duration: input.duration, size: frame.shown, fps, audio_tracks: n, first: t, on_card: false };
+            let mut st = self.sh.lock();
+            if st.cmd.is_some() {
+                return Ok(());
+            }
+            st.frames = VecDeque::from([frame]);
+            (st.cur, st.eof, st.seeking, st.starved, st.media) = (0, false, false, false, Some(media));
+            drop(st);
+            (self.sh.wake)();
+            crate::timing::mark("first frame ready");
+        }
+        let video = Decoder::open(par, base, Mode::Card, Some(&up.gpu)).or_else(|_| Decoder::open(par, base, Mode::Cpu, None))?;
+        let tracks = input
+            .audio
+            .iter()
+            .map(|s| {
+                let b = input.base(*s);
+                Track { stream: *s, base: b, dec: Decoder::open(input.params(*s), b, Mode::One, None).ok(), swr: Resampler::new(), next: None }
+            })
+            .collect();
+        let duration = input.duration;
+        let queued = queue.iter().map(Packet::size).sum();
+        self.f = Some(File {
+            path: path.into(),
+            input,
+            video,
+            base,
+            tracks,
+            queue,
+            queued,
+            read_all: false,
+            sent_end: false,
+            decoded_all: false,
+            goal: if early.is_some() { None } else { Some(Goal::At(at)) },
+            held: None,
+            ring: VecDeque::new(),
+            done_to,
+            reach: 0.0,
+            late: 0,
+            turns,
+            sar,
+            fd,
+        });
+        for p in others {
+            self.sound(&p);
+        }
+        if first.is_some() {
+            self.sh.audio.hold(false);
+        } else {
+            // the size and first frame's time are filled in when a frame comes out
+            let mut st = self.sh.lock();
+            if st.cmd.is_none() {
+                st.media = Some(Media { duration, size: (0, 0), fps, audio_tracks: n, first: 0.0, on_card: false });
+                (st.eof, st.starved) = (false, false);
+            }
+            drop(st);
+            if at > 0.0 {
+                self.seek(Goal::At(at), at);
+            }
+        }
+        Ok(())
+    }
+
+    fn seek(&mut self, goal: Goal, t: f64) {
+        let Some(f) = &mut self.f else {
+            self.sh.lock().seeking = false;
+            return;
+        };
+        f.input.seek(t.max(0.0));
+        f.reach = 0.0;
+        f.restart(goal);
+        let mut st = self.sh.lock();
+        st.eof = false;
+        st.starved = false;
+        drop(st);
+        self.sh.audio.seek(t.max(0.0), f.tracks.len());
+    }
+
+    /// Does one piece of work; false when there's nothing to do for now.
+    fn work(&mut self) -> bool {
+        let Some(f) = &mut self.f else { return false };
+        let ahead = self.sh.lock().ahead();
+        let want_video = !f.decoded_all && (f.goal.is_some() || ahead < AHEAD);
+        // while stepping back the sound isn't needed, but it's only a little work
+        let want_sound = !f.read_all && !f.tracks.is_empty() && f.queued < 64 << 20 && self.sh.audio.buffered() < 0.5;
+        if want_video {
+            while let Some(frame) = f.video.receive() {
+                if self.frame(frame) {
+                    return true;
+                }
+                let Some(g) = &self.f else { return true };
+                // stop once enough is ready, or when the seek was replaced
+                if g.goal.is_none() && self.sh.lock().ahead() >= AHEAD {
+                    return true;
+                }
+                return true;
+            }
+            let Some(f) = &mut self.f else { return true };
+            if let Some(p) = f.queue.pop_front() {
+                f.queued -= p.size();
+                // frames nothing else needs can be skipped until the goal is near
+                let far = match (f.goal, p.ts()) {
+                    (Some(Goal::At(t)), Some(ts)) => (ts as f64 * f.base - f.input.origin) < t - 0.5,
+                    _ => false,
+                };
+                f.video.skip_nonref(far || f.late > 2);
+                f.video.send(Some(&p));
+                return true;
+            }
+            if f.read_all {
+                if !f.sent_end {
+                    f.sent_end = true;
+                    f.video.send(None);
+                    return true;
+                }
+                self.finish();
+                return true;
+            }
+        } else if !want_sound {
+            return false;
+        }
+        self.read();
+        true
+    }
+
+    fn read(&mut self) {
+        let Some(f) = &mut self.f else { return };
+        let Some(p) = f.input.read() else {
+            f.read_all = true;
+            for i in 0..f.tracks.len() {
+                if let Some(d) = &mut f.tracks[i].dec {
+                    d.send(None);
+                }
+                f.drain_sound(i, &self.sh.audio);
+            }
+            self.sh.audio.set_eof();
+            return;
+        };
+        if p.stream() == f.input.video {
+            // a track with nothing for over a second by now has a gap there: don't wait for it
+            if let Some(ts) = p.ts() {
+                let t = ts as f64 * f.base - f.input.origin - 1.0;
+                for i in 0..f.tracks.len() {
+                    self.sh.audio.silence_to(i, t);
+                }
+            }
+            f.queued += p.size();
+            f.queue.push_back(p);
+        } else {
+            self.sound(&p);
+        }
+    }
+
+    fn sound(&mut self, p: &Packet) {
+        let Some(f) = &mut self.f else { return };
+        let Some(i) = f.tracks.iter().position(|t| t.stream == p.stream()) else { return };
+        if let Some(d) = &mut f.tracks[i].dec {
+            d.send(Some(p));
+        }
+        f.drain_sound(i, &self.sh.audio);
+    }
+
+    /// Takes a decoded frame. True when the decoder was replaced and must start over.
+    fn frame(&mut self, av: AvFrame) -> bool {
+        let Some(up) = self.uploader() else { return false };
+        let Some(f) = &mut self.f else { return false };
+        if f.video.mode == Mode::Card && !av.on_card() {
+            // the card can't decode this after all, and FFmpeg fell back to one CPU thread: use them all
+            let t = av.pts().map_or(0.0, |p| p as f64 * f.base - f.input.origin);
+            if let Ok(d) = Decoder::open(f.input.params(f.input.video), f.base, Mode::Cpu, None) {
+                f.video = d;
+                let (goal, done) = (f.goal.unwrap_or(Goal::At(t)), f.done_to);
+                let aim = match goal {
+                    Goal::At(x) => x,
+                    Goal::Before(x) => x - EPS,
+                };
+                f.input.seek(aim.max(0.0));
+                let had_goal = f.goal.is_some();
+                f.restart(goal);
+                if !had_goal {
+                    f.goal = None;
+                    f.done_to = done;
+                }
+                self.sh.audio.seek(aim.max(0.0), f.tracks.len());
+                if !had_goal {
+                    self.sh.audio.hold(false);
+                }
+                return true;
+            }
+        }
+        let t = av.pts().map_or(f.done_to.max(0.0) + f.fd, |p| p as f64 * f.base - f.input.origin);
+        let dur = if av.duration() > 0 { av.duration() as f64 * f.base } else { f.fd };
+        if t <= f.done_to + EPS {
+            return false;
+        }
+        let (turns, sar) = (f.turns, f.sar);
+        let put = |av: &AvFrame, t, dur| av.upload(&up, t, dur, turns, sar).ok().map(Arc::new);
+        match f.goal {
+            None => {
+                // too late to be seen: skip it, but show one now and then
+                let (now, running) = self.sh.audio.now();
+                if running && t + dur < now - 0.05 && f.late < 10 {
+                    f.late += 1;
+                    f.done_to = t;
+                    return false;
+                }
+                f.late = 0;
+                let Some(x) = put(&av, t, dur) else { return false };
+                f.done_to = t;
+                let mut st = self.sh.lock();
+                if matches!(st.cmd, Some(Cmd::Open { .. })) {
+                    return false;
+                }
+                st.frames.push_back(x);
+                if let Some(m) = &mut st.media {
+                    m.on_card = av.on_card();
+                }
+                let first = st.ahead() == 1;
+                drop(st);
+                if first {
+                    (self.sh.wake)();
+                }
+            }
+            Some(goal) => {
+                let (aim, reached) = match goal {
+                    Goal::At(x) => (x, t > x + EPS),
+                    Goal::Before(x) => (x, t >= x - EPS),
+                };
+                if !reached {
+                    if let Goal::Before(_) = goal {
+                        let keep = (BACK_BYTES / av.bytes().max(1)).clamp(4, 24);
+                        // only the frames that will be kept are worth copying
+                        if t >= aim - (keep as f64 + 2.0) * f.fd * 1.5 {
+                            if let Some(x) = put(&av, t, dur) {
+                                f.ring.push_back(x);
+                                if f.ring.len() > keep {
+                                    f.ring.pop_front();
+                                }
+                            }
+                        }
+                    }
+                    f.held = Some((av, t, dur));
+                    return false;
+                }
+                // past the goal with nothing before it: the seek landed too late, so reach further back
+                if f.held.is_none() && t > aim + EPS && aim > 0.0 && f.reach < aim.max(1.0) {
+                    f.reach = (f.reach * 3.0).max(2.0);
+                    f.input.seek((aim - f.reach).max(0.0));
+                    f.restart(goal);
+                    self.sh.audio.seek(aim, f.tracks.len());
+                    return true;
+                }
+                let mut frames = std::mem::take(&mut f.ring);
+                if frames.is_empty() {
+                    if let Some((h, ht, hd)) = f.held.take() {
+                        frames.extend(put(&h, ht, hd));
+                    }
+                }
+                let cur = frames.len().saturating_sub(1);
+                frames.extend(put(&av, t, dur));
+                f.done_to = t;
+                self.reached(frames, cur, av.on_card());
+            }
+        }
+        false
+    }
+
+    /// A seek's frames are ready.
+    fn reached(&mut self, frames: VecDeque<Arc<Frame>>, cur: usize, on_card: bool) {
+        let Some(f) = &mut self.f else { return };
+        f.goal = None;
+        f.held = None;
+        f.late = 0;
+        let mut st = self.sh.lock();
+        // a video or seek asked for meanwhile: show this one only if it's the same video's
+        if matches!(st.cmd, Some(Cmd::Open { .. })) {
+            return;
+        }
+        if let (Some(m), Some(x)) = (&mut st.media, frames.get(cur)) {
+            if m.size == (0, 0) {
+                m.first = x.pts.min(m.first);
+            }
+            m.size = x.shown;
+            m.on_card = on_card;
+        }
+        st.frames = frames;
+        st.cur = cur;
+        if st.cmd.is_none() {
+            st.seeking = false;
+            self.sh.audio.hold(false);
+        }
+        drop(st);
+        (self.sh.wake)();
+    }
+
+    /// The last frame came out.
+    fn finish(&mut self) {
+        let Some(up) = self.uploader() else { return };
+        let Some(f) = &mut self.f else { return };
+        f.decoded_all = true;
+        if let Some(goal) = f.goal {
+            let mut frames = std::mem::take(&mut f.ring);
+            if frames.is_empty() {
+                if let Some((h, t, d)) = f.held.take() {
+                    frames.extend(h.upload(&up, t, d, f.turns, f.sar).ok().map(Arc::new));
+                }
+            }
+            if frames.is_empty() {
+                // nothing at all came out from there: go back further, or give up on the file
+                let aim = match goal {
+                    Goal::At(x) | Goal::Before(x) => x,
+                };
+                if aim > 0.0 && f.reach < aim.max(1.0) {
+                    f.reach = (f.reach * 3.0).max(2.0);
+                    f.input.seek((aim - f.reach).max(0.0));
+                    f.restart(goal);
+                    self.sh.audio.seek(aim, f.tracks.len());
+                    return;
+                }
+                f.goal = None;
+                let mut st = self.sh.lock();
+                st.seeking = false;
+                if st.media.as_ref().is_some_and(|m| m.size == (0, 0)) {
+                    st.error = Some(format!("No frames in {}", f.path));
+                    st.media = None;
+                    st.frames.clear();
+                    st.cur = 0;
+                }
+                st.eof = true;
+                drop(st);
+                (self.sh.wake)();
+                return;
+            }
+            let cur = frames.len() - 1;
+            let card = f.video.mode == Mode::Card;
+            self.reached(frames, cur, card);
+        }
+        let mut st = self.sh.lock();
+        st.eof = true;
+        if let Some(x) = st.frames.back().map(|x| x.pts + x.dur) {
+            if let Some(m) = st.media.as_mut().filter(|m| m.duration <= 0.0) {
+                m.duration = x;
+            }
+        }
+        drop(st);
+        (self.sh.wake)();
+    }
+}
+
+impl File {
+    /// Clears everything read so far, after the input moved.
+    fn restart(&mut self, goal: Goal) {
+        self.video.flush();
+        for t in &mut self.tracks {
+            if let Some(d) = &mut t.dec {
+                d.flush();
+            }
+            t.swr = Resampler::new();
+            t.next = None;
+        }
+        self.queue.clear();
+        (self.queued, self.late) = (0, 0);
+        (self.read_all, self.sent_end, self.decoded_all) = (false, false, false);
+        self.held = None;
+        self.ring.clear();
+        self.goal = Some(goal);
+        self.done_to = f64::MIN;
+    }
+
+    fn drain_sound(&mut self, i: usize, audio: &Audio) {
+        let t = &mut self.tracks[i];
+        let Some(d) = &mut t.dec else { return };
+        while let Some(fr) = d.receive() {
+            let mut s = vec![];
+            t.swr.convert(&fr, &mut s);
+            let at = fr.pts().map(|p| ((p as f64 * t.base - self.input.origin) * f64::from(RATE)).round() as i64);
+            // follow the sample count unless the timestamp says something clearly different
+            let at = match (t.next, at) {
+                (Some(n), Some(a)) if (n - a).abs() < i64::from(RATE) / 20 => n,
+                (_, Some(a)) => a,
+                (n, None) => n.unwrap_or(0),
+            };
+            t.next = Some(at + s.len() as i64);
+            audio.push(i, at, &s);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Instant;
+
+    /// Opens a test video: 4 s at 30 fps, frame n at n/30 s.
+    fn open(name: &str) -> Engine {
+        let e = Engine::new(|| {});
+        e.set_gpu(Gpu::new().unwrap());
+        e.open(&format!("{}/test/media/{name}", env!("CARGO_MANIFEST_DIR")), 0.0);
+        e
+    }
+
+    fn until(what: &str, f: impl Fn() -> bool) {
+        let t = Instant::now();
+        while !f() {
+            assert!(t.elapsed().as_secs() < 20, "timed out: {what}");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+    fn settle(e: &Engine) -> f64 {
+        until("a frame", || !e.seeking() && e.now().frame.is_some());
+        e.now().frame.map_or(-1.0, |f| f.pts)
+    }
+    fn near(a: f64, b: f64) {
+        assert!((a - b).abs() < 0.002, "{a} is not {b}");
+    }
+
+    #[test]
+    fn seeks_and_steps_land_on_exact_frames() {
+        for (name, tracks) in [("steps.mp4", 1), ("steps.mkv", 2), ("steps.webm", 0)] {
+            let e = open(name);
+            near(settle(&e), 0.0);
+            let m = e.media().unwrap();
+            assert_eq!((m.size, m.audio_tracks), ((320, 180), tracks));
+            assert!((m.duration - 4.0).abs() < 0.1, "{}", m.duration);
+            for t in [2.5, 0.51, 3.99, 0.0, 1.0] {
+                e.seek(t);
+                near(settle(&e), (t * 30.0 + 0.01).floor() / 30.0);
+            }
+            // 40 frames back, past several refills, then forward again
+            e.seek(3.0);
+            settle(&e);
+            for n in 1..=40 {
+                until("step back", || e.step(-1));
+                near(settle(&e), (90 - n) as f64 / 30.0);
+            }
+            for n in 1..=10 {
+                until("step forward", || e.step(1));
+                near(settle(&e), (50 + n) as f64 / 30.0);
+            }
+            // the first frame has none before it, the last none after
+            e.seek(0.0);
+            settle(&e);
+            assert!(!e.step(-1));
+            e.seek(4.0);
+            near(settle(&e), 119.0 / 30.0);
+            until("the end", || e.at_last());
+            assert!(!e.step(1));
+        }
+    }
+
+    #[test]
+    fn plays_to_the_end_in_time() {
+        let e = open("steps.mp4");
+        settle(&e);
+        e.audio().set_volume(0.0);
+        e.seek(2.0);
+        settle(&e);
+        let t = Instant::now();
+        e.play(true, None);
+        let mut shown = 0;
+        let mut last = -1.0;
+        while !e.now().ended {
+            let pts = e.now().frame.unwrap().pts;
+            if pts != last {
+                assert!(pts > last);
+                last = pts;
+                shown += 1;
+            }
+            assert!(t.elapsed().as_secs() < 15);
+            std::thread::sleep(Duration::from_millis(3));
+        }
+        let took = t.elapsed().as_secs_f64();
+        assert!((1.8..3.0).contains(&took), "2 s of video took {took}");
+        assert!(shown >= 50, "{shown} of 60 frames shown");
+    }
+
+    #[test]
+    fn a_file_that_is_not_a_video_is_an_error() {
+        let p = std::env::temp_dir().join("radclip-test-bad.mp4");
+        std::fs::write(&p, b"not a video").unwrap();
+        let e = Engine::new(|| {});
+        e.set_gpu(Gpu::new().unwrap());
+        e.open(&p.to_string_lossy(), 0.0);
+        until("the error", || e.error().is_some());
+        assert!(!e.seeking());
+    }
+}
