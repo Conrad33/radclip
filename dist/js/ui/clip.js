@@ -2,9 +2,11 @@
 // chosen audio tracks, and exporting. The size and quality maths is in lib/clip.js.
 import { $, T, invoke, S, v, P, prog, osd, tgt, $in, up } from './core.js';
 import { st, clip, curFile, nowT } from './state.js';
-import { fmt3, esc, mbStr, fpsStr, chans, dirOf } from '../lib/format.js';
-import { srcRate as srcRateIn } from '../lib/frames.js';
-import { FMTN, RES, fpsChoices, defaultAudio as defaultAudioFor, isShadowPlayPair, planClip, encInfo as encInfoFor } from '../lib/clip.js';
+import { fmt3, esc, mbStr, fpsStr, dirOf } from '../lib/format.js';
+import { FMTN, resChoices, fpsChoices, defaultAudio as defaultAudioFor, isShadowPlayPair, planClip, encInfo as encInfoFor,
+  parseMb, clipSource, isCustom as isCustomFor, nearestOption, lenText, trackText, toggleTrack, resAfterFormat,
+  exportOpts, exportError, savePath, syncStep } from '../lib/clip.js';
+import { setEdge, dragEdge, grabEdge, labelSpots } from '../lib/range.js';
 import { tipHide } from './tooltip.js';
 import { closeOthers, idleKick, scrubSeek } from './player.js';
 import { loadProbe, loadFrameTimes } from './info.js';
@@ -15,18 +17,15 @@ const cbox = $('#clipbox');
 const fpsKey = () => curFmt() === 'gif' ? 'qFpsGif' : 'qFps';
 const audTracks = () => ((st.probe && st.probe.tracks) || []).filter(t => t.kind === 'Audio');
 function clipSrc() {
-  const vt = ((st.probe && st.probe.tracks) || []).find(t => t.kind === 'Video');
-  return { h: v.videoHeight || (vt && vt.height) || 1080, w: v.videoWidth || (vt && vt.width) || 1920, fps: srcRate((vt && vt.fps) || (st.fd ? 1 / st.fd : 60)), codec: (vt && vt.codec) || '' };
+  const track = ((st.probe && st.probe.tracks) || []).find(t => t.kind === 'Video');
+  return clipSource({ videoWidth: v.videoWidth, videoHeight: v.videoHeight, track, fd: st.fd, ft: st.ft });
 }
-// the source's own rate, from its frame timings when it has a variable frame rate
-const srcRate = avg => srcRateIn(st.ft, avg);
 /* Format is always shown; Quality (resolution, frame rate, audio) is Auto unless you change one of them.
    Each setting is Auto on its own, so Auto ones keep adapting to the format and size. */
 const curFmt = () => S.get('clipFormat', 'av1');
 const qRes = () => String(S.get('qRes', 'auto')), qFps = () => String(S.get(fpsKey(), 'auto'));
 const clipAud = () => curFmt() === 'gif' ? [] : (clip.aSel || defaultAudio());
-const audCustom = () => curFmt() !== 'gif' && !!clip.aSel && clip.aSel.join() !== defaultAudio().join();
-const isCustom = () => qRes() !== 'auto' || qFps() !== 'auto' || audCustom();
+const isCustom = () => isCustomFor({ res: qRes(), fps: qFps(), fmt: curFmt(), aSel: clip.aSel, defAudio: defaultAudio() });
 const defaultAudio = () => defaultAudioFor(audTracks(), curFile().name);
 function clipInitFile() {
   if (clip.aSel == null) clip.aSel = defaultAudio();
@@ -63,12 +62,11 @@ export function clipFileChanged() {
 // what an export with the current settings will produce; o overrides the resolution or frame rate setting
 function plan(o = {}) {
   const f = curFile();
-  return planClip({ fmt: curFmt(), src: clipSrc(), len: clip.e - clip.s, mb: parseFloat(String($in('#cmb').value).replace(',', '.')),
+  return planClip({ fmt: curFmt(), src: clipSrc(), len: clip.e - clip.s, mb: parseMb($in('#cmb').value),
     res: o.res || qRes(), fps: o.fps || qFps(), custom: isCustom(), aSel: clipAud(), nAudio: audTracks().length, fileSize: f && f.size, fileDur: v.duration });
 }
 function chips(id, opts, val) {
-  // the nearest option is lit: a GIF made to fit can land between sizes, and 59.94 fps sources between rates
-  val = opts.reduce((a, o) => Math.abs(o[0] - val) < Math.abs(a[0] - val) ? o : a, opts[0])[0];
+  val = nearestOption(opts, val);
   $('#' + id).innerHTML = opts.map(([x, l]) => `<button role="radio" aria-checked="${x === val}" class="${x === val ? 'on' : ''}" data-v="${esc(x)}">${esc(l)}</button>`).join('');
 }
 const encInfo = f => encInfoFor(clip.enc, f);
@@ -77,8 +75,7 @@ function renderAud(f) {
   if (f === 'gif' || !a.length) { box.innerHTML = ''; return }
   const dvr = isShadowPlayPair(a, curFile().name);
   box.innerHTML = '<div class="cbl">Audio</div><div class="trks">' + a.map((t, i) => {
-    const nm = t.name ? ` <i>· ${esc(t.name)}</i>` : dvr ? ` <i>· ${i ? 'mic' : 'game'}</i>` : '';
-    const sub = [chans(t.channels), t.sample_rate ? +(t.sample_rate / 1000).toFixed(1) + ' kHz' : null, t.codec].filter(Boolean).join(' · ');
+    const { name, sub } = trackText(t, i, dvr), nm = name ? ` <i>· ${esc(name)}</i>` : '';
     return `<div class="trk"><label><input type="checkbox" data-a="${i}" ${sel.includes(i) ? 'checked' : ''}><span class="tn"><b>Track ${i + 1}${nm}</b><small>${esc(sub)}</small></span></label></div>`;
   }).join('') + '</div>';
 }
@@ -100,10 +97,9 @@ function syncExtras(seek) {
   for (const a of extras) {
     a.volume = v.volume; a.muted = v.muted || !a.dataset.on;
     if (a.readyState < 1) continue;
-    const d = a.currentTime - v.currentTime;
-    if (seek || Math.abs(d) > 0.3) { if (Math.abs(d) > 0.01) a.currentTime = v.currentTime; a.playbackRate = v.playbackRate }
-    else if (!v.paused && Math.abs(d) > 0.03) a.playbackRate = v.playbackRate * (d > 0 ? 0.96 : 1.04);
-    else a.playbackRate = v.playbackRate;
+    const s = syncStep({ d: a.currentTime - v.currentTime, seek, paused: v.paused, rate: v.playbackRate });
+    if (s.jump) a.currentTime = v.currentTime;
+    a.playbackRate = s.rate;
     if (v.paused && !a.paused) a.pause();
     if (!v.paused && a.paused) a.play().catch(() => {});
   }
@@ -134,9 +130,7 @@ function clipDraw() {
   const l = $('#cdl'), r = $('#cdr'); l.style.left = '0'; l.style.width = a + '%'; r.style.left = b + '%'; r.style.width = Math.max(0, 100 - b) + '%';
   $('#chs').style.left = a + '%'; $('#che').style.left = b + '%';
   const ls = $('#cls'), le = $('#cle'); ls.textContent = fmt3(clip.s); le.textContent = fmt3(clip.e);
-  const W = prog.clientWidth, half = 34;
-  let xa = Math.max(half, Math.min(W - half, a / 100 * W)), xb = Math.max(half, Math.min(W - half, b / 100 * W));
-  if (xb - xa < 74) { const m = Math.max(half + 37, Math.min(W - half - 37, (xa + xb) / 2)); xa = m - 37; xb = m + 37 }
+  const W = prog.clientWidth, [xa, xb] = labelSpots(a / 100 * W, b / 100 * W, W);
   ls.style.left = xa + 'px'; le.style.left = xb + 'px';
 }
 function clipToForm() { clip.done = false; clip.err = null }
@@ -145,15 +139,14 @@ export function clipRender() {
   const pl = plan(), src = clipSrc(), len = clip.e - clip.s, custom = pl.custom;
   const busy = clip.busy, done = clip.done && !busy;
   $('#cbtitle').textContent = done ? 'Done' : 'Clip';
-  $('#crng').textContent = done && clip.last ? mbStr(clip.last.size) : (len < 60 ? len.toFixed(1) + ' s' : fmt3(len));
+  $('#crng').textContent = done && clip.last ? mbStr(clip.last.size) : lenText(len);
   $('#cbform').hidden = busy || done; $('#cbfoot').hidden = busy || done; $('#cbprog').hidden = !busy; $('#cbdone').hidden = !done;
   if (busy || done) { clipDraw(); return }
   $('#cmb').parentElement?.classList.toggle('empty', !$in('#cmb').value.trim());
   /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll('#cfmt button')).forEach(b => { const on = b.dataset.f === pl.fmt; b.classList.toggle('on', on); b.setAttribute('role', 'radio'); b.setAttribute('aria-checked', String(on)) });
   const cu = $('#ccust'), mb = $('#cmode'); cu.hidden = !custom; mb.textContent = custom ? 'Auto' : 'Customize'; mb.setAttribute('aria-expanded', String(custom));
   if (custom) {
-    const hs = [src.h, ...RES.filter(h => h < src.h)];
-    chips('cres', hs.map(h => [String(h), h + 'p']), String(pl.h));
+    chips('cres', resChoices(src.h).map(h => [String(h), h + 'p']), String(pl.h));
     chips('cfps', fpsChoices(src, pl.fmt).map(x => [String(x), fpsStr(x)]), String(pl.f));
     renderAud(pl.fmt);
   }
@@ -182,16 +175,16 @@ export function clipTick(t) {
 export function clipGrab(e) {
   if (!clip.on || clip.busy) return false;
   const r = prog.getBoundingClientRect(), d = v.duration; if (!d) return false;
-  const x = e.clientX - r.left, xs = clip.s / d * r.width, xe = clip.e / d * r.width, ds = Math.abs(x - xs), de = Math.abs(x - xe);
-  if (Math.min(ds, de) > 10) return false;
-  clip.drag = ds < de || (ds === de && x < xs) ? 's' : 'e';
+  const end = grabEdge(e.clientX - r.left, clip.s / d * r.width, clip.e / d * r.width);
+  if (!end) return false;
+  clip.drag = end;
   st.scrub = true; prog.classList.add('drag'); prog.setPointerCapture(e.pointerId);
   if (!v.paused) v.pause();
   return true;
 }
 export function clipDragTo(t) {
-  const d = v.duration, g = st.fd || 1 / 30; t = Math.max(0, Math.min(d, t));
-  if (clip.drag === 's') clip.s = Math.min(t, clip.e - g); else clip.e = Math.max(t, clip.s + g);
+  if (!clip.drag) return;
+  ({ s: clip.s, e: clip.e } = dragEdge(clip, clip.drag, t, v.duration, st.fd || 1 / 30));
   clipToForm(); scrubSeek(clip.drag === 's' ? clip.s : clip.e); clipRender();
 }
 /** Sets the clip's start ('s') or end ('e') to the frame on screen. */
@@ -199,9 +192,8 @@ export function clipSet(w) {
   if (st.idx < 0 || !isFinite(v.duration)) return;
   if (!clip.on) clipOpen(true);
   if (clip.busy) return;
-  const t = st.pos != null ? st.pos : nowT(), d = v.duration;
-  if (w === 's') { clip.s = t; if (clip.e <= t) clip.e = Math.min(d, t + 10) }
-  else { clip.e = t; if (clip.s >= t) clip.s = Math.max(0, t - 10) }
+  const t = st.pos != null ? st.pos : nowT();
+  ({ s: clip.s, e: clip.e } = setEdge(clip, w, t, v.duration));
   clipToForm(); osd((w === 's' ? 'Start ' : 'End ') + fmt3(t)); clipRender();
 }
 
@@ -210,11 +202,7 @@ export function clipSet(w) {
 export function encLoad() { return clip.enc ? Promise.resolve(clip.enc) : invoke('clip_encoders').then(e => (clip.enc = e, diagLink(), clipRender(), e)) }
 async function clipExport() {
   const pl = plan(); if (clip.busy || (clip.enc && !clip.enc.ffmpeg)) return;
-  const src = clipSrc(), f = curFile();
-  const opts = { path: f.path, start: clip.s, end: clip.e, maxMb: pl.noLimit ? 0 : pl.mb, format: pl.fmt,
-    height: pl.fmt === 'gif' || pl.h < src.h ? pl.h : null,
-    fps: pl.fmt === 'gif' || Math.abs(pl.f - src.fps) > 0.01 ? pl.f : null,
-    audio: pl.aSel, audioKbps: pl.audK || 128, fpsLocked: !!pl.fpsLocked, srcHeight: src.h, maxVideoKbps: pl.fmt === 'gif' ? null : pl.cap };
+  const opts = exportOpts({ path: curFile().path, s: clip.s, e: clip.e, src: clipSrc(), pl });
   clip.err = null; clip.busy = true; tipHide();
   if (!v.paused) v.pause();
   // a still of the current frame for the done tile
@@ -228,31 +216,28 @@ async function clipExport() {
   try {
     const r = await invoke('clip_export', { opts });
     clip.last = r; clip.saved = null; clip.done = true;
-    const m = clip.meta, L = m.len < 60 ? m.len.toFixed(1) + ' s' : fmt3(m.len);
+    const m = clip.meta, L = lenText(m.len);
     $('#cdn').textContent = r.path.split(/[\\/]/).pop() || '';
     $('#cdm').textContent = `${m.h}p · ${fpsStr(m.f)} fps · ${L}`;
     const over = m.maxB && r.size > m.maxB ? r.size - m.maxB : 0;
     $('#cover').hidden = !over; $('#cover').textContent = over ? mbStr(over) + ' over' : '';
     $('#ccopy').textContent = 'Copy'; $('#csave').hidden = false; $('#cshow').hidden = true;
   } catch (e) {
-    const m = String(e);
-    if (m !== 'cancelled') {
-      // ffmpeg's own message, first line, kept short
-      let t = m.split('\n').map(x => x.trim()).filter(Boolean).pop() || m; t = t.replace(/^\[[^\]]*\]\s*/, '');
-      clip.err = ['Export failed', t.length > 90 ? t.slice(0, 88) + '…' : t];
-    }
+    const err = exportError(String(e));
+    if (err) clip.err = err;
   } finally { clip.busy = false; clipRender() }
 }
 
 /* ---------- the clip box's controls ---------- */
 $('#clipb').onclick = () => clipOpen();
 $('#cfmt').onclick = e => { const b = up(e, '[data-f]'); if (!b) return;
-  const was = curFmt(), now = b.dataset.f; S.set('clipFormat', now);
-  // GIF and video sizes differ so much that a fixed resolution doesn't carry over between them:
-  // a Custom resolution moves to the new kind's starting size (480p for GIF, Auto's pick for video)
-  if ((was === 'gif') !== (now === 'gif') && qRes() !== 'auto') { S.set('qRes', 'auto'); S.set('qRes', String(now === 'gif' ? Math.min(clipSrc().h, 480) : plan().h)) }
+  const was = curFmt(), now = /** @type {ClipFormat} */ (b.dataset.f);
+  S.set('clipFormat', now);
+  // a picked resolution moves to the new kind's starting size; Auto's pick is for the new format
+  const res = resAfterFormat(was, now, qRes(), clipSrc().h, plan({ res: 'auto' }).h);
+  if (res) S.set('qRes', res);
   clip.err = null; clipRender() };
-$('#cmb').addEventListener('input', e => { const n = parseFloat(tgt(e).value.replace(',', '.')); S.set('clipMb', n > 0 ? n : 0); clip.err = null; clipRender() });
+$('#cmb').addEventListener('input', e => { const n = parseMb(tgt(e).value); S.set('clipMb', n > 0 ? n : 0); clip.err = null; clipRender() });
 $('#cmb').addEventListener('keydown', e => { if (e.key === 'Escape' || e.key === 'Enter') { e.stopPropagation(); tgt(e).blur(); if (e.key === 'Enter') clipExport() } });
 $('#cmbx').onclick = e => { e.preventDefault(); $in('#cmb').value = ''; S.set('clipMb', 0); clip.err = null; clipRender() };
 /* Customize starts from what Auto picked, so nothing changes until you pick something else; Auto puts
@@ -267,7 +252,7 @@ $('#cfps').onclick = e => { const b = up(e, '[data-v]'); if (!b) return; S.set(f
 $('#caud').addEventListener('change', e => {
   const t = tgt(e);
   if (t.dataset.a == null) return;
-  const n = +t.dataset.a; clip.aSel = t.checked ? [...new Set([...(clip.aSel || []), n])].sort((a, b) => a - b) : (clip.aSel || []).filter(x => x !== n);
+  clip.aSel = toggleTrack(clip.aSel, +t.dataset.a, t.checked);
   clipRender();
 });
 $('#cexp').onclick = clipExport;
@@ -278,10 +263,9 @@ $('#ccopy').onclick = () => { if (clip.last) invoke('copy_file', { path: clip.la
 $('#cnew').onclick = () => { clipToForm(); clipRender() };
 $('#csave').onclick = async () => {
   if (!clip.last) return;
-  const f = curFile(), ext = clip.last.path.split('.').pop(), sep = f.path.includes('\\') ? '\\' : '/';
-  const stem = f.name.replace(/\.[^.]+$/, '');
+  const f = curFile(), ext = clip.last.path.split('.').pop() || 'mp4';
   try {
-    const to = await invoke('plugin:dialog|save', { options: { title: 'Save clip', defaultPath: dirOf(f.path) + sep + stem + '_clip.' + ext, filters: [{ name: ext === 'gif' ? 'GIF' : 'MP4 video', extensions: [ext] }] } });
+    const to = await invoke('plugin:dialog|save', { options: { title: 'Save clip', defaultPath: savePath(f.path, f.name, ext), filters: [{ name: ext === 'gif' ? 'GIF' : 'MP4 video', extensions: [ext] }] } });
     if (!to) return;
     await invoke('save_clip', { from: clip.last.path, to });
     clip.saved = to; const parts = to.split(/[\\/]/); $('#cdn').textContent = parts.pop() || ''; $('#cdm').textContent = 'Saved to ' + (parts.pop() || '');

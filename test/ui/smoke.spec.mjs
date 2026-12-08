@@ -112,6 +112,25 @@ test('clip panel: set a range with [ and ], see the plan, close with Escape', as
   await expect(box).toBeHidden();
 });
 
+test('clip panel: Customize, pick a resolution, switch to GIF and back, then Auto', async ({ page }) => {
+  await page.keyboard.press('c');
+  await page.locator('#cfmt [data-f="h264"]').click();
+  await expect(page.locator('#crbig')).toHaveText(/^360p · /);  // the test clips are 360p
+  await page.locator('#cmode').click();
+  await expect(page.locator('#ccust')).toBeVisible();
+  await expect(page.locator('#cbadge')).toHaveText('CUSTOM');
+  await page.locator('#cres [data-v="240"]').click();
+  await expect(page.locator('#crbig')).toHaveText(/^240p · /);
+  // a picked resolution moves to GIF's starting size (480p, or the source's if smaller) and back to Auto's pick
+  await page.locator('#cfmt [data-f="gif"]').click();
+  await expect(page.locator('#crbig')).toHaveText(/^360p · /);
+  await page.locator('#cfmt [data-f="h264"]').click();
+  await expect(page.locator('#crbig')).toHaveText(/^360p · /);
+  await page.locator('#cmode').click();
+  await expect(page.locator('#ccust')).toBeHidden();
+  await expect(page.locator('#cbadge')).toHaveText('AUTO');
+});
+
 // Each button's tooltip shows its shortcut (data-key); the shortcut must do what the button does.
 const SHORTCUTS = [
   { id: 'play', key: 'K', check: async page => { const p = (await vid(page)).paused; return async () => expect.poll(async () => (await vid(page)).paused).toBe(!p) } },
