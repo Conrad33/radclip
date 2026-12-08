@@ -144,7 +144,8 @@ jobs:
           mkdir -p release
           mv installer/RadClip-Setup-*.exe release/
           # the sources only go in releases; for a PR they'd just make the download bigger
-          if [ "$GITHUB_REF_TYPE" = tag ]; then cp artifacts/ffmpeg/radclip-ffmpeg-sources.tar.xz release/; fi
+          # named to sort last, just above GitHub's own "Source code" archives on the release page
+          if [ "$GITHUB_REF_TYPE" = tag ]; then cp artifacts/ffmpeg/radclip-ffmpeg-sources.tar.xz release/RadClip-Source-ffmpeg.tar.xz; fi
           ls -la release
       - name: Sign the installer for the updater
         if: github.ref_type == 'tag'
@@ -166,4 +167,7 @@ jobs:
           retention-days: ${{ github.event_name == 'pull_request' && 7 || 30 }}
       - name: Open a draft release
         if: github.ref_type == 'tag'
-        run: gh release create "$GITHUB_REF_NAME" release/* --draft --verify-tag --generate-notes --title "RadClip ${{ steps.version.outputs.version }}"
+        run: |
+          # the page shows a label in place of the file's name; the updater finds the files by name
+          inst=$(ls release/*.exe)
+          gh release create "$GITHUB_REF_NAME" "$inst" "$inst.sig#Signature" "release/RadClip-Source-ffmpeg.tar.xz#Source code (ffmpeg)" --draft --verify-tag --generate-notes --title "RadClip ${{ steps.version.outputs.version }}"
