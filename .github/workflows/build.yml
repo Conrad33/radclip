@@ -138,6 +138,26 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+  # real exports in every format, through the app's own code, with the ffmpeg.exe built above (on the
+  # CPU encoders: this machine has no graphics card)
+  exports:
+    needs: [ffmpeg, av]
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/download-artifact@v8
+        with:
+          name: ffmpeg
+          path: bin
+      - uses: actions/download-artifact@v8
+        with:
+          name: av
+          path: bin
+      - run: Add-Content $env:GITHUB_PATH "$pwd\bin"
+      - run: cargo test --locked -- --ignored export_
+
   package:
     needs: [ffmpeg, av, app]
     # Inno Setup only runs on Windows; the steps are bash (Git's), as on Linux
