@@ -181,6 +181,9 @@ export function diagRows(enc) {
   return r;
 }
 
+/** Whether Diagnostics should warn: ffmpeg missing, or a graphics card that failed its test.
+    @param {Partial<Encoders>} enc */
+export const diagWarn = enc => !enc.ffmpeg || diagRows(enc).some(x => x[2] === 'warn');
 /* ---------- the clip box's inputs and labels ---------- */
 
 /** The max size box's number, accepting a comma as the decimal mark; NaN when it isn't a number.

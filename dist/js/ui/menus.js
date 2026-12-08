@@ -2,7 +2,8 @@
 // saving the frame on screen.
 import { $, invoke, v, P, osd, fail, copyText, tgt, up } from './core.js';
 import { st, curFile, nowT } from './state.js';
-import { stamp, dirOf, esc } from '../lib/format.js';
+import { esc } from '../lib/format.js';
+import { menuSpot, wrapIndex, pasteText, framePath } from '../lib/menus.js';
 import { load, setModes } from './playlist.js';
 import { aboutOpen } from './about.js';
 
@@ -16,14 +17,14 @@ function ctxOpen(x, y, items) {
     `<button role="menuitem" data-i="${i}" ${it.disabled ? 'disabled' : ''}><span class="cl">${it.check != null ? `<i class="cchk${it.check ? ' on' : ''}"></i>` : ''}${esc(it.label)}</span>${it.key ? `<kbd>${esc(it.key)}</kbd>` : ''}</button>`).join('');
   ctx.classList.add('on');
   const w = ctx.offsetWidth, h = ctx.offsetHeight;
-  ctx.style.left = Math.max(4, Math.min(x, innerWidth - w - 4)) + 'px';
-  ctx.style.top = Math.max(4, y + h > innerHeight - 4 ? y - h : y) + 'px';
+  const p = menuSpot(x, y, w, h, innerWidth, innerHeight);
+  ctx.style.left = p.left + 'px'; ctx.style.top = p.top + 'px';
   const first = /** @type {HTMLButtonElement | null} */ (ctx.querySelector('button:not([disabled])')); if (first) first.focus({ preventScroll: true });
 }
 ctx.addEventListener('click', e => { const b = /** @type {HTMLButtonElement | null} */ (up(e, '[data-i]')); if (!b || b.disabled) return; const it = ctxItems[Number(b.dataset.i)]; ctxClose(); if (it && it.run) it.run() });
 ctx.addEventListener('keydown', e => {
   const bs = [.../** @type {NodeListOf<HTMLButtonElement>} */ (ctx.querySelectorAll('button:not([disabled])'))], i = bs.indexOf(/** @type {HTMLButtonElement} */ (document.activeElement));
-  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); e.stopPropagation(); const n = bs[(i + (e.key === 'ArrowDown' ? 1 : -1) + bs.length) % bs.length]; if (n) n.focus() }
+  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); e.stopPropagation(); const n = bs[wrapIndex(i, e.key === 'ArrowDown' ? 1 : -1, bs.length)]; if (n) n.focus() }
   else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); ctxClose() }
 });
 addEventListener('pointerdown', e => { if (!up(e, '#ctx')) ctxClose() }, true);
@@ -41,10 +42,9 @@ function copyFrame() {
 }
 async function saveFrame() {
   const f = curFile(); if (!f || !v.videoWidth) return;
-  const sep = f.path.includes('\\') ? '\\' : '/', stem = f.name.replace(/\.[^.]+$/, '');
   try {
     const blob = await new Promise((ok, no) => frameCanvas().toBlob(b => b ? ok(b) : no(new Error("Couldn't capture the frame")), 'image/png'));
-    const to = await invoke('plugin:dialog|save', { options: { title: 'Save frame', defaultPath: dirOf(f.path) + sep + `${stem}_${stamp(nowT())}.png`, filters: [{ name: 'PNG image', extensions: ['png'] }] } });
+    const to = await invoke('plugin:dialog|save', { options: { title: 'Save frame', defaultPath: framePath(f.path, f.name, nowT()), filters: [{ name: 'PNG image', extensions: ['png'] }] } });
     if (!to) return;
     // the image goes as the raw request body, its path in a header
     await invoke('save_frame', new Uint8Array(await blob.arrayBuffer()), { headers: { 'x-path': encodeURIComponent(to) } });
@@ -59,7 +59,7 @@ function textMenu(el, x, y) {
   ctxOpen(x, y, [
     { label: 'Cut', key: 'Ctrl+X', disabled: !sel, run: () => { const t = el.value.slice(el.selectionStart, el.selectionEnd); navigator.clipboard.writeText(t).then(() => put(''), fail) } },
     { label: 'Copy', key: 'Ctrl+C', disabled: !sel, run: () => navigator.clipboard.writeText(el.value.slice(el.selectionStart, el.selectionEnd)).catch(fail) },
-    { label: 'Paste', key: 'Ctrl+V', run: () => invoke('clipboard_text').then(t => put(el.id === 'cmb' ? t.replace(/[^\d.,]/g, '') : t), fail) },
+    { label: 'Paste', key: 'Ctrl+V', run: () => invoke('clipboard_text').then(t => put(pasteText(el.id, t)), fail) },
     '-',
     { label: 'Select all', key: 'Ctrl+A', disabled: !el.value, run: () => { el.focus(); el.select() } },
   ]);

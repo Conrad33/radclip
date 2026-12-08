@@ -70,7 +70,8 @@ Every string the user sees is plain and direct: say what happened or what a cont
 more. No exclamation marks, no "Oops", no "Let's", no friendly or chatty tone, no emoji. Error
 messages say what failed and, if there is one, what to do. Match the existing wording in the UI.
 
-Buttons show their shortcut in their tooltip (`data-key` in `index.html`); keep those in step with `keys.js`.
+Buttons show their shortcut in their tooltip (`data-key` in `index.html`). The shortcuts are a table in
+`lib/keys.js`; `test/keys.test.js` checks every tooltip against it.
 
 ## Checking a change
 

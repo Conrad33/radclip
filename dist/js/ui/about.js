@@ -3,7 +3,8 @@
 import { $, invoke, S, fail, tgt, $in, up } from './core.js';
 import { clip } from './state.js';
 import { esc, mbStr, verNewer } from '../lib/format.js';
-import { diagRows } from '../lib/clip.js';
+import { diagRows, diagWarn } from '../lib/clip.js';
+import { checkDue, firstLine } from '../lib/update.js';
 import { buildParts, buildText, buildBadge } from '../lib/build.js';
 import { closeOthers } from './player.js';
 import { encLoad } from './clip.js';
@@ -28,13 +29,13 @@ async function updCheck(manual) {
     S.set('updChecked', Date.now());
     upd = r && verNewer(r.version, appVer) ? r : null; S.set('updFound', upd);
     if (manual && !upd) updStat('You have the latest version', '');
-  } catch (e) { if (manual) updStat('Couldn\'t check for updates', String(e).split('\n')[0].slice(0, 120)) }
+  } catch (e) { if (manual) updStat('Couldn\'t check for updates', firstLine(e, 120)) }
   finally { updBusy = false; $in('#acheck').disabled = false; updShow() }
 }
 async function updInstall() {
   if (!upd || updBusy) return; updBusy = true; $in('#acheck').disabled = true; updStat('Downloading…', `Version ${upd.version}`);
   try { await invoke('install_update', { info: upd }); updStat('Installing…', 'RadClip will restart') }
-  catch (e) { updBusy = false; $in('#acheck').disabled = false; updStat('Update failed', String(e).split('\n')[0].slice(0, 140)) }
+  catch (e) { updBusy = false; $in('#acheck').disabled = false; updStat('Update failed', firstLine(e, 140)) }
 }
 
 /* ---------- the About box ---------- */
@@ -55,9 +56,8 @@ $('#alic').onclick = () => invoke('open_external', { what: 'notices' }).catch(fa
 
 /* ---------- Diagnostics ---------- */
 let diagCache = /** @type {CacheInfo | null} */ (null);
-const diagBad = e => !e.ffmpeg || diagRows(e).some(x => x[2] === 'warn');
 /** Turns the Diagnostics link amber when an encoder failed its test. */
-export function diagLink() { $('#adg').classList.toggle('warn', !!clip.enc && diagBad(clip.enc)) }
+export function diagLink() { $('#adg').classList.toggle('warn', !!clip.enc && diagWarn(clip.enc)) }
 const FOLDI = '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M10 4H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2h-8l-2-2z"/></svg>';
 function adRow(k, val, status, note, err, right) {
   return `<div class="adr ${status}"><i></i><div><div class="adk"><b>${esc(k)}</b>${right || `<span>${esc(val)}</span>`}</div>${note || err ? `<div class="adn">${esc(note || '')}${err ? `<code>${esc(err)}</code>` : ''}</div>` : ''}</div></div>`;
@@ -112,7 +112,7 @@ export function initAbout() {
   invoke('app_version').then(ver => {
     appVer = ver;
     const f = S.get('updFound', null); if (f && verNewer(f.version, ver)) { upd = f; updShow() }
-    if (S.get('autoUpdate', true) !== false && Date.now() - (+S.get('updChecked', 0)) > 20 * 3600e3) setTimeout(() => updCheck(false), 6000);
+    if (checkDue(S.get('autoUpdate', true) !== false, +S.get('updChecked', 0), Date.now())) setTimeout(() => updCheck(false), 6000);
   }).catch(() => {});
   setTimeout(() => encLoad().catch(() => {}), 3000);
 }

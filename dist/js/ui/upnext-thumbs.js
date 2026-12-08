@@ -3,8 +3,9 @@
 import { $, T, invoke, S, list, tgt } from './core.js';
 import { st, clip } from './state.js';
 import { esc, durStr } from '../lib/format.js';
+import { thumbKey, thumbWorkers, nextQueued, nearestFirst } from '../lib/thumbs.js';
 
-export function thKey(f) { return f.path + '|' + f.lastModified + '|' + f.size }
+export function thKey(f) { return thumbKey(f) }
 const TH = new Map(Object.entries(S.get('thumbs2', {})));
 export function thGet(f) { return TH.get(thKey(f)) }
 export function thHtml(r) { return !r ? '' : (r.p ? `<img src="${esc(T.core.convertFileSrc(r.p))}" alt="" loading="lazy" decoding="async">` : '') + (r.d ? `<span class="len">${durStr(r.d)}</span>` : '') }
@@ -16,16 +17,13 @@ function thPut(k, r) {
   thVis.delete(k);
   clearTimeout(thSaveT); thSaveT = setTimeout(() => S.set('thumbs2', Object.fromEntries(TH)), 1500);
 }
-const thQ = [], thVis = new Set(), thMax = Math.min(6, Math.max(2, Math.floor((navigator.hardwareConcurrency || 4) / 2))); let thActive = 0;
+const thQ = [], thVis = new Set(), thMax = thumbWorkers(navigator.hardwareConcurrency); let thActive = 0;
 // rows on screen first, then the most recently scrolled past
-const thNext = () => { let i = thQ.findIndex(k => thVis.has(k)); if (i < 0) i = thQ.length - 1; return thQ.splice(i, 1)[0] };
+const thNext = () => thQ.splice(nextQueued(thQ, thVis), 1)[0];
 const thBusy = new Set(); let thWait = 0;
 // with the panel closed: the uncached video nearest the current one, one at a time
 function thNear() {
-  const c = Math.max(0, st.idx);
-  for (let d = 0; d < st.files.length; d++) {
-    for (const i of d ? [c + d, c - d] : [c]) { const f = st.files[i]; if (f) { const k = thKey(f); if (!TH.has(k) && !thBusy.has(k)) return k } }
-  }
+  for (const i of nearestFirst(st.idx, st.files.length)) { const k = thKey(st.files[i]); if (!TH.has(k) && !thBusy.has(k)) return k }
   return null;
 }
 function thRun() {
