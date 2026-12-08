@@ -262,7 +262,7 @@ impl Audio {
             cbSize: 0,
         };
         let flags = AUDCLNT_STREAMFLAGS_EVENTCALLBACK | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
-        client.Initialize(AUDCLNT_SHAREMODE_SHARED, flags, 500_000, 0, &raw const f, None::<*const GUID>)?;
+        client.Initialize(AUDCLNT_SHAREMODE_SHARED, flags, 1_000_000, 0, &raw const f, None::<*const GUID>)?;
         let event = Event(CreateEventW(None, false, false, None)?);
         client.SetEventHandle(event.0)?;
         let size = client.GetBufferSize()?;
