@@ -1,5 +1,5 @@
 //! How long starting takes, from Windows creating the process to the first frame on screen. Kept in
-//! startup.txt in the RadClip folder (the last 50 starts), and shown in Diagnostics.
+//! startup.txt in the RadClip folder (the last 50 starts), for measuring; Build checks it too.
 
 use std::io::Write;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -55,13 +55,4 @@ pub fn first_frame_shown() {
             }
         }
     });
-}
-
-/// The last start's time and the middle one of those kept, in ms.
-pub fn recent() -> Option<(u32, u32, usize)> {
-    let s = std::fs::read_to_string(path()).ok()?;
-    let v: Vec<u32> = s.lines().filter_map(|l| l.split(' ').next()?.parse().ok()).collect();
-    let mut sorted = v.clone();
-    sorted.sort_unstable();
-    Some((*v.first()?, sorted[sorted.len() / 2], v.len()))
 }

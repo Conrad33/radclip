@@ -1148,9 +1148,6 @@ impl App {
         if let Some(m) = &self.media {
             l.push(format!("Playing on: {}", if m.on_card { "graphics card" } else { "CPU" }));
         }
-        if let Some((last, mid, n)) = crate::timing::recent() {
-            l.push(format!("First frame: {last} ms (median {mid} ms over {n} starts)"));
-        }
         if let Some(c) = &self.about.cache {
             l.push(format!("Thumbnail cache: {} videos, {}", c.videos, lf::mb_str(c.bytes as f64)));
         }

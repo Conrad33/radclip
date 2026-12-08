@@ -20,7 +20,7 @@ Each module starts with a `//!` comment saying what it does.
 | `av.rs`, `avsys.rs` | FFmpeg wrappers, and its generated declarations |
 | `audio.rs`, `stretch.rs` | mixing tracks into WASAPI, the playback clock, speed without pitch change |
 | `gpu.rs`, `video.hlsl` | the device, frames as textures, colours and HDR to SDR, the swap chain |
-| `timing.rs` | startup times (`%LOCALAPPDATA%\RadClip\startup.txt`, shown in Diagnostics) |
+| `timing.rs` | startup times (`%LOCALAPPDATA%\RadClip\startup.txt`; Build checks it) |
 | `logic/` | rules with no window or files; unit tested |
 | `clip.rs`, `encoders.rs`, `thumbs.rs`, `frames.rs`, `probe.rs` | ffmpeg.exe work and file details |
 | `recover.rs`, `report.rs` | restart after a crash or hang, crash reports |

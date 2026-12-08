@@ -211,10 +211,6 @@ fn diag(ui: &mut Ui, app: &mut App, pw: f32, iw: f32) {
         let (v, l) = if m.on_card { ("Graphics card", lc::Light::Ok) } else { ("CPU", lc::Light::Grey) };
         lines.push(row("Decoding", v, l, String::new()));
     }
-    if let Some((last, mid, n)) = crate::timing::recent() {
-        let note = if n > 1 { format!("From opening RadClip. Median {mid} ms over the last {n}.") } else { String::new() };
-        lines.push(row("First frame", &format!("{last} ms"), lc::Light::Grey, note));
-    }
     lines.push(Line::Section("Storage"));
     let note = app.about.cache.as_ref().map_or_else(String::new, |c| {
         format!("{} video{} · {}", lf::thousands(c.videos as usize), if c.videos == 1 { "" } else { "s" }, lf::mb_str(c.bytes as f64))
