@@ -90,14 +90,27 @@ test('hovering next video shows its card with the shortcut', async ({ page }) =>
   await expect(page.locator('#vcard')).toBeHidden();
 });
 
-test('the frame buttons show only while hovering the time', async ({ page }) => {
+test('the frame buttons open on hovering the time, and stay open until the pointer leaves the left side', async ({ page }) => {
   const width = async () => (await page.locator('#ff').boundingBox())?.width ?? 0;
+  const box = async sel => /** @type {{ x: number, y: number, width: number, height: number }} */ (await page.locator(sel).boundingBox());
   await pause(page);
   await page.mouse.move(5, 5);
   await expect.poll(width).toBeLessThan(1);
   await page.locator('#time').hover();
   await expect.poll(width).toBeGreaterThan(30);
-  await page.mouse.move(5, 5);
+  // across the empty middle of the row: still open
+  const t = await box('#tpill'), right = await box('#autoB'), y = t.y + t.height / 2;
+  await page.mouse.move((t.x + t.width + right.x) / 2, y, { steps: 5 });
+  await page.waitForTimeout(400);
+  expect(await width()).toBeGreaterThan(30);
+  // onto the right-hand buttons: closes
+  await page.mouse.move(right.x + right.width / 2, y, { steps: 5 });
+  await expect.poll(width).toBeLessThan(1);
+  // open again, then up onto the timeline: closes
+  await page.locator('#time').hover();
+  await expect.poll(width).toBeGreaterThan(30);
+  const bar = await box('#prog');
+  await page.mouse.move(t.x + t.width / 2, bar.y + bar.height / 2, { steps: 5 });
   await expect.poll(width).toBeLessThan(1);
 });
 
