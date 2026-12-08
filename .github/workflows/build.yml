@@ -169,7 +169,10 @@ jobs:
           # 6.6 or later for the dark mode; upgrade also covers an older copy on the runner image
           choco upgrade innosetup --version 6.7.1 -y --no-progress >/dev/null
           iscc="/c/Program Files (x86)/Inno Setup 6/ISCC.exe"
-          "$iscc" /? | grep -m1 "Inno Setup 6.7.1" || { echo "::error::Inno Setup 6.7.1 isn't the one installed"; exit 1; }
+          # ISCC's own output doesn't give its exact version; the exe's file info does
+          win=$(cygpath -w "$iscc")
+          v=$(powershell -NoProfile -Command "(Get-Item '$win').VersionInfo.ProductVersion" | tr -d '\r')
+          [[ "$v" == 6.7.1* ]] || { echo "::error::Inno Setup 6.7.1 isn't the one installed (found '$v')"; exit 1; }
           # a test build's installer says where and which run it's from, in its file name and in
           # Windows' app list
           label=()
