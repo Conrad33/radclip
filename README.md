@@ -16,7 +16,7 @@ Set a start and end, enter a max file size (for example 20 MB for Discord), and 
 
 ## Install
 
-Run `RadClip-Setup-x.y.z.exe` from [Releases](https://github.com/Conrad33/radclip/releases/latest). No admin rights needed. It isn't code signed, so SmartScreen may ask: More info → Run anyway.
+Run `RadClip-Setup-x.y.z.exe` from [Releases](https://github.com/Conrad33/radclip/releases/latest). No admin rights needed. If Windows warns about an unknown publisher, click More info, then Run anyway.
 
 ## Developing
 
