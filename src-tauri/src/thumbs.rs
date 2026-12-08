@@ -123,6 +123,22 @@ fn parse_duration(stderr: &str) -> Option<f64> {
     (d > 0.0).then_some(d)
 }
 
+/// The length from ffmpeg's header read (ffmpeg stops at once: no output given).
+fn header_duration(path: &str) -> Option<f64> {
+    process::ffmpeg_background()
+        .args(["-hide_banner", "-nostdin", "-i", path])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .ok()
+        .and_then(|child| {
+            process::track(&child);
+            child.wait_with_output().ok()
+        })
+        .and_then(|o| parse_duration(&String::from_utf8_lossy(&o.stderr)))
+}
+
 /// Thumbnail and length for one file in the Up next list, cached on disk by path, size and date.
 /// Only one keyframe is decoded, so this takes a fraction of a second even for long files.
 pub fn list_thumb(path: &str) -> Result<ListThumb, String> {
@@ -140,19 +156,9 @@ pub fn list_thumb(path: &str) -> Result<ListThumb, String> {
     if let Ok(s) = std::fs::read_to_string(&durf) {
         return Ok(found(s.trim().parse().ok().filter(|d: &f64| *d > 0.0)));
     }
-    // 1. read the header for the length (ffmpeg stops at once: no output given)
-    let dur = process::ffmpeg_background()
-        .args(["-hide_banner", "-nostdin", "-i", path])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .ok()
-        .and_then(|child| {
-            process::track(&child);
-            child.wait_with_output().ok()
-        })
-        .and_then(|o| parse_duration(&String::from_utf8_lossy(&o.stderr)));
+    // 1. the length: from the container itself (MP4/MOV/MKV/WebM, well under a millisecond), else
+    // ffmpeg's header line (about 50 ms more, mostly starting the process)
+    let dur = crate::probe::probe(path).ok().and_then(|p| p.duration).filter(|d| *d > 0.0).or_else(|| header_duration(path));
     // 2. one keyframe about 10% in (at most 30 s), scaled to 240 px wide
     let at = dur.map_or(0.0, |d| (d * 0.1).min(30.0));
     let part = base.with_extension("jpg.part");
