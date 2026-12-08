@@ -1,6 +1,10 @@
 ; RadClip's installer (Inno Setup 6.6 or later). One click: it installs for this user, without admin
 ; rights, then starts RadClip. The updater runs it with /VERYSILENT, and RadClip starts the same way.
 
+#if VER < EncodeVer(6, 6, 0)
+  #error Inno Setup 6.6 or later is needed, for the dark mode
+#endif
+
 ; CI passes the version (ISCC /DVERSION=...); this is the fallback for local builds
 #ifndef VERSION
   #define VERSION "1.0.0"
