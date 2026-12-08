@@ -9,7 +9,7 @@ A build of FFmpeg 7.1.1 (https://ffmpeg.org) with x264, x265, SVT-AV1, dav1d and
 NVIDIA's nv-codec-headers. This build is licensed under the GNU General Public
 License version 3; the full text is in COPYING.GPLv3.txt. RadClip runs it as a
 separate program. The complete corresponding source code, with the exact build
-script, is published with every release as radclip-ffmpeg-sources.tar.xz at
+script, is published with every release as source-code-ffmpeg.tar.xz at
 https://github.com/Conrad33/radclip/releases
 
 WebView2Loader.dll
