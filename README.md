@@ -8,13 +8,9 @@ A video player for Windows with a YouTube-style interface and a clip tool for sh
 
 ![RadClip](docs/player.png)
 
-## A YouTube-style interface
+## Clipping
 
-The same look, controls, shortcuts and timeline previews as YouTube's player, so it's familiar from the start. Other videos in the folder are listed in Up next.
-
-## Clips that fit
-
-Pick the moment, type the size your app allows (say 10 MB), and export. RadClip works out the resolution, frame rate and quality that fit, then you copy the clip straight into a chat or save it. H.264, HEVC, AV1 or GIF, encoded on NVIDIA or AMD graphics cards, or the CPU.
+Set a start and end, enter a max file size (for example 10 MB for Discord), and export. RadClip picks the resolution, frame rate and bitrate to stay under it. Copy the clip to paste it into a chat, or save it. Exports to H.264, HEVC, AV1 or GIF, on NVIDIA or AMD graphics cards or the CPU.
 
 | Clip | Clip, customized |
 | --- | --- |
