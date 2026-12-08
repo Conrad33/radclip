@@ -77,3 +77,38 @@ export function srcRate(ft, avg) {
   const r = Math.max(avg, 1 / gap), s = STD_FPS.find(x => Math.abs(x - r) / x < 0.03);
   return s || Math.round(r);
 }
+
+/* ---------- frame numbers and stepping ---------- */
+
+/** The frame number at time t: from the file's frame times once read, else time ÷ frame length (the
+    measured one, or the reported rate's); null when neither is known.
+    @param {number} t @param {number[] | null} ft @param {number} fd @param {number | null | undefined} fps */
+export function frameIndex(t, ft, fd, fps) {
+  if (ft) return frameAt(ft, t);
+  const f = fd || (fps ? 1 / fps : 0);
+  return f ? Math.round(t / f) : null;
+}
+
+/** After a frame step the counter follows the step itself, so each new frame is exactly ±1: the step's
+    frame number while the time is still the step's, else null.
+    @param {number | null} fIdx @param {number | null} fIdxT @param {number} t */
+export const stepFrame = (fIdx, fIdxT, t) => fIdx != null && fIdxT != null && Math.abs(t - fIdxT) < 1e-4 ? fIdx : null;
+
+/** Whether a step from t0 in direction dir reached a new frame (shown at mt).
+    @param {number} mt @param {number} t0 @param {number} dir */
+export const moved = (mt, t0, dir) => dir > 0 ? mt > t0 + 0.0001 : mt < t0 - 0.0001;
+
+/** How far back to try, in turn, for the previous frame without frame times: just before this frame's
+    start first, then further when timestamp rounding still shows this frame. @param {number} fd */
+export const backTries = fd => [0.0005, fd * 0.25, fd * 0.5, fd, fd * 2];
+
+/** The times to try, in turn, for the next frame without frame times: a frame on, then creeping
+    forward by half frames. @param {number} t0 @param {number} fd */
+export const forwardTries = (t0, fd) => Array.from({ length: 10 }, (_, k) => t0 + fd + 0.001 + k * fd * 0.5);
+
+/** Holding back: how long to wait after a step so the pace stays even (at least 83 ms a frame, and no
+    faster than the slowest recent step). @param {number[]} recent step times, ms @param {number} took this step's */
+export const holdWait = (recent, took) => Math.max(0, Math.max(83, ...recent) - took);
+
+/** Holding forward: the playback speed that shows about 12 frames a second. @param {number} fd */
+export const holdRate = fd => Math.min(1, Math.max(0.0625, 12 * (fd || 1 / 30)));
