@@ -1,6 +1,6 @@
 // Picking up after a crash restart: the app keeps the current video, time and play state, and a
 // restarted copy reopens it and says why in a snackbar. Also the crash-report question.
-import { $, invoke, v, fail } from './core.js';
+import { $, invoke, v, P, fail } from './core.js';
 import { st, curFile } from './state.js';
 import { openPath } from './playlist.js';
 
@@ -40,7 +40,10 @@ export function startRecovery() {
         snack(what + '. Send crash reports?', [['Send', () => { setReporting(true); snackHide() }], ["Don't send", () => { setReporting(false); snackHide() }]], true);
       else snack(what, [['Open crash logs', () => invoke('open_crash_log').catch(fail)]]);
     }
-    if (r.resume) { st.resumeAt = r.resume; openPath(r.resume.path) }
-    else return invoke('initial_path').then(p => { if (p) openPath(p) });
-  }).catch(() => {});
+    if (r.resume) { st.resumeAt = r.resume; return openPath(r.resume.path) }
+    const p = await invoke('initial_path');
+    return p ? openPath(p) : false;
+  }).catch(() => false).then(opened => { if (!opened) nothingOpen() });
 }
+/** Started with nothing to open (or it failed to open): the empty state, with its open buttons. */
+function nothingOpen() { if (P.classList.contains('starting')) P.classList.replace('starting', 'empty') }

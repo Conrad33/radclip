@@ -67,7 +67,8 @@ npm run page -- "C:\path\to\videos"            # try the page at http://localhos
 `npm run page` serves `dist/` with a fake `window.__TAURI__`: the folder's videos are the Up next
 list, and commands that need the real app return the fixed answers in `FAKE` in
 `tools/page-server.mjs` (add one there if a new command needs it). `--restarted` starts the page as
-if after a crash; `--port` changes the port. Use it for UI work. Anything touching ffmpeg, files or
+if after a crash; `--delay 500` holds every answer that long, to see loading states; `--port`
+changes the port. Use it for UI work. Anything touching ffmpeg, files or
 the window needs the real app: the PR's installer from CI. Tests don't run ffmpeg, so after
 changing export settings try a real export of each format.
 

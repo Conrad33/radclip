@@ -1,12 +1,13 @@
 // Serves the page (dist/) in a normal browser with a fake Tauri backend, to try UI changes without
 // building or launching the app:
 //
-//   npm run page -- [folder of videos] [--port 5173] [--restarted]
+//   npm run page -- [folder of videos] [--port 5173] [--restarted] [--delay ms]
 //
 // Then open http://localhost:5173. The folder's videos are the up next list (with no folder, the
 // page starts empty). Commands that need the real app (exports, thumbnails, frame times, updates)
 // return fixed or empty answers; see FAKE below. --restarted makes the page start as if it had been
-// restarted after a crash. Window calls (minimize, full screen…) are logged to window.__calls.
+// restarted after a crash. --delay holds every answer that many milliseconds, to see loading
+// states. Window calls (minimize, full screen…) are logged to window.__calls.
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -16,7 +17,8 @@ const args = process.argv.slice(2);
 const flag = n => args.includes(n);
 const opt = (n, d) => { const i = args.indexOf(n); return i >= 0 ? args[i + 1] : d };
 const port = +opt('--port', 5173);
-const folder = args.find((a, i) => !a.startsWith('--') && args[i - 1] !== '--port') || null;
+const delay = +opt('--delay', 0);
+const folder = args.find((a, i) => !a.startsWith('--') && !['--port', '--delay'].includes(args[i - 1])) || null;
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'dist');
 const VIDEO = /\.(mp4|m4v|mkv|webm|mov|ogv)$/i;
 
@@ -48,7 +50,7 @@ const FAKE = ${JSON.stringify(FAKE)};
 const win = new Proxy({}, { get: (_, k) => (...a) => { window.__calls.push('window.' + String(k)); return Promise.resolve(k === 'isMaximized' || k === 'isFullscreen' ? false : undefined) } });
 window.__TAURI__ = {
   core: {
-    invoke: async (cmd, a) => { window.__calls.push(cmd); if (cmd === 'open_target' && a && a.path) { const t = FAKE.open_target; return { ...t, start: t.files.some(f => f.path === a.path) ? a.path : null } } return cmd in FAKE ? FAKE[cmd] : null },
+    invoke: async (cmd, a) => { window.__calls.push(cmd); if (${delay}) await new Promise(r => setTimeout(r, ${delay})); if (cmd === 'open_target' && a && a.path) { const t = FAKE.open_target; return { ...t, start: t.files.some(f => f.path === a.path) ? a.path : null } } return cmd in FAKE ? FAKE[cmd] : null },
     convertFileSrc: p => '/media/' + encodeURIComponent(p.split('/').pop()),
   },
   window: { getCurrentWindow: () => win },

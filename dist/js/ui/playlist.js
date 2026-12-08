@@ -19,12 +19,13 @@ const item = f => ({ name: f.name, path: f.path, size: f.size, lastModified: f.m
 /** Opens what open_target returned: a folder's videos, starting on one if a file was opened. */
 function openTarget(t) {
   const ok = t.files.map(item);
-  if (!ok.length) { osd('No playable videos found there'); return }
+  if (!ok.length) { osd('No playable videos found there'); return false }
   st.files = ok; folder = t.folder; st.idx = -1; $('#q').value = ''; hist = []; seen = new Set(); sortFiles();
   let i = t.start ? st.files.findIndex(f => f.path === t.start) : 0; if (i < 0) i = 0;
-  renderList(); load(i);
+  renderList(); load(i); return true;
 }
-export async function openPath(p) { try { openTarget(await invoke('open_target', { path: p })) } catch (e) { osd(String(e)) } }
+/** Opens a file or folder; resolves to whether anything opened. */
+export async function openPath(p) { try { return openTarget(await invoke('open_target', { path: p })) } catch (e) { osd(String(e)); return false } }
 function sortFiles() {
   const keep = curFile();
   sortList(st.files, sort);
