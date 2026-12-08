@@ -69,6 +69,8 @@ Root: HKCU; Subkey: "Software\Classes\{#PROGID}\DefaultIcon"; ValueType: string;
 Root: HKCU; Subkey: "Software\Classes\{#PROGID}\shell\open\command"; ValueType: string; ValueData: """{app}\{#EXE}"" ""%1"""
 Root: HKCU; Subkey: "Software\Classes\Applications\{#EXE}"; ValueType: string; ValueName: "FriendlyAppName"; ValueData: "{#APP}"; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\Classes\Applications\{#EXE}\shell\open\command"; ValueType: string; ValueData: """{app}\{#EXE}"" ""%1"""
+; the key itself, which only holds Capabilities
+Root: HKCU; Subkey: "Software\RadClip"; Flags: uninsdeletekeyifempty
 Root: HKCU; Subkey: "Software\RadClip\Capabilities"; ValueType: string; ValueName: "ApplicationName"; ValueData: "{#APP}"; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\RadClip\Capabilities"; ValueType: string; ValueName: "ApplicationDescription"; ValueData: "Video player"
 Root: HKCU; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueName: "{#APP}"; ValueData: "Software\RadClip\Capabilities"; Flags: uninsdeletevalue

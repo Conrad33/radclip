@@ -215,3 +215,16 @@ jobs:
           # the page shows a label in place of the file's name; the updater finds the files by name
           inst=$(ls release/*.exe)
           gh release create "$GITHUB_REF_NAME" "$inst" "$inst.sig#Signature" "release/RadClip-Source-ffmpeg.tar.xz#Source code (ffmpeg)" --draft --verify-tag --generate-notes --title "RadClip ${{ steps.version.outputs.version }}"
+
+  # installs the installer on a clean machine, updates over the running app as the updater does, and
+  # uninstalls, checking files, shortcuts and file types at each step
+  install:
+    needs: package
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: installer
+          path: release
+      - run: ./tools/test-installer.ps1 -Installer (Get-Item release/RadClip-Setup-*.exe).FullName
