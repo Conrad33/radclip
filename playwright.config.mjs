@@ -1,5 +1,5 @@
 // UI smoke tests (test/ui): the page in headless Edge against the page server's fake backend, with
-// two short silent clips as the Up next list. Edge runs muted as well, so nothing can make a sound.
+// three short silent clips as the Up next list. Edge runs muted as well, so nothing can make a sound.
 import { defineConfig } from '@playwright/test';
 
 const port = 5199;
@@ -16,7 +16,7 @@ export default defineConfig({
     channel: 'msedge',
     headless: true,
     viewport: { width: 1280, height: 720 },
-    launchOptions: { args: ['--mute-audio', '--autoplay-policy=no-user-gesture-required'] },
+    launchOptions: { args: ['--mute-audio', '--autoplay-policy=no-user-gesture-required', '--enable-blink-features=AudioVideoTracks'] },
     trace: 'retain-on-failure',
   },
   webServer: {

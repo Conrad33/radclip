@@ -1,9 +1,9 @@
 // Smoke tests for the page: the main things a user does, in a real browser engine (Edge, as in the
-// app's WebView2) with the fake backend from tools/page-server.mjs. Media: alpha.mp4 (4 s) and
-// bravo.mp4 (6 s), silent, 30 fps.
+// app's WebView2) with the fake backend from tools/page-server.mjs. Media: alpha.mp4 (4 s), bravo.mp4
+// (6 s) and charlie.mp4 (3 s, two audio tracks), all silent, 30 fps.
 import { test, expect } from '@playwright/test';
 
-const NAMES = ['alpha.mp4', 'bravo.mp4'];
+const NAMES = ['alpha.mp4', 'bravo.mp4', 'charlie.mp4'];
 
 /** The video's state, read in the page. */
 const vid = page => page.evaluate(() => { const v = document.querySelector('#v'); return { t: v.currentTime, dur: v.duration, paused: v.paused } });
@@ -69,20 +69,93 @@ test('steps one frame forward and back', async ({ page }) => {
   await expect.poll(() => shown(page)).toBeCloseTo(0.8 + F, 3);
 });
 
-test('next and previous change the video', async ({ page }) => {
+test('Shift+N and Shift+P change the video; N and P alone do nothing', async ({ page }) => {
   const title = page.locator('#title');
   const first = await title.textContent();
-  const other = NAMES.find(n => n !== first);
   await page.keyboard.press('n');
-  await expect(title).toHaveText(other);
-  await page.keyboard.press('p');
+  await page.waitForTimeout(300);
   await expect(title).toHaveText(first);
+  await page.keyboard.press('Shift+N');
+  await expect(title).not.toHaveText(first);
+  await page.keyboard.press('Shift+P');
+  await expect(title).toHaveText(first);
+});
+
+test('hovering next video shows its card with the shortcut', async ({ page }) => {
+  await page.locator('#next').hover();
+  await expect(page.locator('#vcard')).toBeVisible();
+  await expect(page.locator('#vcard')).toContainText('NEXT');
+  await expect(page.locator('#vcard')).toContainText('SHIFT+N');
+  await page.mouse.move(5, 5);
+  await expect(page.locator('#vcard')).toBeHidden();
+});
+
+test('the frame buttons show while paused and hide while playing', async ({ page }) => {
+  const width = async () => (await page.locator('#ff').boundingBox())?.width ?? 0;
+  await pause(page);
+  await expect.poll(width).toBeGreaterThan(30);
+  await page.mouse.move(5, 5);
+  await page.keyboard.press('k');
+  await expect.poll(width).toBeLessThan(1);
+});
+
+test('settings: pick a speed, and Loop this video turns autoplay off and back', async ({ page }) => {
+  await pause(page);
+  const menu = page.locator('#menu');
+  await page.locator('#set').click();
+  await expect(menu).toBeVisible();
+  await menu.getByText('Playback speed').click();
+  await menu.getByText('1.5×').click();
+  await expect(menu).toBeHidden();
+  expect(await page.evaluate(() => document.querySelector('#v').playbackRate)).toBe(1.5);
+  await page.locator('#set').click();
+  await expect(menu.locator('.mrow', { hasText: 'Playback speed' })).toContainText('1.5×');
+  const loop = menu.locator('[data-loop]'), auto = page.locator('#autoB');
+  await expect(auto).toHaveAttribute('aria-checked', 'true');
+  await loop.click();
+  await expect(loop).toHaveAttribute('aria-checked', 'true');
+  await expect(auto).toHaveAttribute('aria-checked', 'false');
+  expect(await page.evaluate(() => document.querySelector('#v').loop)).toBe(true);
+  await auto.click();
+  await expect(auto).toHaveAttribute('aria-checked', 'true');
+  await page.locator('#set').click();
+  await expect(loop).toHaveAttribute('aria-checked', 'false');
+  expect(await page.evaluate(() => document.querySelector('#v').loop)).toBe(false);
+});
+
+test('settings: Audio picks one track, several or all', async ({ page }) => {
+  await page.locator('#lst').click();
+  await page.locator('#items .it', { hasText: 'charlie' }).click();
+  await expect(page.locator('#title')).toHaveText('charlie.mp4');
+  await ready(page);
+  const menu = page.locator('#menu'), row = menu.locator('.mrow', { hasText: 'Audio' });
+  const on = () => page.evaluate(() => [...document.querySelector('#v').audioTracks].map(t => t.enabled));
+  await page.locator('#set').click();
+  await expect(row).toContainText('Track 1');
+  await row.click();
+  const t1 = menu.locator('[data-a="0"]'), t2 = menu.locator('[data-a="1"]');
+  await expect(t1).toHaveAttribute('aria-checked', 'true');
+  await expect(t2).toHaveAttribute('aria-checked', 'false');
+  await t2.click();  // both: each plays from its own element, the video's own sound is off
+  await expect(t2).toHaveAttribute('aria-checked', 'true');
+  expect(await on()).toEqual([false, false]);
+  await t1.click();  // just track 2, through the video
+  await expect(t1).toHaveAttribute('aria-checked', 'false');
+  expect(await on()).toEqual([false, true]);
+  await t2.click();  // the last ticked track stays ticked
+  await expect(t2).toHaveAttribute('aria-checked', 'true');
+  await menu.locator('.mback').click();
+  await expect(row).toContainText('Track 2');
+  await row.click();
+  await t1.click();
+  await menu.locator('.mback').click();
+  await expect(row).toContainText('All');
 });
 
 test('Up next lists the folder, searches it, and opens a video', async ({ page }) => {
   await page.locator('#lst').click();
   const items = page.locator('#items .it');
-  await expect(items).toHaveCount(2);
+  await expect(items).toHaveCount(3);
   await expect(page.locator('#items .it.cur')).toHaveCount(1);
   await page.locator('#srchB').click();
   await page.locator('#q').fill('brav');
@@ -135,7 +208,7 @@ test('clip panel: Customize, pick a resolution, switch to GIF and back, then Aut
 const SHORTCUTS = [
   { id: 'play', key: 'K', check: async page => { const p = (await vid(page)).paused; return async () => expect.poll(async () => (await vid(page)).paused).toBe(!p) } },
   { id: 'mute', key: 'M', check: async page => { const m = await page.evaluate(() => document.querySelector('#v').muted); return async () => expect.poll(() => page.evaluate(() => document.querySelector('#v').muted)).toBe(!m) } },
-  { id: 'next', key: 'N', check: async page => { const t = await page.locator('#title').textContent(); return async () => expect(page.locator('#title')).not.toHaveText(t) } },
+  { id: 'next', key: 'Shift+N', check: async page => { const t = await page.locator('#title').textContent(); return async () => expect(page.locator('#title')).not.toHaveText(t) } },
   { id: 'clipb', key: 'C', check: async page => async () => expect(page.locator('#clipbox')).toBeVisible() },
   { id: 'inf', key: 'I', check: async page => async () => expect(page.locator('#infop')).toBeVisible() },
   { id: 'ff', key: '.', check: async page => { await pause(page); const t = (await vid(page)).t; return async () => expect.poll(async () => (await vid(page)).t).toBeGreaterThan(t) } },
@@ -144,7 +217,7 @@ for (const s of SHORTCUTS) {
   test(`the ${s.id} button's shortcut is ${s.key}, and the key and the button do the same`, async ({ page }) => {
     await expect(page.locator('#' + s.id)).toHaveAttribute('data-key', s.key);
     let done = await s.check(page);
-    await page.keyboard.press(s.key.toLowerCase());
+    await page.keyboard.press(s.key.length === 1 ? s.key.toLowerCase() : s.key);
     await done();
     await page.reload();
     await ready(page);

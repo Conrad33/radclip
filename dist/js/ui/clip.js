@@ -1,17 +1,18 @@
 // The clip tool: the range on the seek bar, the clip box (format, max size, quality), previewing the
-// chosen audio tracks, and exporting. The size and quality maths is in lib/clip.js.
+// ticked audio tracks (audio.js plays them), and exporting. The size and quality maths is in lib/clip.js.
 import { $, T, invoke, S, v, P, prog, osd, tgt, $in, up } from './core.js';
 import { st, clip, curFile, nowT } from './state.js';
 import { fmt3, esc, mbStr, fpsStr, dirOf } from '../lib/format.js';
 import { FMTN, resChoices, fpsChoices, defaultAudio as defaultAudioFor, isShadowPlayPair, planClip, encInfo as encInfoFor,
   parseMb, clipSource, isCustom as isCustomFor, nearestOption, lenText, trackText, toggleTrack, resAfterFormat,
-  exportOpts, exportError, savePath, syncStep } from '../lib/clip.js';
+  exportOpts, exportError, savePath } from '../lib/clip.js';
 import { setEdge, dragEdge, grabEdge, labelSpots } from '../lib/range.js';
 import { tipHide } from './tooltip.js';
 import { closeOthers, idleKick, scrubSeek } from './player.js';
 import { loadProbe, loadFrameTimes } from './info.js';
 import { refreshList } from './playlist.js';
 import { diagLink } from './about.js';
+import { audioApply, audioReset, audioTick, playAud } from './audio.js';
 
 const cbox = $('#clipbox');
 const fpsKey = () => curFmt() === 'gif' ? 'qFpsGif' : 'qFps';
@@ -24,9 +25,11 @@ function clipSrc() {
    Each setting is Auto on its own, so Auto ones keep adapting to the format and size. */
 const curFmt = () => S.get('clipFormat', 'av1');
 const qRes = () => String(S.get('qRes', 'auto')), qFps = () => String(S.get(fpsKey(), 'auto'));
-const clipAud = () => curFmt() === 'gif' ? [] : (clip.aSel || defaultAudio());
+/** The tracks ticked for the clip; while the panel is open, these are the ones that play. */
+export function clipAud() { return curFmt() === 'gif' ? [] : (clip.aSel || defaultAudio()) }
 const isCustom = () => isCustomFor({ res: qRes(), fps: qFps(), fmt: curFmt(), aSel: clip.aSel, defAudio: defaultAudio() });
-const defaultAudio = () => defaultAudioFor(audTracks(), curFile().name);
+// Auto audio is what you're hearing (the Audio setting), when the details agree with the player's tracks
+const defaultAudio = () => { const a = audTracks(), p = playAud(); return p.every(i => i < a.length) && a.length === (v.audioTracks ? v.audioTracks.length : 0) ? p : defaultAudioFor(a, curFile().name) };
 function clipInitFile() {
   if (clip.aSel == null) clip.aSel = defaultAudio();
 }
@@ -50,11 +53,11 @@ export function clipOpen(on) {
     loadProbe().then(() => { clipInitFile(); clipRender() });
     encLoad().catch(() => {});
     loadFrameTimes();  // the frame timings tell a variable frame rate apart, for the frame-rate choices
-  } else applyPreviewAudio();
+  } else audioApply();
 }
 /** Another video was loaded: start its clip afresh. */
 export function clipFileChanged() {
-  setExtras(0); audMode = null; clip.file = null;
+  audioReset(); clip.file = null;
   if (!clip.on || clip.busy) return;
   const go = () => { clipToForm(); clipNewFile(); clipRender(); loadProbe().then(() => { clipInitFile(); clipRender() }) };
   if (isFinite(v.duration) && v.duration) go(); else v.addEventListener('loadedmetadata', go, { once: true });
@@ -80,48 +83,6 @@ function renderAud(f) {
   }).join('') + '</div>';
 }
 
-/* ---------- previewing the chosen audio tracks ----------
-   While clipping, only the ticked tracks play; each track plays from a hidden audio element kept in sync. */
-const extras = /** @type {HTMLAudioElement[]} */ ([]); let audMode = /** @type {'clip' | null} */ (null), syncT = 0;
-function setExtras(n) {
-  extras.splice(0).forEach(x => { x.pause(); x.removeAttribute('src'); x.load() });
-  for (let k = 0; k < n; k++) {
-    const a = document.createElement('audio'); a.preload = 'auto'; a.src = v.currentSrc; a.muted = true; a.dataset.on = '';
-    a.addEventListener('loadedmetadata', () => { const at = a.audioTracks; if (at) for (let i = 0; i < at.length; i++) at[i].enabled = i === k; a.currentTime = v.currentTime; syncExtras(false) }, { once: true });
-    extras.push(a);
-  }
-}
-/* keep the extra track players on the video's clock: jump only after a real seek or a big gap,
-   otherwise correct small drift by playing slightly faster or slower (pitch is preserved) */
-function syncExtras(seek) {
-  for (const a of extras) {
-    a.volume = v.volume; a.muted = v.muted || !a.dataset.on;
-    if (a.readyState < 1) continue;
-    const s = syncStep({ d: a.currentTime - v.currentTime, seek, paused: v.paused, rate: v.playbackRate });
-    if (s.jump) a.currentTime = v.currentTime;
-    a.playbackRate = s.rate;
-    if (v.paused && !a.paused) a.pause();
-    if (!v.paused && a.paused) a.play().catch(() => {});
-  }
-}
-function applyPreviewAudio() {
-  const at = v.audioTracks || /** @type {NonNullable<HTMLMediaElement['audioTracks']>} */ ({ length: 0 }), n = at.length;
-  if (!clip.on || !n) {
-    if (extras.length) setExtras(0);
-    if (n && audMode === 'clip') for (let i = 0; i < n; i++) at[i].enabled = i === 0;
-    audMode = null; return;
-  }
-  if (audMode !== 'clip') {
-    // every track plays from its own preloaded audio element; the video's own sound is switched off
-    for (let i = 0; i < n; i++) at[i].enabled = false;
-    setExtras(n); audMode = 'clip';
-  }
-  const sel = clipAud();
-  extras.forEach((a, i) => { a.dataset.on = sel.includes(i) ? '1' : '' });
-  syncExtras(false);
-}
-v.addEventListener('seeked', () => { if (extras.length) syncExtras(true) });
-['play', 'pause', 'ratechange', 'volumechange'].forEach(ev => v.addEventListener(ev, () => { if (extras.length) syncExtras(false) }));
 
 /* ---------- drawing ---------- */
 function clipDraw() {
@@ -159,13 +120,13 @@ export function clipRender() {
   if (custom) delete bd.dataset.tip; else bd.dataset.tip = pl.noLimit ? 'Quality is set automatically to match the original' : 'Quality is set automatically to fit the max size';
   $('#crsub').textContent = `${pl.noLimit ? 'About ' : ''}${mbStr(pl.est)}`;
   $('#clqb').hidden = !pl.low || noFf;
-  applyPreviewAudio();
+  audioApply();
   const ex = $in('#cexp'); ex.textContent = clip.err ? 'Try again' : 'Export'; ex.disabled = noFf || len < 0.05;
   clipDraw();
 }
-/** On every frame: keeps extra audio in sync, and stops playback at the clip's end. */
+/** On every frame: keeps extra audio in time, and stops playback at the clip's end. */
 export function clipTick(t) {
-  if (extras.length && !v.paused && performance.now() - syncT > 250) { syncT = performance.now(); syncExtras(false) }
+  audioTick();
   if (!clip.on || v.paused || clip.drag) return;
   if (t >= clip.e - 0.0005) { v.pause(); v.currentTime = clip.e }
 }

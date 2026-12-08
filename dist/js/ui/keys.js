@@ -1,6 +1,6 @@
 // Keyboard shortcuts: runs the actions in lib/keys.js's table. Buttons show their key in their tooltip
 // (data-key in index.html); test/keys.test.js checks the two agree.
-import { $, v, menu, infop, osd, tgt } from './core.js';
+import { $, v, infop, osd, tgt } from './core.js';
 import { clip } from './state.js';
 import { toggle, seekBy, seekTo, go, bumpRate, fullscreen, isFullscreen, idleKick, side } from './player.js';
 import { holdStart, holdEnd, heldDir } from './step.js';
@@ -8,6 +8,7 @@ import { showInfo } from './info.js';
 import { clipOpen, clipSet } from './clip.js';
 import { aboutOpen, aboutIsOpen } from './about.js';
 import { smenu } from './playlist.js';
+import { setOpen, setIsOpen } from './settings.js';
 import { keyAction } from '../lib/keys.js';
 
 // a mouse click shouldn't leave a button focused, or Space would press it again instead of playing
@@ -17,7 +18,7 @@ document.addEventListener('keyup', e => { if ((e.key === ',' && heldDir() < 0) |
 /** Escape closes the topmost open thing; returns false if nothing was open. */
 function escape() {
   if (aboutIsOpen()) aboutOpen(false);
-  else if (menu.classList.contains('on')) menu.classList.remove('on');
+  else if (setIsOpen()) setOpen(false);
   else if (smenu.classList.contains('on')) smenu.classList.remove('on');
   else if (!infop.hidden) showInfo(false);
   else if (clip.on && !clip.busy) clipOpen(false);
@@ -43,7 +44,7 @@ document.addEventListener('keydown', e => {
   if (tg.matches('select,textarea,input:not([type=range])')) return;
   const k = e.key.length === 1 ? e.key.toLowerCase() : e.key;
   if (tg.matches('input[type=range]') && k.startsWith('Arrow')) return;
-  const a = keyAction(k);
+  const a = keyAction(k, e.shiftKey);
   if (!a) return;
   const [name, arg] = a;
   const h = name === 'escape' ? escape() : (ACTIONS[name](arg, e), true);

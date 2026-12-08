@@ -11,6 +11,10 @@ test('keyAction: letters in either case, digits jump to tenths, unknown keys do 
   assert.deepEqual(keyAction('7'), ['seekFrac', 0.7]);
   assert.deepEqual(keyAction('0'), ['seekFrac', 0]);
   assert.equal(keyAction('q'), null);
+  assert.equal(keyAction('n'), null);  // next and previous video need Shift, as on YouTube
+  assert.deepEqual(keyAction('N', true), ['go', 1]);
+  assert.deepEqual(keyAction('P', true), ['go', -1]);
+  assert.deepEqual(keyAction('K', true), ['toggle']);  // other letters work with Shift too
   assert.equal(keyAction('F5'), null);
 });
 
@@ -30,8 +34,8 @@ test('every button with a shortcut in its tooltip is listed here', () => {
 test("each button's tooltip key does what the button does", () => {
   for (const [id, key] of tips) {
     if (!key) continue;
-    const k = key === 'Esc' ? 'Escape' : key;
-    assert.deepEqual(keyAction(k), BUTTONS[id], `#${id}'s tooltip says ${key}`);
+    const shift = key.startsWith('Shift+'), k = key === 'Esc' ? 'Escape' : key.replace('Shift+', '');
+    assert.deepEqual(keyAction(k, shift), BUTTONS[id], `#${id}'s tooltip says ${key}`);
   }
 });
 

@@ -100,13 +100,12 @@ test('countText and searchHint', () => {
   assert.equal(searchHint(30), 'Search 30 videos');
 });
 
-test('modeView: autoplay on loops the folder and offers shuffle; off loops the one video', () => {
+test('modeView: Up next loops and shuffles the folder with autoplay on; the video loops only with it off', () => {
   const off = { auto: false, loopAll: false, loopOne: false, shuf: false };
-  assert.deepEqual(modeView(off), { videoLoops: false, loopOn: false, loopBadge: null, loopTip: 'Loop this video', shufShown: false, shufTip: 'Shuffle', autoTip: 'Autoplay is off' });
-  const one = modeView({ ...off, loopOne: true });
-  assert.equal(one.videoLoops, true); assert.equal(one.loopBadge, 'one'); assert.equal(one.loopTip, 'Stop looping');
+  assert.deepEqual(modeView(off), { videoLoops: false, loopShown: false, loopOn: false, loopTip: 'Loop all videos', shufShown: false, shufTip: 'Shuffle', autoTip: 'Autoplay is off' });
+  assert.equal(modeView({ ...off, loopOne: true }).videoLoops, true);
   const all = modeView({ auto: true, loopAll: true, loopOne: true, shuf: true });
   assert.equal(all.videoLoops, false);  // the folder loops, not the video
-  assert.equal(all.loopBadge, 'all'); assert.equal(all.shufShown, true); assert.equal(all.shufTip, 'Stop shuffling'); assert.equal(all.autoTip, 'Autoplay is on');
-  assert.equal(modeView({ ...off, auto: true }).loopTip, 'Loop all videos');
+  assert.equal(all.loopShown, true); assert.equal(all.loopOn, true); assert.equal(all.loopTip, 'Stop looping');
+  assert.equal(all.shufShown, true); assert.equal(all.shufTip, 'Stop shuffling'); assert.equal(all.autoTip, 'Autoplay is on');
 });

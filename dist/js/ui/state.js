@@ -38,6 +38,8 @@ export const st = {
   loopAll: S.get('loopAll', false),
   loopOne: S.get('loopOne', false),
   shuf: S.get('shuf', false),
+  /** the Audio setting: tracks picked, by position (null for the default), and how many the video had */
+  aSel: /** @type {number[] | null} */ (null), aN: 0,
 };
 
 /** The clip tool: range, state of an export, and the last result. */

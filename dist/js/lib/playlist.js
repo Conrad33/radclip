@@ -106,16 +106,15 @@ export const searchHint = total => total ? `Search ${videos(total)}` : 'Search v
 /* ---------- autoplay, loop, shuffle ---------- */
 
 /**
- * What the mode buttons show. With autoplay on, loop repeats the folder and shuffle is offered; with it
- * off, loop repeats the one video (the video element loops it itself).
+ * What the mode buttons show. Up next's loop and shuffle are for playing the folder, so they show only
+ * with autoplay on. Looping the one video (the video element loops it itself) is in the settings menu,
+ * and needs autoplay off: turning either on turns the other off.
  * @param {{ auto: boolean, loopAll: boolean, loopOne: boolean, shuf: boolean }} m
  */
 export function modeView({ auto, loopAll, loopOne, shuf }) {
-  const loopOn = auto ? loopAll : loopOne;
   return {
     videoLoops: !auto && loopOne,
-    loopOn, loopBadge: !auto && loopOne ? 'one' : auto && loopAll ? 'all' : null,
-    loopTip: loopOn ? 'Stop looping' : auto ? 'Loop all videos' : 'Loop this video',
+    loopShown: auto, loopOn: loopAll, loopTip: loopAll ? 'Stop looping' : 'Loop all videos',
     shufShown: auto, shufTip: shuf ? 'Stop shuffling' : 'Shuffle',
     autoTip: auto ? 'Autoplay is on' : 'Autoplay is off',
   };
