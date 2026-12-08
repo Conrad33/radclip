@@ -128,7 +128,7 @@ pub fn install(info: &UpdateInfo) -> Result<(), String> {
     let path = dir.join(format!("RadClip-Setup-{}.exe", info.version));
     std::fs::write(&path, &data).map_err(|e| e.to_string())?;
     let mut c = Command::new(&path);
-    c.arg("/S").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    c.args(["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;

@@ -6,6 +6,7 @@ use crate::app::{App, Open, Req};
 use crate::clip::Format;
 use crate::engine::Engine;
 use crate::gpu::Gpu;
+use crate::logic::keys::Action;
 use egui::accesskit::Role;
 use egui_kittest::kittest::Queryable;
 use egui_kittest::Harness;
@@ -108,6 +109,20 @@ fn search_narrows_up_next_and_enter_plays_the_first() {
     assert!(h.query_by_label("alpha.mp4").is_none());
     h.key_press(egui::Key::Enter);
     until(&mut h, "bravo", |a| a.cur().is_some_and(|f| f.name == "bravo.mp4") && a.ready());
+}
+
+#[test]
+fn on_top_shows_a_pin_that_turns_it_off() {
+    let mut h = stage();
+    assert!(h.query_by_label("Turn off always on top").is_none());
+    h.state_mut().act(Action::OnTop, false); // what T does
+    h.run_steps(2);
+    assert!(h.state().on_top);
+    h.get_by_label("Turn off always on top").click();
+    h.run_steps(2);
+    assert!(!h.state().on_top);
+    let reqs: Vec<_> = h.state().reqs.iter().filter(|r| matches!(r, Req::OnTop(_))).collect();
+    assert!(matches!(reqs[..], [Req::OnTop(true), Req::OnTop(false)]), "{reqs:?}");
 }
 
 #[test]

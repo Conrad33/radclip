@@ -17,7 +17,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: out-av
-          key: av-${{ hashFiles('tools/build-av.sh', 'tools/radclip-av.def') }}
+          key: av-${{ hashFiles('tools/build-av.sh', 'tools/versions.sh', 'tools/radclip-av.def') }}
       - name: Build radclip-av.dll
         if: steps.cache.outputs.cache-hit != 'true'
         env:

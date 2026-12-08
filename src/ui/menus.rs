@@ -58,6 +58,12 @@ fn file(ui: &mut Ui, app: &mut App, path: &str) {
     }
 }
 
+fn on_top(ui: &mut Ui, app: &mut App) {
+    if entry(ui, "Always on top", "T", Some(app.on_top), false) {
+        app.set_on_top(!app.on_top);
+    }
+}
+
 /// The menu for the video, or for the window with nothing open.
 pub fn video(resp: &Response, app: &mut App) {
     resp.context_menu(|ui| {
@@ -69,6 +75,7 @@ pub fn video(resp: &Response, app: &mut App) {
                 app.reqs.push(Req::PickFolder);
             }
             line(ui);
+            on_top(ui, app);
             if entry(ui, "About RadClip", "", None, false) {
                 app.show_about(true);
             }
@@ -78,6 +85,7 @@ pub fn video(resp: &Response, app: &mut App) {
         if entry(ui, "Loop", "", Some(app.looping_one()), false) {
             app.set_loop_one(!app.looping_one());
         }
+        on_top(ui, app);
         line(ui);
         if entry(ui, "Copy frame", "", None, off) {
             app.reqs.push(Req::CopyFrame);

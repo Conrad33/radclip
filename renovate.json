@@ -1,0 +1,62 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["config:recommended"],
+  "description": "Weekly dependency updates. A scheduled Claude job reviews them: it merges what CI covers and leaves pull requests labelled 'check by hand' for a person.",
+  "timezone": "UTC",
+  "schedule": ["* 0-5 * * 1"],
+  "minimumReleaseAge": "7 days",
+  "internalChecksFilter": "strict",
+  "labels": ["dependencies"],
+  "lockFileMaintenance": {
+    "enabled": true,
+    "schedule": ["* 0-5 * * 1"]
+  },
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "What the build scripts build (tools/versions.sh), and the Inno Setup the Build workflow installs",
+      "managerFilePatterns": ["/^tools/versions\\.sh$/", "/^\\.github/workflows/build\\.yml$/"],
+      "matchStrings": [
+        "# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)(?: registryUrl=(?<registryUrl>\\S+))?(?: versioning=(?<versioning>\\S+))?\\s*\\n\\s*[A-Za-z0-9_]+(?:=|: ) *(?<currentValue>\\S+)"
+      ]
+    }
+  ],
+  "packageRules": [
+    {
+      "description": "Rust crates: minor and patch updates together",
+      "matchManagers": ["cargo"],
+      "matchUpdateTypes": ["minor", "patch"],
+      "groupName": "Rust crates"
+    },
+    {
+      "description": "egui's crates have to move together",
+      "matchPackageNames": ["/^egui/", "/^eframe$/", "/^epaint/", "/^emath$/", "/^ecolor$/"],
+      "groupName": "egui"
+    },
+    {
+      "matchManagers": ["github-actions"],
+      "groupName": "GitHub Actions"
+    },
+    {
+      "description": "CI can't test the graphics card encoders and decoding these touch",
+      "matchDepNames": ["FFmpeg/FFmpeg", "FFmpeg/nv-codec-headers"],
+      "addLabels": ["check by hand"]
+    },
+    {
+      "description": "A new FFmpeg branch (past 7.1) or SVT-AV1 3.x needs code changes: only when asked for on the Dependency Dashboard",
+      "matchDepNames": ["FFmpeg/FFmpeg"],
+      "matchUpdateTypes": ["major", "minor"],
+      "dependencyDashboardApproval": true
+    },
+    {
+      "matchDepNames": ["AOMediaCodec/SVT-AV1"],
+      "matchUpdateTypes": ["major"],
+      "dependencyDashboardApproval": true
+    },
+    {
+      "description": "Newer headers need a newer NVIDIA driver than some people have",
+      "matchDepNames": ["FFmpeg/nv-codec-headers"],
+      "dependencyDashboardApproval": true
+    }
+  ]
+}
