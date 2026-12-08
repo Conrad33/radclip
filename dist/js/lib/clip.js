@@ -1,13 +1,17 @@
 // Clip export choices: resolution, frame rate and bitrate for a format and size limit, which audio
 // tracks go in, and where encoding happens. Pure functions, tested in test/clip.test.js.
 
-import { STD_FPS } from './frames.js';
+import { STD_FPS, srcRate } from './frames.js';
+import { fmt3, chans, dirOf } from './format.js';
 
 /** Format names as shown. @type {Record<ClipFormat, string>} */
 export const FMTN = { h264: 'H.264', hevc: 'HEVC', av1: 'AV1', gif: 'GIF' };
 
 /** Resolutions offered below the source's own. */
 export const RES = [2160, 1440, 1080, 720, 480, 360, 240];
+
+/** The resolutions a clip can have: the source's own, then the standard ones below it. @param {number} srcH */
+export const resChoices = srcH => [srcH, ...RES.filter(h => h < srcH)];
 
 /** GIF stores frame delays in hundredths of a second, so only 100/n rates play evenly; Auto uses 20 and 10. */
 export const GIFR = [50, 25, 20, 15, 10];
@@ -95,7 +99,7 @@ export const isShadowPlayPair = (tracks, fileName) => tracks.length === 2 && /\.
 export function planClip({ fmt, src, len, mb, res, fps, custom, aSel, nAudio, fileSize, fileDur }) {
   const dur = Math.max(0.05, len);
   const maxB = (mb > 0 ? mb : 0) * 1e6, noLimit = !(maxB > 0), ar = src.w / src.h;
-  const hs = [src.h, ...RES.filter(h => h < src.h)];
+  const hs = resChoices(src.h);
   if (fmt === 'gif') {
     const gl = gifRates(src.fps);
     const h0 = res === 'auto' ? Math.min(src.h, 480) : Math.min(+res, src.h);
@@ -180,3 +184,120 @@ export function diagRows(enc) {
 /** Whether Diagnostics should warn: ffmpeg missing, or a graphics card that failed its test.
     @param {Partial<Encoders>} enc */
 export const diagWarn = enc => !enc.ffmpeg || diagRows(enc).some(x => x[2] === 'warn');
+/* ---------- the clip box's inputs and labels ---------- */
+
+/** The max size box's number, accepting a comma as the decimal mark; NaN when it isn't a number.
+    @param {string} s */
+export const parseMb = s => parseFloat(String(s).replace(',', '.'));
+
+/**
+ * The source video's size, frame rate and codec for planning. The video element's own size wins (it's
+ * what plays); then the file's details; then 1080p. The rate comes from the file's frame timings when it
+ * has a variable frame rate, else its reported rate, else the frame length measured while playing.
+ * @param {{ videoWidth: number, videoHeight: number, track?: TrackInfo | null, fd?: number, ft?: number[] | null }} o
+ * @returns {{ h: number, w: number, fps: number, codec: string }}
+ */
+export function clipSource({ videoWidth, videoHeight, track, fd, ft }) {
+  return {
+    h: videoHeight || (track && track.height) || 1080,
+    w: videoWidth || (track && track.width) || 1920,
+    fps: srcRate(ft, (track && track.fps) || (fd ? 1 / fd : 60)),
+    codec: (track && track.codec) || '',
+  };
+}
+
+/**
+ * Whether the quality settings are Custom: a resolution or frame rate picked, or audio tracks other than
+ * the default (GIFs have no audio, so only the first two count for them).
+ * @param {{ res: string, fps: string, fmt: ClipFormat, aSel: number[] | null, defAudio: number[] }} o
+ */
+export function isCustom({ res, fps, fmt, aSel, defAudio }) {
+  const aud = fmt !== 'gif' && !!aSel && aSel.join() !== defAudio.join();
+  return res !== 'auto' || fps !== 'auto' || aud;
+}
+
+/**
+ * The option to light up for a value: the nearest one, since a GIF made to fit can land between sizes
+ * and a 59.94 fps source between rates.
+ * @param {[string, string][]} opts value and label @param {string | number} val @returns {string}
+ */
+export const nearestOption = (opts, val) => opts.reduce((a, o) => Math.abs(+o[0] - +val) < Math.abs(+a[0] - +val) ? o : a, opts[0])[0];
+
+/** A clip's length as shown: tenths of a second under a minute (9.6 s), else 1:05.3. @param {number} len */
+export const lenText = len => len < 60 ? len.toFixed(1) + ' s' : fmt3(len);
+
+/**
+ * An audio track's row: the extra name after "Track n" (its own name, or game/mic for a ShadowPlay pair)
+ * and the detail line (channels · kHz · codec).
+ * @param {TrackInfo} t @param {number} i its position among the audio tracks @param {boolean} shadowPlay
+ * @returns {{ name: string, sub: string }}
+ */
+export function trackText(t, i, shadowPlay) {
+  const khz = t.sample_rate ? +(t.sample_rate / 1000).toFixed(1) + ' kHz' : null;
+  return { name: t.name || (shadowPlay ? (i ? 'mic' : 'game') : ''), sub: [chans(t.channels), khz, t.codec].filter(Boolean).join(' · ') };
+}
+
+/** The audio selection with track n ticked or unticked, in track order.
+    @param {number[] | null} sel @param {number} n @param {boolean} on @returns {number[]} */
+export const toggleTrack = (sel, n, on) => on ? [...new Set([...(sel || []), n])].sort((a, b) => a - b) : (sel || []).filter(x => x !== n);
+
+/**
+ * The resolution setting after switching format. GIF and video sizes differ so much that a picked
+ * resolution doesn't carry over between them: it moves to the new kind's starting size (480p for GIF,
+ * Auto's pick for video). Returns the new setting, or null to keep it.
+ * @param {ClipFormat} was @param {ClipFormat} now @param {string} res @param {number} srcH
+ * @param {number} autoH what Auto would pick for video
+ */
+export function resAfterFormat(was, now, res, srcH, autoH) {
+  if ((was === 'gif') === (now === 'gif') || res === 'auto') return null;
+  return String(now === 'gif' ? Math.min(srcH, 480) : autoH);
+}
+
+/* ---------- exporting ---------- */
+
+/**
+ * The export's options for the backend (clip.rs ClipOpts), from the plan. Height and frame rate are only
+ * sent when they change from the source (GIF always sets both); null keeps the source's.
+ * @param {{ path: string, s: number, e: number, src: { h: number, fps: number }, pl: ReturnType<typeof planClip> }} o
+ * @returns {ClipOpts}
+ */
+export function exportOpts({ path, s, e, src, pl }) {
+  const gif = pl.fmt === 'gif';
+  return {
+    path, start: s, end: e, maxMb: pl.noLimit ? 0 : pl.mb, format: pl.fmt,
+    height: gif || pl.h < src.h ? pl.h : null,
+    fps: gif || Math.abs(pl.f - src.fps) > 0.01 ? pl.f : null,
+    audio: pl.aSel, audioKbps: ('audK' in pl && pl.audK) || 128, fpsLocked: !!pl.fpsLocked, srcHeight: src.h,
+    maxVideoKbps: gif || !('cap' in pl) ? null : pl.cap ?? null,
+  };
+}
+
+/** What to show for a failed export: a title and ffmpeg's last line, kept short. Null when it was cancelled.
+    @param {string} msg @returns {[string, string] | null} */
+export function exportError(msg) {
+  if (msg === 'cancelled') return null;
+  let t = msg.split('\n').map(x => x.trim()).filter(Boolean).pop() || msg;
+  t = t.replace(/^\[[^\]]*\]\s*/, '');
+  return ['Export failed', t.length > 90 ? t.slice(0, 88) + '…' : t];
+}
+
+/** Where the save dialog starts: next to the video, named after it with _clip.
+    @param {string} filePath @param {string} fileName @param {string} ext */
+export function savePath(filePath, fileName, ext) {
+  const sep = filePath.includes('\\') ? '\\' : '/';
+  return dirOf(filePath) + sep + fileName.replace(/\.[^.]+$/, '') + '_clip.' + ext;
+}
+
+/* ---------- previewing audio tracks ---------- */
+
+/**
+ * Keeping a track's audio element on the video's clock, given how far ahead of the video it is (d,
+ * seconds): jump after a real seek or a big gap, otherwise nudge its speed to close small drift (pitch
+ * is kept). Returns whether to jump and the playback rate to use.
+ * @param {{ d: number, seek: boolean, paused: boolean, rate: number }} o @returns {{ jump: boolean, rate: number }}
+ */
+export function syncStep({ d, seek, paused, rate }) {
+  if (seek || Math.abs(d) > 0.3) return { jump: Math.abs(d) > 0.01, rate };
+  if (!paused && Math.abs(d) > 0.03) return { jump: false, rate: rate * (d > 0 ? 0.96 : 1.04) };
+  return { jump: false, rate };
+}
