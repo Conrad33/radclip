@@ -1,7 +1,7 @@
 // Frame tracking during playback, and stepping frame by frame (also with variable frame rate video).
 import { v, hasRVFC, sleep } from './core.js';
 import { st, clip, nowT } from './state.js';
-import { median, snap, ftTarget as ftTargetIn } from '../lib/frames.js';
+import { median, snap, ftTarget as ftTargetIn, stepFrame, moved, backTries, forwardTries, holdWait, holdRate } from '../lib/frames.js';
 import { ui } from './player.js';
 import { liveInfo, loadFrameTimes, idxFromTime } from './info.js';
 
@@ -72,7 +72,7 @@ async function holdPlay() {
   const hi = clip.on ? clip.e : v.duration, end = () => nowT() >= hi - (st.fd || 0.02) * 1.5;
   if (end()) return;
   hp = { muted: v.muted, rate: v.playbackRate }; st.probing = true; st.fIdx = null;
-  v.muted = true; v.playbackRate = Math.min(1, Math.max(0.0625, 12 * (st.fd || 1 / 30)));
+  v.muted = true; v.playbackRate = holdRate(st.fd);
   v.play().catch(() => {});
   hpT = setInterval(() => { if (end()) stopHoldPlay() }, 15);
 }
@@ -94,7 +94,7 @@ async function runSteps() {
       if (!ok) { stepQ = 0; repeat = 0; break }
       durs.push(el); if (durs.length > 6) durs.shift();
       // held back: keep an even pace instead of speeding up and slowing down with keyframe distance
-      if (repeat && !stepQ) { const w = Math.max(83, ...durs) - el; if (w > 0) await sleep(w) }
+      if (repeat && !stepQ) { const w = holdWait(durs, el); if (w > 0) await sleep(w) }
     }
   } finally { st.stepping = false; st.pos = null; ui() }
 }
@@ -109,7 +109,7 @@ function seekFrame(t) {
   });
 }
 function noteStep(t0, mt, dir) {
-  const base = (st.fIdx != null && st.fIdxT != null && Math.abs(t0 - st.fIdxT) < 1e-4) ? st.fIdx : idxFromTime(t0);
+  const base = stepFrame(st.fIdx, st.fIdxT, t0) ?? idxFromTime(t0);
   if (base == null) { st.fIdx = null; return }
   st.fIdx = Math.max(0, base + dir); st.fIdxT = mt;
 }
@@ -118,26 +118,23 @@ const ftTarget = (t0, dir) => st.ft ? ftTargetIn(st.ft, t0, dir, st.fd) : null;
 async function stepOne(dir) {
   const d = st.fd || 1 / 30, lo = clip.on ? clip.s : 0, hi = clip.on ? clip.e : v.duration;
   const t0 = nowT();
-  const moved = mt => dir > 0 ? mt > t0 + 0.0001 : mt < t0 - 0.0001;
   const done = mt => { noteStep(t0, mt, dir); liveInfo(mt, true); return true };
   if (dir < 0 && t0 <= lo + 0.0005) return false;
   const tg = ftTarget(t0, dir);
-  if (tg != null && (dir < 0 || tg < hi)) { const mt = await seekFrame(Math.max(lo, tg)); if (moved(mt)) return done(mt) }
+  if (tg != null && (dir < 0 || tg < hi)) { const mt = await seekFrame(Math.max(lo, tg)); if (moved(mt, t0, dir)) return done(mt) }
   if (dir < 0) {
     // just before this frame's start; if that still shows this frame (timestamp rounding), reach further back
-    for (const back of [0.0005, d * 0.25, d * 0.5, d, d * 2]) {
+    for (const back of backTries(d)) {
       const mt = await seekFrame(Math.max(lo, t0 - back));
-      if (moved(mt)) return done(mt);
+      if (moved(mt, t0, dir)) return done(mt);
       if (t0 - back <= lo) break;
     }
     return false;
   }
-  let t = t0 + d + 0.001;
-  for (let k = 0; k < 10; k++) {
+  for (const t of forwardTries(t0, d)) {
     if (t >= hi) { if (hi < v.duration) await seekFrame(hi); return false }
     const mt = await seekFrame(t);
-    if (moved(mt)) return done(mt);
-    t += d * 0.5;
+    if (moved(mt, t0, dir)) return done(mt);
   }
   return false;
 }

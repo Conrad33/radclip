@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { median, snap, frameAt, isVfr, ftTarget, srcRate } from '../dist/js/lib/frames.js';
+import { median, snap, frameAt, isVfr, ftTarget, srcRate, frameIndex, stepFrame, moved, backTries, forwardTries, holdWait, holdRate } from '../dist/js/lib/frames.js';
 
 /** Frame start times: n frames at a fixed rate, optionally rounded to the millisecond. */
 const even = (n, fps, round = false) => Array.from({ length: n }, (_, i) => round ? Math.round(i / fps * 1000) / 1000 : i / fps);
@@ -58,4 +58,45 @@ test('srcRate finds the real rate of a recording that drops frames', () => {
   // too few frames to judge
   assert.equal(srcRate(dropping(30, 10), 54.5), 54.5);
   assert.equal(srcRate(null, 60), 60);
+});
+
+test('frameIndex: from frame times, else time over frame length, else unknown', () => {
+  assert.equal(frameIndex(1.01, [0, 0.5, 1, 1.5], 0, null), 2);
+  assert.equal(frameIndex(1, null, 1 / 30, null), 30);
+  assert.equal(frameIndex(1, null, 0, 60), 60);
+  assert.equal(frameIndex(1, null, 0, null), null);
+});
+
+test('stepFrame follows a step only while the time is still the step\'s', () => {
+  assert.equal(stepFrame(41, 1.4, 1.4), 41);
+  assert.equal(stepFrame(41, 1.4, 1.40005), 41);
+  assert.equal(stepFrame(41, 1.4, 1.5), null);
+  assert.equal(stepFrame(null, 1.4, 1.4), null);
+  assert.equal(stepFrame(0, 0, 0), 0);  // frame 0 counts
+});
+
+test('moved needs a real change in the step\'s direction', () => {
+  assert.equal(moved(1.034, 1, 1), true);
+  assert.equal(moved(1.00005, 1, 1), false);
+  assert.equal(moved(0.966, 1, -1), true);
+  assert.equal(moved(1.034, 1, -1), false);
+});
+
+test('step tries: back reaches further each time, forward creeps by half frames', () => {
+  const fd = 1 / 30;
+  assert.deepEqual(backTries(fd), [0.0005, fd / 4, fd / 2, fd, fd * 2]);
+  const f = forwardTries(1, fd);
+  assert.equal(f.length, 10);
+  assert.ok(Math.abs(f[0] - (1 + fd + 0.001)) < 1e-12);
+  assert.ok(Math.abs(f[1] - f[0] - fd / 2) < 1e-12);
+});
+
+test('holding: an even back pace and about 12 frames a second forward', () => {
+  assert.equal(holdWait([40, 50], 50), 33);
+  assert.equal(holdWait([40, 200], 50), 150);  // as slow as the slowest recent step
+  assert.equal(holdWait([300], 300), 0);
+  assert.equal(holdRate(1 / 60), 0.2);
+  assert.equal(holdRate(1 / 24), 0.5);
+  assert.equal(holdRate(1 / 5), 1);
+  assert.equal(holdRate(0), 0.4);
 });
