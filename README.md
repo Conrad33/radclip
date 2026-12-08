@@ -26,6 +26,7 @@ Rust backend in `src-tauri/src`; the page is `dist/` as is, with no build step. 
 cd src-tauri && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
 npm ci && npm run lint && npm test
 npm run page -- "C:\path\to\videos"   # the page in a browser at localhost:5173, with a fake backend
+npm run screenshots -- "C:\path\to\videos" [--video name] [--at seconds]   # remake docs/*.png
 ```
 
 Every pull request and every merge to `main` gets an installer from its Build run. To release, set the version in `src-tauri/Cargo.toml` and `src-tauri/tauri.conf.json`, merge, then push a `v1.2.3` tag; CI opens a draft release to publish.
