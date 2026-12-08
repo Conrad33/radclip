@@ -30,7 +30,7 @@ async function ensureFd() {
   const c0 = nowT(), wasMuted = v.muted;
   st.probing = true; v.muted = true;
   await v.play().catch(() => {});
-  await new Promise(r => { const t0 = performance.now(); const chk = () => (st.samples.length >= 6 || performance.now() - t0 > 1500) ? r() : setTimeout(chk, 25); chk() });
+  await new Promise(/** @param {(x?: unknown) => void} r */ r => { const t0 = performance.now(); const chk = () => (st.samples.length >= 6 || performance.now() - t0 > 1500) ? r() : setTimeout(chk, 25); chk() });
   v.pause(); v.muted = wasMuted;
   if (!st.fd) st.fd = 1 / 30;
   st.cur = c0; st.pos = null; v.currentTime = c0 + 0.001;
@@ -55,7 +55,7 @@ export function step(n) {
    Forward: after the first step, play slowly (about 12 frames a second, muted). Playing decodes frames in
    order, so the pace is steady; stepping would re-decode from the last keyframe every frame, getting slower
    the further from it. Back can't play in reverse, so it steps at a steady pace set by the slowest recent step. */
-let held = 0, repeat = 0, holdT = 0, hp = null, hpT = 0;
+let held = 0, repeat = 0, holdT = 0, hp = /** @type {{ muted: boolean, rate: number } | null} */ (null), hpT = 0;
 /** The direction being held (-1, 1), or 0. */
 export function heldDir() { return held }
 export function holdStart(dir) {
@@ -101,7 +101,7 @@ async function runSteps() {
 function seekFrame(t) {
   return new Promise(res => {
     // done only once the seek has finished AND the new frame is painted (either can come first)
-    let done = false, seeked = false, mt = null;
+    let done = false, seeked = false, mt = /** @type {number | null} */ (null);
     const finish = x => { if (done) return; done = true; res(x) };
     if (hasRVFC) v.requestVideoFrameCallback((now, md) => { mt = md.mediaTime; if (seeked) finish(mt) });
     v.addEventListener('seeked', () => { seeked = true; if (mt != null || !hasRVFC) finish(mt != null ? mt : v.currentTime); else setTimeout(() => finish(nowT()), 60) }, { once: true });
@@ -109,7 +109,7 @@ function seekFrame(t) {
   });
 }
 function noteStep(t0, mt, dir) {
-  const base = (st.fIdx != null && Math.abs(t0 - st.fIdxT) < 1e-4) ? st.fIdx : idxFromTime(t0);
+  const base = (st.fIdx != null && st.fIdxT != null && Math.abs(t0 - st.fIdxT) < 1e-4) ? st.fIdx : idxFromTime(t0);
   if (base == null) { st.fIdx = null; return }
   st.fIdx = Math.max(0, base + dir); st.fIdxT = mt;
 }

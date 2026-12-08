@@ -13,7 +13,7 @@ export async function loadProbe() {
   const f = curFile(); if (!f || st.probeFor === f.path) return;
   st.probeFor = f.path; st.probe = null;
   try { const d = await invoke('probe_file', { path: f.path }); if (st.probeFor === f.path) st.probe = d }
-  catch (e) { if (st.probeFor === f.path) st.probe = { error: String(e), tracks: [] } }
+  catch (e) { if (st.probeFor === f.path) st.probe = { error: String(e), container: '', duration: null, app: null, tracks: [] } }
 }
 export function renderInfo() {
   if (infop.hidden) return;
@@ -43,7 +43,7 @@ export async function loadFrameTimes() {
   try { const r = await invoke('frame_times', { path: f.path }); if (curFile() === f && r.length > 1) { st.ft = r; if (clip.on) clipRender() } } catch (e) {}
   if (st.ftCounting === f.path) { st.ftCounting = null; liveInfo(null, true) }
 }
-export function frameAt(t) { return frameIn(st.ft, t) }
+export function frameAt(t) { return frameIn(st.ft || [], t) }
 export function vfr() { return isVfr(st.ft) }
 /** The frame number at a time: from the real frame times once loaded, else time ÷ frame length. */
 export function idxFromTime(t) {
@@ -56,10 +56,10 @@ export function liveInfo(t, force) {
   if (st.stepping && !force) return;
   if (t == null) t = v.paused && st.cur != null && st.pos == null ? st.cur : v.currentTime;
   // after a frame step the counter follows the step itself, so each new frame is exactly ±1
-  const i = (st.fIdx != null && Math.abs(t - st.fIdxT) < 1e-4) ? st.fIdx : idxFromTime(t);
+  const i = (st.fIdx != null && st.fIdxT != null && Math.abs(t - st.fIdxT) < 1e-4) ? st.fIdx : idxFromTime(t);
   const el = $('#ipos'), ft = st.ft;
   // only an exact count from the file's own frame list is shown
-  if (ft) { const n = ft.length; el.dataset.s = ''; el.textContent = `Frame ${(Math.min(Math.max(i, 0), n - 1) + 1).toLocaleString()} of ${n.toLocaleString()}`; return }
+  if (ft) { const n = ft.length; el.dataset.s = ''; el.textContent = `Frame ${(Math.min(Math.max(i ?? 0, 0), n - 1) + 1).toLocaleString()} of ${n.toLocaleString()}`; return }
   // set once, so the dots keep animating instead of restarting on every playback tick
   if (st.ftCounting) { if (el.dataset.s !== 'count') { el.dataset.s = 'count'; el.innerHTML = 'Counting frames<span class="dots" aria-hidden="true"><i>.</i><i>.</i><i>.</i></span>' } return }
   el.dataset.s = '';

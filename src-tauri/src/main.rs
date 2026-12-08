@@ -25,6 +25,7 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> 
     tauri::async_runtime::spawn_blocking(f).await.map_err(|e| e.to_string())
 }
 
+// The page's types/backend.d.ts mirrors each command's arguments and result: keep it in step.
 #[derive(serde::Serialize)]
 struct Target {
     folder: String,

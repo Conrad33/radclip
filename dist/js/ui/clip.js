@@ -1,6 +1,6 @@
 // The clip tool: the range on the seek bar, the clip box (format, max size, quality), previewing the
 // chosen audio tracks, and exporting. The size and quality maths is in lib/clip.js.
-import { $, T, invoke, S, v, P, prog, osd } from './core.js';
+import { $, T, invoke, S, v, P, prog, osd, tgt, $in, up } from './core.js';
 import { st, clip, curFile, nowT } from './state.js';
 import { fmt3, esc, mbStr, fpsStr, chans, dirOf } from '../lib/format.js';
 import { srcRate as srcRateIn } from '../lib/frames.js';
@@ -46,7 +46,7 @@ export function clipOpen(on) {
   clip.on = on; P.classList.toggle('clipping', on); cbox.hidden = !on; $('#clipb').classList.toggle('on', on);
   if (on) {
     if (clip.file !== curFile().path) clipNewFile();
-    const mb = +S.get('clipMb', 20); $('#cmb').value = mb > 0 ? String(mb) : '';
+    const mb = +S.get('clipMb', 20); $in('#cmb').value = mb > 0 ? String(mb) : '';
     clipRender(); idleKick();
     loadProbe().then(() => { clipInitFile(); clipRender() });
     encLoad().catch(() => {});
@@ -63,7 +63,7 @@ export function clipFileChanged() {
 // what an export with the current settings will produce; o overrides the resolution or frame rate setting
 function plan(o = {}) {
   const f = curFile();
-  return planClip({ fmt: curFmt(), src: clipSrc(), len: clip.e - clip.s, mb: parseFloat(String($('#cmb').value).replace(',', '.')),
+  return planClip({ fmt: curFmt(), src: clipSrc(), len: clip.e - clip.s, mb: parseFloat(String($in('#cmb').value).replace(',', '.')),
     res: o.res || qRes(), fps: o.fps || qFps(), custom: isCustom(), aSel: clipAud(), nAudio: audTracks().length, fileSize: f && f.size, fileDur: v.duration });
 }
 function chips(id, opts, val) {
@@ -85,7 +85,7 @@ function renderAud(f) {
 
 /* ---------- previewing the chosen audio tracks ----------
    While clipping, only the ticked tracks play; each track plays from a hidden audio element kept in sync. */
-const extras = []; let audMode = null, syncT = 0;
+const extras = /** @type {HTMLAudioElement[]} */ ([]); let audMode = /** @type {'clip' | null} */ (null), syncT = 0;
 function setExtras(n) {
   extras.splice(0).forEach(x => { x.pause(); x.removeAttribute('src'); x.load() });
   for (let k = 0; k < n; k++) {
@@ -109,7 +109,7 @@ function syncExtras(seek) {
   }
 }
 function applyPreviewAudio() {
-  const at = v.audioTracks, n = at ? at.length : 0;
+  const at = v.audioTracks || /** @type {NonNullable<HTMLMediaElement['audioTracks']>} */ ({ length: 0 }), n = at.length;
   if (!clip.on || !n) {
     if (extras.length) setExtras(0);
     if (n && audMode === 'clip') for (let i = 0; i < n; i++) at[i].enabled = i === 0;
@@ -148,9 +148,9 @@ export function clipRender() {
   $('#crng').textContent = done && clip.last ? mbStr(clip.last.size) : (len < 60 ? len.toFixed(1) + ' s' : fmt3(len));
   $('#cbform').hidden = busy || done; $('#cbfoot').hidden = busy || done; $('#cbprog').hidden = !busy; $('#cbdone').hidden = !done;
   if (busy || done) { clipDraw(); return }
-  $('#cmb').parentNode.classList.toggle('empty', !$('#cmb').value.trim());
-  document.querySelectorAll('#cfmt button').forEach(b => { const on = b.dataset.f === pl.fmt; b.classList.toggle('on', on); b.setAttribute('role', 'radio'); b.setAttribute('aria-checked', on) });
-  const cu = $('#ccust'), mb = $('#cmode'); cu.hidden = !custom; mb.textContent = custom ? 'Auto' : 'Customize'; mb.setAttribute('aria-expanded', custom);
+  $('#cmb').parentElement?.classList.toggle('empty', !$in('#cmb').value.trim());
+  /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll('#cfmt button')).forEach(b => { const on = b.dataset.f === pl.fmt; b.classList.toggle('on', on); b.setAttribute('role', 'radio'); b.setAttribute('aria-checked', String(on)) });
+  const cu = $('#ccust'), mb = $('#cmode'); cu.hidden = !custom; mb.textContent = custom ? 'Auto' : 'Customize'; mb.setAttribute('aria-expanded', String(custom));
   if (custom) {
     const hs = [src.h, ...RES.filter(h => h < src.h)];
     chips('cres', hs.map(h => [String(h), h + 'p']), String(pl.h));
@@ -158,7 +158,7 @@ export function clipRender() {
     renderAud(pl.fmt);
   }
   // result, or an error in its place
-  const noFf = clip.enc && !clip.enc.ffmpeg, err = noFf ? ["Can't export", "ffmpeg.exe isn't in the RadClip folder"] : clip.err;
+  const noFf = !!clip.enc && !clip.enc.ffmpeg, err = noFf ? /** @type {[string, string]} */ (["Can't export", "ffmpeg.exe isn't in the RadClip folder"]) : clip.err;
   $('#cerr').hidden = !err; $('#cresult').hidden = noFf;
   if (err) { $('#cerrt').textContent = err[0]; $('#cerrs').textContent = err[1] }
   $('#crbig').textContent = `${pl.h}p · ${fpsStr(pl.f)} fps`;
@@ -167,7 +167,7 @@ export function clipRender() {
   $('#crsub').textContent = `${pl.noLimit ? 'About ' : ''}${mbStr(pl.est)}`;
   $('#clqb').hidden = !pl.low || noFf;
   applyPreviewAudio();
-  const ex = $('#cexp'); ex.textContent = clip.err ? 'Try again' : 'Export'; ex.disabled = noFf || len < 0.05;
+  const ex = $in('#cexp'); ex.textContent = clip.err ? 'Try again' : 'Export'; ex.disabled = noFf || len < 0.05;
   clipDraw();
 }
 /** On every frame: keeps extra audio in sync, and stops playback at the clip's end. */
@@ -218,18 +218,18 @@ async function clipExport() {
   clip.err = null; clip.busy = true; tipHide();
   if (!v.paused) v.pause();
   // a still of the current frame for the done tile
-  try { const c = $('#cthumb'), g = c.getContext('2d'); g.fillStyle = '#000'; g.fillRect(0, 0, c.width, c.height);
+  try { const c = /** @type {HTMLCanvasElement} */ ($('#cthumb')), g = /** @type {CanvasRenderingContext2D} */ (c.getContext('2d')); g.fillStyle = '#000'; g.fillRect(0, 0, c.width, c.height);
     const r = Math.min(c.width / (v.videoWidth || 16), c.height / (v.videoHeight || 9)), w = (v.videoWidth || 16) * r, h = (v.videoHeight || 9) * r;
     g.drawImage(v, (c.width - w) / 2, (c.height - h) / 2, w, h) } catch (e) {}
   clip.meta = { h: pl.h, f: pl.f, fmt: pl.fmt, len: clip.e - clip.s, maxB: pl.noLimit ? 0 : pl.maxB };
-  $('#cbbar').style.width = '0'; $('#cbbar').parentNode.classList.add('ind');
+  $('#cbbar').style.width = '0'; $('#cbbar').parentElement?.classList.add('ind');
   $('#cbpt').textContent = 'Exporting'; const en = encInfo(pl.fmt); $('#cbps').innerHTML = esc(`${pl.h}p · ${fpsStr(pl.f)} fps · ${FMTN[pl.fmt]}`) + (en ? ` · <span class="enc${en.warn ? ' warn' : ''}" data-tip="${esc(en.tip)}">${en.gpu ? 'GPU' : 'CPU'}</span>` : '');
   clipRender();
   try {
     const r = await invoke('clip_export', { opts });
     clip.last = r; clip.saved = null; clip.done = true;
     const m = clip.meta, L = m.len < 60 ? m.len.toFixed(1) + ' s' : fmt3(m.len);
-    $('#cdn').textContent = r.path.split(/[\\/]/).pop();
+    $('#cdn').textContent = r.path.split(/[\\/]/).pop() || '';
     $('#cdm').textContent = `${m.h}p · ${fpsStr(m.f)} fps · ${L}`;
     const over = m.maxB && r.size > m.maxB ? r.size - m.maxB : 0;
     $('#cover').hidden = !over; $('#cover').textContent = over ? mbStr(over) + ' over' : '';
@@ -246,15 +246,15 @@ async function clipExport() {
 
 /* ---------- the clip box's controls ---------- */
 $('#clipb').onclick = () => clipOpen();
-$('#cfmt').onclick = e => { const b = e.target.closest('[data-f]'); if (!b) return;
+$('#cfmt').onclick = e => { const b = up(e, '[data-f]'); if (!b) return;
   const was = curFmt(), now = b.dataset.f; S.set('clipFormat', now);
   // GIF and video sizes differ so much that a fixed resolution doesn't carry over between them:
   // a Custom resolution moves to the new kind's starting size (480p for GIF, Auto's pick for video)
   if ((was === 'gif') !== (now === 'gif') && qRes() !== 'auto') { S.set('qRes', 'auto'); S.set('qRes', String(now === 'gif' ? Math.min(clipSrc().h, 480) : plan().h)) }
   clip.err = null; clipRender() };
-$('#cmb').addEventListener('input', e => { const n = parseFloat(e.target.value.replace(',', '.')); S.set('clipMb', n > 0 ? n : 0); clip.err = null; clipRender() });
-$('#cmb').addEventListener('keydown', e => { if (e.key === 'Escape' || e.key === 'Enter') { e.stopPropagation(); e.target.blur(); if (e.key === 'Enter') clipExport() } });
-$('#cmbx').onclick = e => { e.preventDefault(); $('#cmb').value = ''; S.set('clipMb', 0); clip.err = null; clipRender() };
+$('#cmb').addEventListener('input', e => { const n = parseFloat(tgt(e).value.replace(',', '.')); S.set('clipMb', n > 0 ? n : 0); clip.err = null; clipRender() });
+$('#cmb').addEventListener('keydown', e => { if (e.key === 'Escape' || e.key === 'Enter') { e.stopPropagation(); tgt(e).blur(); if (e.key === 'Enter') clipExport() } });
+$('#cmbx').onclick = e => { e.preventDefault(); $in('#cmb').value = ''; S.set('clipMb', 0); clip.err = null; clipRender() };
 /* Customize starts from what Auto picked, so nothing changes until you pick something else; Auto puts
    resolution, frame rate and audio back to automatic. The card is open exactly when it's Custom. */
 $('#cmode').onclick = () => {
@@ -262,10 +262,10 @@ $('#cmode').onclick = () => {
   else { const pl = plan(); S.set('qRes', String(pl.h)); S.set(fpsKey(), String(pl.f)) }
   clip.err = null; clipRender();
 };
-$('#cres').onclick = e => { const b = e.target.closest('[data-v]'); if (!b) return; S.set('qRes', b.dataset.v); clip.err = null; clipRender() };
-$('#cfps').onclick = e => { const b = e.target.closest('[data-v]'); if (!b) return; S.set(fpsKey(), b.dataset.v); clip.err = null; clipRender() };
+$('#cres').onclick = e => { const b = up(e, '[data-v]'); if (!b) return; S.set('qRes', b.dataset.v); clip.err = null; clipRender() };
+$('#cfps').onclick = e => { const b = up(e, '[data-v]'); if (!b) return; S.set(fpsKey(), b.dataset.v); clip.err = null; clipRender() };
 $('#caud').addEventListener('change', e => {
-  const t = e.target;
+  const t = tgt(e);
   if (t.dataset.a == null) return;
   const n = +t.dataset.a; clip.aSel = t.checked ? [...new Set([...(clip.aSel || []), n])].sort((a, b) => a - b) : (clip.aSel || []).filter(x => x !== n);
   clipRender();
@@ -284,14 +284,14 @@ $('#csave').onclick = async () => {
     const to = await invoke('plugin:dialog|save', { options: { title: 'Save clip', defaultPath: dirOf(f.path) + sep + stem + '_clip.' + ext, filters: [{ name: ext === 'gif' ? 'GIF' : 'MP4 video', extensions: [ext] }] } });
     if (!to) return;
     await invoke('save_clip', { from: clip.last.path, to });
-    clip.saved = to; const parts = to.split(/[\\/]/); $('#cdn').textContent = parts.pop(); $('#cdm').textContent = 'Saved to ' + (parts.pop() || '');
+    clip.saved = to; const parts = to.split(/[\\/]/); $('#cdn').textContent = parts.pop() || ''; $('#cdm').textContent = 'Saved to ' + (parts.pop() || '');
     $('#csave').hidden = true; $('#cshow').hidden = false;
     if (dirOf(to).toLowerCase() === dirOf(f.path).toLowerCase()) refreshList();
   } catch (e) { osd(String(e)) }
 };
 T.event.listen('clip-progress', e => {
   if (!clip.busy) return; const p = e.payload, pct = Math.round(p.pct * 100);
-  const bar = $('#cbbar'); bar.parentNode.classList.toggle('ind', pct === 0); bar.style.width = pct + '%';
+  const bar = $('#cbbar'); bar.parentElement?.classList.toggle('ind', pct === 0); bar.style.width = pct + '%';
   $('#cbpt').textContent = 'Exporting' + (pct ? ' · ' + pct + '%' : '');
 });
 new ResizeObserver(clipDraw).observe(prog);

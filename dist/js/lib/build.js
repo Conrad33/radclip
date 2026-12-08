@@ -1,8 +1,10 @@
 // The build's label: version, and for test builds where they came from. Each part may name a page
 // to open (an open_external target), tested in test/build.test.js.
 
+/** @typedef {{version:string, kind:'release'|'pr'|'main'|'dev', pr?:number|null, commit?:string|null, run?:number|null}} Build */
+
 /**
- * @param {{version:string, kind:'release'|'pr'|'main'|'dev', pr?:number, commit?:string, run?:number}} b
+ * @param {Build} b
  * @returns {{text:string, open?:string}[]}
  */
 export function buildParts(b) {
@@ -14,10 +16,11 @@ export function buildParts(b) {
   return parts;
 }
 
-/** The label as plain text, for copying. */
+/** The label as plain text, for copying. @param {Build} b */
 export const buildText = b => buildParts(b).map(p => p.text).join(' · ');
 
-/** The title bar's reminder that this isn't a release: "PR #5", "main" or "dev", else null. */
+/** The title bar's reminder that this isn't a release: "PR #5", "main" or "dev", else null.
+    @param {Build} b @returns {{text:string, open?:string} | null} */
 export const buildBadge = b =>
   b.kind === 'pr' ? { text: `PR #${b.pr}`, open: 'build-pr' }
     : b.kind === 'main' ? { text: 'main', open: 'build-commit' }

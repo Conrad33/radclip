@@ -4,15 +4,16 @@
 /** Standard frame rates that a measured frame length is snapped to. */
 export const STD = [23.976, 24, 25, 29.97, 30, 48, 50, 59.94, 60, 72, 90, 100, 119.88, 120, 144, 165, 240];
 
+/** The middle value. @param {number[]} a */
 export const median = a => {
   const s = [...a].sort((x, y) => x - y);
   return s[s.length >> 1];
 };
 
-/** A measured frame length, snapped to the nearest standard rate's when within 1.5%. */
+/** A measured frame length, snapped to the nearest standard rate's when within 1.5%. @param {number} d */
 export const snap = d => {
   const r = 1 / d;
-  let best = null, err = 1;
+  let best = d, err = 1;
   for (const s of STD) {
     const e = Math.abs(r - s) / s;
     if (e < err) { err = e; best = s }
@@ -21,7 +22,8 @@ export const snap = d => {
 };
 
 /** Index of the frame showing at time t: the nearest frame start, so small timestamp rounding or offset
-    differences between the file and the player don't land on the frame before. */
+    differences between the file and the player don't land on the frame before.
+    @param {number[]} ft @param {number} t */
 export function frameAt(ft, t) {
   let lo = 0, hi = ft.length - 1;
   while (lo < hi) {
@@ -32,7 +34,8 @@ export function frameAt(ft, t) {
   return lo;
 }
 
-/** Whether frames are unevenly spaced: over 2% of gaps differ from the median by more than a quarter. */
+/** Whether frames are unevenly spaced: over 2% of gaps differ from the median by more than a quarter.
+    @param {number[] | null | undefined} ft */
 export function isVfr(ft) {
   if (!ft || ft.length < 10) return false;
   const g = [];
@@ -43,7 +46,8 @@ export function isVfr(ft) {
 
 /** The exact time to seek to for the neighbouring frame (dir ±1) from t0, keeping t0's offset into its
     frame; null when it's past either end or t0 is too far from a frame start to trust. `fd` is the
-    typical frame length, for the last frame. */
+    typical frame length, for the last frame.
+    @param {number[]} ft @param {number} t0 @param {number} dir @param {number} [fd] */
 export function ftTarget(ft, t0, dir, fd) {
   const i = frameAt(ft, t0), off = t0 - ft[i], j = i + dir;
   if (j < 0 || j >= ft.length) return null;
@@ -61,6 +65,7 @@ export const STD_FPS = [240, 165, 144, 120, 100, 90, 75, 60, 50, 48, 30, 25, 24,
    idle stretches; averaging evens out timestamps rounded to the millisecond), then the nearest standard
    rate. Picking that rate keeps the recording's own frame timing, since export only resamples when the
    rate changes. */
+/** @param {number[] | null | undefined} ft @param {number} avg */
 export function srcRate(ft, avg) {
   if (!ft || ft.length < 40 || !isVfr(ft)) return avg;
   const g = [];

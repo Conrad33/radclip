@@ -1,6 +1,6 @@
 // The folder's videos: opening a folder or file, the up next list (search, sort), autoplay, loop and
 // shuffle, and loading a video.
-import { $, T, invoke, win, S, v, P, list, infop, icon, osd } from './core.js';
+import { $, T, invoke, win, S, v, P, list, infop, icon, osd, tgt, $in, up } from './core.js';
 import { st, curFile } from './state.js';
 import { esc, size, dirOf } from '../lib/format.js';
 import { sortFiles as sortList, nextIndex, prevIndex } from '../lib/playlist.js';
@@ -22,7 +22,7 @@ const item = f => ({ name: f.name, path: f.path, size: f.size, lastModified: f.m
 function openTarget(t) {
   const ok = t.files.map(item);
   if (!ok.length) { osd('No playable videos found there'); return false }
-  st.files = ok; folder = t.folder; st.idx = -1; $('#q').value = ''; hist = []; seen = new Set(); sortFiles();
+  st.files = ok; folder = t.folder; st.idx = -1; $in('#q').value = ''; hist = []; seen = new Set(); sortFiles();
   let i = t.start ? st.files.findIndex(f => f.path === t.start) : 0; if (i < 0) i = 0;
   // the video starts loading first; the list (long for a big folder) is drawn while it does
   load(i); setTimeout(renderList); return true;
@@ -56,7 +56,7 @@ export function modeUI() {
   sb.hidden = !auto;
   sb.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${SHUF}"/>${shuf ? '<circle cx="5.2" cy="12.2" r="1.7"/>' : ''}</svg>`;
   sb.setAttribute('aria-pressed', shuf); setTip(sb, shuf ? 'Stop shuffling' : 'Shuffle');
-  $('#auto').checked = auto; $('#autoL').dataset.tip = auto ? 'Autoplay is on' : 'Autoplay is off'; tipRefresh();
+  $in('#auto').checked = auto; $('#autoL').dataset.tip = auto ? 'Autoplay is on' : 'Autoplay is off'; tipRefresh();
 }
 /** Changes any of auto, loopAll, loopOne, shuf, and saves them. */
 export function setModes(o) {
@@ -77,26 +77,26 @@ function countLine(q, n) {
   $('#count').innerHTML = !files.length ? 'No folder open' : q ? `${n} of ${files.length}` : idx >= 0 ? `<span class="cpath">${esc(where)}</span><span class="cpos">&nbsp;· ${idx + 1} / ${files.length}</span>` : `${files.length} video${files.length > 1 ? 's' : ''}`;
   $('#count').title = where;
 }
-let listFor = null;
+let listFor = /** @type {VideoFile[] | null} */ (null);
 // switching videos only moves the highlight; the list is rebuilt when the folder, search or sort changes
 function markCur() {
   if (listFor !== st.files) return; // a new folder: openTarget draws its list
   if (list.querySelector('.none')) return renderList();
-  const q = $('#q').value.trim().toLowerCase();
-  for (const li of list.querySelectorAll('.it.cur')) { li.classList.remove('cur'); li.querySelector('.n').textContent = +li.dataset.i + 1 }
-  const li = list.querySelector(`.it[data-i="${st.idx}"]`);
-  if (li) { li.classList.add('cur'); li.querySelector('.n').innerHTML = icon('play'); if (li.offsetParent) li.scrollIntoView({ block: 'nearest' }) }
+  const q = $in('#q').value.trim().toLowerCase();
+  for (const li of /** @type {NodeListOf<HTMLElement>} */ (list.querySelectorAll('.it.cur'))) { li.classList.remove('cur'); /** @type {HTMLElement} */ (li.querySelector('.n')).textContent = String(Number(li.dataset.i) + 1) }
+  const li = /** @type {HTMLElement | null} */ (list.querySelector(`.it[data-i="${st.idx}"]`));
+  if (li) { li.classList.add('cur'); /** @type {HTMLElement} */ (li.querySelector('.n')).innerHTML = icon('play'); if (li.offsetParent) li.scrollIntoView({ block: 'nearest' }) }
   countLine(q, list.querySelectorAll('.it').length);
 }
 export function renderList() {
-  const { files, idx } = st, q = $('#q').value.trim().toLowerCase();
-  const shown = files.map((f, i) => [f, i]).filter(([f]) => !q || f.name.toLowerCase().includes(q));
+  const { files, idx } = st, q = $in('#q').value.trim().toLowerCase();
+  const shown = files.map((f, i) => /** @type {[VideoFile, number]} */ ([f, i])).filter(([f]) => !q || f.name.toLowerCase().includes(q));
   $('#fname').textContent = files.length ? folder : 'Up next';
   countLine(q, shown.length);
-  $('#q').placeholder = files.length ? `Search ${files.length} video${files.length > 1 ? 's' : ''}` : 'Search videos';
+  $in('#q').placeholder = files.length ? `Search ${files.length} video${files.length > 1 ? 's' : ''}` : 'Search videos';
   list.innerHTML = !files.length ? '<li class="none">No videos</li>' : !shown.length ? '<li class="none">No matches</li>' : shown.map(([f, i]) => `<li class="it${i === idx ? ' cur' : ''}" data-i="${i}" tabindex="0"><span class="n">${i === idx ? icon('play') : i + 1}</span><span class="th" data-k="${esc(thKey(f))}">${thHtml(thGet(f))}</span><span class="tx"><span class="nm">${esc(f.name)}</span><span class="sub">${esc(when(f.lastModified))} · ${size(f.size)}</span></span></li>`).join('');
   listFor = files; thWatch();
-  const c = list.querySelector('.cur'); if (c && c.offsetParent) c.scrollIntoView({ block: 'nearest' });
+  const c = /** @type {HTMLElement | null} */ (list.querySelector('.cur')); if (c && c.offsetParent) c.scrollIntoView({ block: 'nearest' });
 }
 
 /* ---------- loading a video ---------- */
@@ -119,18 +119,18 @@ export function load(i, play = true) {
 }
 
 /* ---------- list, sort and search controls ---------- */
-list.addEventListener('click', e => { const li = e.target.closest('[data-i]'); if (li) load(+li.dataset.i) });
-list.addEventListener('keydown', e => { const li = e.target.closest('[data-i]'); if (li && e.key === 'Enter') { e.stopPropagation(); load(+li.dataset.i) } });
+list.addEventListener('click', e => { const li = up(e, '[data-i]'); if (li) load(Number(li.dataset.i)) });
+list.addEventListener('keydown', e => { const li = up(e, '[data-i]'); if (li && e.key === 'Enter') { e.stopPropagation(); load(Number(li.dataset.i)) } });
 const SORTS = [['name', 'Name'], ['new', 'Newest first'], ['old', 'Oldest first']];
 export const smenu = $('#smenu');
-export function sortUI() { const lbl = SORTS.find(x => x[0] === sort)[1]; setTip($('#sortBtn'), 'Sort: ' + lbl); $('#sdot').hidden = sort === 'name'; smenu.innerHTML = SORTS.map(([k, l]) => `<button data-s="${k}" class="${k === sort ? 'on' : ''}">${l}</button>`).join('') }
+export function sortUI() { const lbl = (SORTS.find(x => x[0] === sort) || SORTS[0])[1]; setTip($('#sortBtn'), 'Sort: ' + lbl); $('#sdot').hidden = sort === 'name'; smenu.innerHTML = SORTS.map(([k, l]) => `<button data-s="${k}" class="${k === sort ? 'on' : ''}">${l}</button>`).join('') }
 $('#sortBtn').onclick = e => { e.stopPropagation(); smenu.classList.toggle('on') };
-smenu.onclick = e => { const b = e.target.closest('[data-s]'); if (!b) return; sort = b.dataset.s; S.set('sort', sort); smenu.classList.remove('on'); sortFiles(); renderList(); btnState(); sortUI() };
-document.addEventListener('click', e => { if (!e.target.closest('.sortw')) smenu.classList.remove('on') });
+smenu.onclick = e => { const b = up(e, '[data-s]'); if (!b) return; sort = b.dataset.s || 'name'; S.set('sort', sort); smenu.classList.remove('on'); sortFiles(); renderList(); btnState(); sortUI() };
+document.addEventListener('click', e => { if (!up(e, '.sortw')) smenu.classList.remove('on') });
 $('#q').addEventListener('input', renderList);
-$('#q').addEventListener('keydown', e => { if (e.key === 'Escape') { e.stopPropagation(); e.preventDefault(); if (e.target.value) { e.target.value = ''; renderList() } else { srchShow(false); $('#srchB').focus() } } else if (e.key === 'Enter') { const li = list.querySelector('[data-i]'); if (li) load(+li.dataset.i) } });
-$('#auto').onchange = e => setModes({ auto: e.target.checked });
+$('#q').addEventListener('keydown', e => { if (e.key === 'Escape') { e.stopPropagation(); e.preventDefault(); if (tgt(e).value) { tgt(e).value = ''; renderList() } else { srchShow(false); $('#srchB').focus() } } else if (e.key === 'Enter') { const li = /** @type {HTMLElement | null} */ (list.querySelector('[data-i]')); if (li) load(Number(li.dataset.i)) } });
+$('#auto').onchange = e => setModes({ auto: tgt(e).checked });
 $('#loopB').onclick = () => st.auto ? setModes({ loopAll: !st.loopAll }) : setModes({ loopOne: !st.loopOne });
 $('#shufB').onclick = () => setModes({ shuf: !st.shuf });
-function srchShow(on) { $('#srch').hidden = !on; $('#srchB').setAttribute('aria-expanded', on); if (on) $('#q').focus(); else if ($('#q').value) { $('#q').value = ''; renderList() } }
+function srchShow(on) { $('#srch').hidden = !on; $('#srchB').setAttribute('aria-expanded', on); if (on) $('#q').focus(); else if ($in('#q').value) { $in('#q').value = ''; renderList() } }
 $('#srchB').onclick = () => srchShow($('#srch').hidden);

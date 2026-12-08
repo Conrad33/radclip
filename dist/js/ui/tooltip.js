@@ -1,5 +1,5 @@
 // YouTube-style tooltips for anything with data-tip (and data-key for its shortcut).
-import { $, P } from './core.js';
+import { $, P, up } from './core.js';
 
 const ytip = $('#ytip');
 let tipEl = null;
@@ -18,8 +18,8 @@ export function setTip(el, t) { el.dataset.tip = t; el.setAttribute('aria-label'
 
 document.body.appendChild(ytip);
 for (const area of [P, $('.side')]) {
-  area.addEventListener('pointerover', e => { const b = e.target.closest('[data-tip]'); if (b && !b.disabled) tipShow(b); else tipHide() });
+  area.addEventListener('pointerover', e => { const b = /** @type {HTMLButtonElement | null} */ (up(e, '[data-tip]')); if (b && !b.disabled) tipShow(b); else tipHide() });
   area.addEventListener('pointerleave', tipHide);
 }
 $('.side').addEventListener('pointerdown', tipHide);
-P.addEventListener('pointerdown', e => { if (!e.target.closest('[data-tip]')) tipHide() });
+P.addEventListener('pointerdown', e => { if (!up(e, '[data-tip]')) tipHide() });

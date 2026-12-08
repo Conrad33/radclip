@@ -15,6 +15,7 @@ src-tauri/src/main.rs      the commands the page calls (thin wrappers around the
 src-tauri/src/*.rs         one module per area; each starts with a //! comment saying what it does
 tools/page-server.mjs      the page in a normal browser with a fake backend (see Checking)
 tools/screenshots.mjs      makes the README screenshots in docs/ (npm run screenshots -- <folder>)
+types/backend.d.ts         types for type checking: each Tauri command's arguments and result
 test/*.test.js             node:test unit tests for dist/js/lib
 test/ui/*.spec.mjs         Playwright smoke tests: the page in headless Edge with the fake backend
 ```
@@ -50,6 +51,19 @@ test/ui/*.spec.mjs         Playwright smoke tests: the page in headless Edge wit
 - Logic that doesn't need the DOM goes in `dist/js/lib/` with a test.
 - ESLint `no-undef` catches a missing import; run it.
 
+### Types
+
+The page is plain JS, type checked by `npm run typecheck` (TypeScript, `checkJs`, no build step).
+Types are JSDoc comments: `/** @param {number} t */`, and `/** @type {X} */ (value)` for a cast.
+
+- `dist/js/lib` is fully typed: every function's parameters (`tsconfig.lib.json`). The ui modules
+  are strict except that parameters may go untyped.
+- `types/backend.d.ts` mirrors the Rust commands and structs. Change it with them; `invoke` calls
+  are checked against it.
+- Shared state in `state.js` and module variables that start as `null` get a `@type`.
+- `$` returns an `HTMLElement`; use `$in` for an input's `value`/`checked`/`disabled`, `tgt(e)` for
+  an event's target and `up(e, sel)` for `closest`.
+
 ## Writing for users
 
 Every string the user sees is plain and direct: say what happened or what a control does, nothing
@@ -61,7 +75,7 @@ Buttons show their shortcut in their tooltip (`data-key` in `index.html`); keep 
 ## Checking a change
 
 ```
-npm run lint && npm test && npm run test:ui    # page
+npm run lint && npm run typecheck && npm test && npm run test:ui    # page
 cd src-tauri && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
 npm run page -- "C:\path\to\videos"            # try the page at http://localhost:5173
 ```
