@@ -1,0 +1,71 @@
+//! Pictures read from files (thumbnails, the seek bar's previews) and frames saved as PNG, with
+//! Windows' imaging component. They're made off the main thread and drawn by the interface.
+
+use windows::core::{Result, HSTRING};
+use windows::Win32::Graphics::Imaging::*;
+use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
+
+/// Decoded pixels (premultiplied BGRA), made off the main thread.
+pub struct Pixels {
+    pub w: u32,
+    pub h: u32,
+    pub data: Vec<u8>,
+}
+
+fn wic() -> Result<IWICImagingFactory> {
+    // SAFETY: COM is running on every thread that draws or decodes images.
+    unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER) }
+}
+
+/// Reads an image file. COM must be running on this thread.
+pub fn load_image(path: &str) -> Result<Pixels> {
+    // SAFETY: the buffer is the size CopyPixels is told.
+    unsafe {
+        let f = wic()?;
+        let d = f.CreateDecoderFromFilename(
+            &HSTRING::from(path),
+            None,
+            windows::Win32::Foundation::GENERIC_READ,
+            WICDecodeMetadataCacheOnDemand,
+        )?;
+        let c = f.CreateFormatConverter()?;
+        c.Initialize(&d.GetFrame(0)?, &GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom)?;
+        let (mut w, mut h) = (0, 0);
+        c.GetSize(&raw mut w, &raw mut h)?;
+        let mut data = vec![0; (w * h * 4) as usize];
+        c.CopyPixels(std::ptr::null(), w * 4, &mut data)?;
+        Ok(Pixels { w, h, data })
+    }
+}
+
+/// The picture as a PNG file's bytes.
+pub fn png(p: &Pixels) -> Result<Vec<u8>> {
+    use windows::Win32::System::Com::{StructuredStorage::CreateStreamOnHGlobal, STATFLAG_NONAME, STATSTG, STREAM_SEEK_SET};
+    // opaque 24-bit pixels
+    let rgb: Vec<u8> = p.data.as_chunks::<4>().0.iter().flat_map(|x| [x[0], x[1], x[2]]).collect();
+    // SAFETY: COM calls on objects made here; the stream is read back at its own length.
+    unsafe {
+        let f = wic()?;
+        let s = CreateStreamOnHGlobal(windows::Win32::Foundation::HGLOBAL::default(), true)?;
+        let e = f.CreateEncoder(&GUID_ContainerFormatPng, std::ptr::null())?;
+        e.Initialize(&s, WICBitmapEncoderNoCache)?;
+        let mut fr = None;
+        e.CreateNewFrame(&raw mut fr, std::ptr::null_mut())?;
+        let fr = fr.ok_or_else(windows::core::Error::empty)?;
+        fr.Initialize(None)?;
+        fr.SetSize(p.w, p.h)?;
+        let mut format = GUID_WICPixelFormat24bppBGR;
+        fr.SetPixelFormat(&raw mut format)?;
+        fr.WritePixels(p.h, p.w * 3, &rgb)?;
+        fr.Commit()?;
+        e.Commit()?;
+        let mut st = STATSTG::default();
+        s.Stat(&raw mut st, STATFLAG_NONAME)?;
+        s.Seek(0, STREAM_SEEK_SET, None)?;
+        let mut out = vec![0u8; st.cbSize as usize];
+        let mut got = 0;
+        s.Read(out.as_mut_ptr().cast(), out.len() as u32, Some(&raw mut got)).ok()?;
+        out.truncate(got as usize);
+        Ok(out)
+    }
+}

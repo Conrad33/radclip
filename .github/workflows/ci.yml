@@ -17,21 +17,26 @@ env:
   RUSTFLAGS: -D warnings
 
 jobs:
+  av:
+    uses: ./.github/workflows/av.yml
+
   rust:
+    needs: av
     runs-on: windows-latest
-    defaults:
-      run:
-        working-directory: src-tauri
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: src-tauri
       - run: cargo fmt --check
       - run: cargo clippy --all-targets --locked -- -D warnings
+      - uses: actions/download-artifact@v8
+        with:
+          name: av
+          path: av
+      # the tests load the DLL, and play videos with Windows' software renderer
+      - run: Add-Content $env:GITHUB_PATH "$pwd\av"
       - run: cargo test --locked
 
   dependencies:
@@ -40,35 +45,4 @@ jobs:
       - uses: actions/checkout@v7
       - uses: EmbarkStudios/cargo-deny-action@v2
         with:
-          manifest-path: src-tauri/Cargo.toml
-
-  page:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 24
-          cache: npm
-      - run: npm ci
-      - run: npm run lint
-      - run: npm run typecheck
-      - run: npm test
-
-  ui:
-    # the page in headless Edge (already on the Windows runners), against the page server
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 24
-          cache: npm
-      - run: npm ci
-      - run: npm run test:ui
-      - uses: actions/upload-artifact@v7
-        if: failure()
-        with:
-          name: ui-test-traces
-          path: test-results/
-          retention-days: 7
+          manifest-path: Cargo.toml

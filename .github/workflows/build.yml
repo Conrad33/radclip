@@ -71,7 +71,11 @@ jobs:
           path: out/
           retention-days: 7
 
+  av:
+    uses: ./.github/workflows/av.yml
+
   app:
+    needs: av
     runs-on: windows-latest
     env:
       # what About shows: a release, or a test build from a PR or main, with its commit and run
@@ -86,10 +90,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: src-tauri
       - run: cargo build --release --locked
-        working-directory: src-tauri
       # crash reports from this build show function names: Sentry gets radclip.pdb (and the exe it
       # belongs to), with the source files it points at
       - name: Upload debug symbols to Sentry
@@ -97,15 +98,48 @@ jobs:
         env:
           SENTRY_PROJECT: conrad-7a/radclip
         run: npx -y @sentry/cli@4.6.0 debug-files upload --include-sources target/release/radclip.exe target/release/radclip.pdb
-        working-directory: src-tauri
       - uses: actions/upload-artifact@v7
         with:
           name: app
-          path: src-tauri/target/release/radclip.exe
+          path: target/release/radclip.exe
+          retention-days: 7
+      - uses: actions/download-artifact@v8
+        with:
+          name: av
+          path: target/release
+      # starts the app for real: it has to show the video's first frame. The times are for this
+      # machine, which has no graphics card, so they only compare with each other
+      - name: Open a video five times
+        shell: pwsh
+        run: |
+          $video = "$pwd\test\media\alpha.mp4"
+          foreach ($i in 1..5) {
+            $p = Start-Process target\release\radclip.exe "`"$video`"" -PassThru
+            Start-Sleep 5
+            if ($p.HasExited) { Get-Content "$env:LOCALAPPDATA\RadClip\crashes\crash-log.txt" -EA 0; throw "RadClip closed by itself" }
+            if ($i -eq 5) {
+              Add-Type -AssemblyName System.Drawing, System.Windows.Forms
+              $b = [Windows.Forms.Screen]::PrimaryScreen.Bounds
+              $m = New-Object Drawing.Bitmap $b.Width, $b.Height
+              [Drawing.Graphics]::FromImage($m).CopyFromScreen(0, 0, 0, 0, $m.Size)
+              $m.Save("$pwd\screenshot.png")
+            }
+            Stop-Process $p
+            Start-Sleep 1
+          }
+          $t = Get-Content "$env:LOCALAPPDATA\RadClip\startup.txt"
+          $t
+          if ($t.Count -lt 5) { throw "The first frame wasn't shown every time" }
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: screenshot
+          path: screenshot.png
+          if-no-files-found: ignore
           retention-days: 7
 
   package:
-    needs: [ffmpeg, app]
+    needs: [ffmpeg, av, app]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -116,9 +150,7 @@ jobs:
       - name: Version
         id: version
         run: |
-          v=$(grep -m1 '^version = ' src-tauri/Cargo.toml | cut -d'"' -f2)
-          conf=$(grep -m1 '"version"' src-tauri/tauri.conf.json | cut -d'"' -f4)
-          [ "$v" = "$conf" ] || { echo "::error::Cargo.toml says $v but tauri.conf.json says $conf"; exit 1; }
+          v=$(grep -m1 '^version = ' Cargo.toml | cut -d'"' -f2)
           if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$v" ]; then
             echo "::error::Tag $GITHUB_REF_NAME doesn't match the app's version $v"; exit 1
           fi
@@ -137,15 +169,18 @@ jobs:
           if [ -n "$PR" ]; then label=(-DSUFFIX="-pr$PR-build$GITHUB_RUN_NUMBER" -DLABEL="PR #$PR, build $GITHUB_RUN_NUMBER")
           elif [ "$GITHUB_REF_TYPE" != tag ]; then label=(-DSUFFIX="-main-build$GITHUB_RUN_NUMBER" -DLABEL="main, build $GITHUB_RUN_NUMBER"); fi
           cp artifacts/app/radclip.exe installer/RadClip.exe
-          cp artifacts/ffmpeg/ffmpeg.exe installer/
+          cp artifacts/av/radclip-av.dll artifacts/ffmpeg/ffmpeg.exe installer/
           cp LICENSE installer/LICENSE.txt
-          cp THIRD-PARTY-NOTICES.txt COPYING.GPLv3.txt installer/
+          cp THIRD-PARTY-NOTICES.txt COPYING.GPLv3.txt COPYING.LGPLv2.1.txt installer/
           makensis -V2 -DVERSION=${{ steps.version.outputs.version }} "${label[@]}" installer/installer.nsi
           mkdir -p release
           mv installer/RadClip-Setup-*.exe release/
           # the sources only go in releases; for a PR they'd just make the download bigger
           # named to sort last, just above GitHub's own "Source code" archives on the release page
-          if [ "$GITHUB_REF_TYPE" = tag ]; then cp artifacts/ffmpeg/radclip-ffmpeg-sources.tar.xz release/RadClip-Source-ffmpeg.tar.xz; fi
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            mkdir src && tar -xJf artifacts/ffmpeg/radclip-ffmpeg-sources.tar.xz -C src && tar -xJf artifacts/av/radclip-av-sources.tar.xz -C src
+            tar -cJf release/RadClip-Source-ffmpeg.tar.xz -C src .
+          fi
           ls -la release
       - name: Sign the installer for the updater
         if: github.ref_type == 'tag'

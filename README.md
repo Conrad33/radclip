@@ -1,4 +1,4 @@
-<img src="src-tauri/icons/128x128.png" width="72" align="left" alt="">
+<img src="icons/128x128.png" width="72" align="left" alt="">
 
 # RadClip
 
@@ -16,17 +16,17 @@ Quickly clip a video for sharing. Set a max size and format, and RadClip automat
 
 ## Developing
 
-Rust backend in `src-tauri/src`; the page is `dist/` as is, with no build step. [CLAUDE.md](CLAUDE.md) has the module map and conventions.
+One Rust program. [CLAUDE.md](CLAUDE.md) has the module map and conventions.
 
 ```sh
-cd src-tauri && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
-npm ci && npm run lint && npm test
-npm run page -- "C:\path\to\videos"   # the page in a browser at localhost:5173, with a fake backend
-npm run screenshots -- "C:\path\to\videos" [--video name] [--at seconds] [--clip-at seconds]   # remake docs/*.png
+cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
+cargo run --release -- "C:\path\to\video.mp4"
 ```
 
-Every pull request and every merge to `main` gets an installer from its Build run. To release, set the version in `src-tauri/Cargo.toml` and `src-tauri/tauri.conf.json`, merge, then push a `v1.2.3` tag; CI opens a draft release to publish.
+Running it and its tests needs `radclip-av.dll`, and exporting needs `ffmpeg.exe`: take both from an installed RadClip, and put them next to the exe or on `PATH`.
+
+Every pull request and every merge to `main` gets an installer from its Build run. To release, set the version in `Cargo.toml`, merge, then push a `v1.2.3` tag; CI opens a draft release to publish.
 
 ## Licence
 
-MIT, see [LICENSE](LICENSE). The bundled ffmpeg is GPLv3; its source is attached to each release. Other licences: [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt).
+MIT, see [LICENSE](LICENSE). The bundled ffmpeg is GPLv3 and the decoding library is LGPLv2.1; their source is attached to each release. Other licences: [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt).

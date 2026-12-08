@@ -1,11 +1,6 @@
-src-tauri/target/
-src-tauri/gen/
+target/
 installer/*.exe
 installer/*.dll
 installer/*.zip
-installer/ffmpeg.exe
 *.pem
 installer/*.sig
-node_modules/
-test-results/
-playwright-report/

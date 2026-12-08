@@ -1,0 +1,111 @@
+//! The interface run without a window: buttons are found by their names and clicked, and what the
+//! app does is checked. Only the silent test videos play, with the volume at zero.
+
+use super::{draw, style};
+use crate::app::{App, Open, Req};
+use crate::clip::Format;
+use crate::engine::Engine;
+use crate::gpu::Gpu;
+use egui::accesskit::Role;
+use egui_kittest::kittest::Queryable;
+use egui_kittest::Harness;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+fn media(name: &str) -> String {
+    format!("{}/test/media/{name}", env!("CARGO_MANIFEST_DIR"))
+}
+
+/// The interface over a new app with nothing open.
+fn stage() -> Harness<'static, App> {
+    let engine = Engine::new(|| {});
+    engine.set_gpu(Gpu::new().unwrap());
+    let mut app = App::new(engine, Arc::new(|| {}));
+    app.set_volume(0.0, true);
+    let mut h =
+        Harness::builder().with_size((1024.0, 576.0)).with_accessibility_check(false).with_context_setup(style::setup).build_ui_state(
+            |ui, app: &mut App| {
+                app.tick();
+                draw(ui, app);
+            },
+            app,
+        );
+    h.run_steps(2);
+    h
+}
+
+/// Runs frames until `done`, as the window would while the engine works.
+fn until(h: &mut Harness<'_, App>, what: &str, done: impl Fn(&App) -> bool) {
+    let t = Instant::now();
+    while !done(h.state()) {
+        assert!(t.elapsed() < Duration::from_secs(20), "timed out: {what}");
+        h.step();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    h.run_steps(2);
+}
+
+/// A video, open and showing.
+fn opened(name: &str) -> Harness<'static, App> {
+    let mut h = stage();
+    h.state_mut().open_path(&media(name));
+    until(&mut h, "the video", |a| a.ready() && a.starting.is_none());
+    h
+}
+
+#[test]
+fn the_empty_window_asks_for_a_file_or_folder() {
+    let mut h = stage();
+    h.get_by_label("Open file").click();
+    h.run_steps(2);
+    h.get_by_label("Open folder").click();
+    h.run_steps(2);
+    let reqs = &h.state().reqs;
+    assert!(matches!(reqs[..], [Req::PickFile, Req::PickFolder]), "{reqs:?}");
+}
+
+#[test]
+fn a_video_plays_and_the_button_pauses_it() {
+    let mut h = opened("alpha.mp4");
+    assert!(h.state().playing);
+    h.get_by_label("Pause").click();
+    h.run_steps(2);
+    assert!(!h.state().playing);
+    h.get_by_label("Play").click();
+    h.run_steps(2);
+    assert!(h.state().playing);
+}
+
+#[test]
+fn the_clip_panel_opens_and_changes_format() {
+    let mut h = opened("alpha.mp4");
+    h.get_by_label("Clip").click();
+    h.run_steps(2);
+    assert_eq!(h.state().open, Open::Clip);
+    h.get_by_label("Export");
+    h.get_by_role_and_label(Role::RadioButton, "GIF").click();
+    h.run_steps(2);
+    assert_eq!(h.state().fmt(), Format::Gif);
+    // a second press of the button closes it
+    h.get_by_label("Clip").click();
+    h.run_steps(2);
+    assert_eq!(h.state().open, Open::None);
+}
+
+#[test]
+fn search_narrows_up_next_and_enter_plays_the_first() {
+    let mut h = opened("alpha.mp4");
+    until(&mut h, "the folder", |a| a.files.len() > 1);
+    h.get_by_label("Up next").click();
+    h.run_steps(2);
+    h.get_by_label("bravo.mp4");
+    h.get_by_label("Search").click();
+    h.run_steps(2);
+    let field = h.get_by_role(Role::TextInput);
+    assert!(field.is_focused());
+    field.type_text("brav");
+    h.run_steps(2);
+    assert!(h.query_by_label("alpha.mp4").is_none());
+    h.key_press(egui::Key::Enter);
+    until(&mut h, "bravo", |a| a.cur().is_some_and(|f| f.name == "bravo.mp4") && a.ready());
+}

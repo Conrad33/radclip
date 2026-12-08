@@ -1,0 +1,89 @@
+[package]
+name = "radclip"
+version = "0.9.3"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[dependencies]
+egui = { version = "0.38", default-features = false, features = ["bytemuck"] }
+tiny-skia = { version = "0.11", default-features = false, features = ["std", "simd"] }
+kurbo = "0.13"
+serde = { version = "1", features = ["derive"] }
+matroska = "0.30.1"
+serde_json = "1"
+ed25519-dalek = { version = "2", default-features = false, features = ["std"] }
+sentry = { version = "0.49", default-features = false, features = ["backtrace", "contexts", "panic", "debug-images"] }
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_SystemInformation",
+    "Win32_System_Threading", "Win32_UI_Shell",
+] }
+windows-core = "0.62"
+windows = { version = "0.62", features = [
+    "Win32_Foundation", "Win32_Globalization",
+    "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D_Fxc", "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Dwm", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_Graphics_Gdi", "Win32_Graphics_Imaging",
+    "Win32_Media", "Win32_Media_Audio", "Win32_Media_KernelStreaming", "Win32_Media_Multimedia", "Win32_Security",
+    "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_DataExchange",
+    "Win32_System_Diagnostics_Debug", "Win32_System_Kernel", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Ole",
+    "Win32_System_Performance", "Win32_System_Power", "Win32_System_SystemInformation", "Win32_System_SystemServices", "Win32_System_Threading", "Win32_System_Time", "Win32_System_Variant",
+    "Win32_System_WindowsProgramming", "Win32_UI_Controls", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell",
+    "Win32_UI_Shell_Common", "Win32_UI_WindowsAndMessaging",
+] }
+
+[target.'cfg(windows)'.build-dependencies]
+windows = { version = "0.62", features = ["Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D_Fxc"] }
+
+[build-dependencies]
+embed-resource = "3"
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "allow"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+# Media and layout maths move between integer and float types all the time and every value is far
+# inside the ranges where these casts are exact; flagging each one is noise.
+cast_precision_loss = "allow"
+cast_possible_truncation = "allow"
+cast_sign_loss = "allow"
+cast_possible_wrap = "allow"
+cast_lossless = "allow"
+float_cmp = "allow"
+needless_pass_by_value = "allow"
+# Short local names (w, h, fps, dur) are the clearest names in this domain.
+many_single_char_names = "allow"
+similar_names = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+must_use_candidate = "allow"
+too_many_lines = "allow"
+too_many_arguments = "allow"
+struct_excessive_bools = "allow"
+fn_params_excessive_bools = "allow"
+wildcard_imports = "allow"
+unreadable_literal = "allow"
+# Product and file names in comments don't need backticks.
+doc_markdown = "allow"
+# FFmpeg hands out typed memory as byte pointers.
+cast_ptr_alignment = "allow"
+# From the windows crate's implement macro.
+inline_always = "allow"
+ref_as_ptr = "allow"
+items_after_statements = "allow"
+missing_const_for_thread_local = "allow"
+
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.release]
+opt-level = 2
+lto = true
+codegen-units = 1
+strip = true
+# a separate radclip.pdb, uploaded to Sentry by CI so crash reports show function names; the exe stays small
+debug = "line-tables-only"
+panic = "abort"
+
+[dev-dependencies]
+egui_kittest = "0.38"
