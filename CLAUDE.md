@@ -79,6 +79,10 @@ the result back; plain `cargo test` skips them. Run them with `cargo test -- --i
 graphics card they use its encoder, which CI can't test, so after changing hardware encoder settings
 also export with one.
 
+The README screenshots (`docs/`) come from `window::tests::readme_screenshots`, an ignored test that
+draws the app on a hidden window: set `RADCLIP_SHOTS_VIDEO` and run it with `--ignored`. Make them
+again when the player or clip panel looks different.
+
 ## Workflow
 
 - Branch from `main`, one change per branch, open a PR. PRs are squash-merged; don't commit to

@@ -1224,4 +1224,92 @@ mod tests {
         r.draw(Some(&f), (0, 0, 320, 180)).unwrap();
         u.frame(&mut app, &r.gpu.ctx, r.target().unwrap(), (320, 180), 1.5, None).unwrap();
     }
+
+    /// Runs the app without its window until `done`.
+    fn until(app: &mut App, what: &str, done: impl Fn(&App) -> bool) {
+        let t = Instant::now();
+        while !done(app) {
+            assert!(t.elapsed().as_secs() < 60, "timed out: {what}");
+            app.tick();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// Seeks to `t`, then draws the app and saves it as `docs/<name>`.
+    fn shot(app: &mut App, r: &mut Renderer, u: &mut Ui, t: f64, name: &str) {
+        app.seek_to(t);
+        until(app, "the seek", |a| !a.engine.seeking() && a.engine.now().frame.is_some_and(|f| (f.pts - t).abs() < 0.5));
+        let (w, h) = r.size;
+        app.size = (w as f32, h as f32);
+        // the controls show, as when the pointer is over the window, without the messages and the
+        // play/pause flash the steps here left
+        (app.idle, app.osd, app.flash) = (false, None, None);
+        // fonts and pictures are ready from the second frame
+        for _ in 0..3 {
+            let (now, _) = app.tick();
+            let f = now.frame.as_deref();
+            let at = f.map_or((0, 0, w, h), |f| fit_box(f64::from(f.shown.0), f64::from(f.shown.1), w, h));
+            r.blurred(f, at).unwrap();
+            r.draw(f, at).unwrap();
+            let blur = r.blur_view();
+            u.frame(app, &r.gpu.ctx, r.target().unwrap(), (w, h), 1.0, blur).unwrap();
+        }
+        // SAFETY: a plain COM call.
+        let back: windows::Win32::Graphics::Direct3D11::ID3D11Texture2D = unsafe { r.swap.GetBuffer(0).unwrap() };
+        let data = r.read(&back, w, h).unwrap();
+        let path = format!("{}/docs/{name}", env!("CARGO_MANIFEST_DIR"));
+        std::fs::write(&path, png(&Pixels { w, h, data }).unwrap()).unwrap();
+        println!("wrote {path}");
+    }
+
+    /// Makes the README screenshots, docs/player.png and docs/clip.png, from a video. They use the
+    /// real renderer and interface on a hidden window, so nothing shows on screen and nothing plays
+    /// out loud. Not a check, so it only runs when asked:
+    ///
+    ///   $env:RADCLIP_SHOTS_VIDEO = "C:\videos\clip.mp4"
+    ///   cargo test --release readme_screenshots -- --ignored --nocapture
+    ///
+    /// RADCLIP_SHOTS_AT is the player shot's time in seconds (default: a third of the way in). The clip
+    /// shot selects ten seconds from RADCLIP_SHOTS_CLIP_AT (default: RADCLIP_SHOTS_AT). The clip
+    /// panel's sizes need ffmpeg.exe on PATH.
+    #[test]
+    #[ignore = "makes the README screenshots; needs RADCLIP_SHOTS_VIDEO"]
+    fn readme_screenshots() {
+        let video = std::env::var("RADCLIP_SHOTS_VIDEO").expect("set RADCLIP_SHOTS_VIDEO to a video");
+        let num = |k: &str| std::env::var(k).ok().and_then(|v| v.parse::<f64>().ok());
+        let (w, h) = (1280, 720);
+        // SAFETY: plain window and COM calls; the window is never shown.
+        let hwnd = unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            CreateWindowExW(WINDOW_EX_STYLE(0), w!("STATIC"), None, WS_POPUP, 0, 0, w as i32, h as i32, None, None, None, None).unwrap()
+        };
+        let gpu = Gpu::new().unwrap();
+        let e = Engine::new(|| {});
+        e.set_gpu(gpu.clone());
+        let mut app = App::new(e, Arc::new(|| {}));
+        // silent while it opens and plays; the shots are taken paused, with the volume up
+        app.set_volume(0.0, true);
+        // a release build has no badge in the title bar
+        app.build.kind = crate::about::Kind::Release;
+        app.open_path(&video);
+        until(&mut app, "the video", |a| a.ready() && a.starting.is_none());
+        app.set_playing(false);
+        app.set_volume(1.0, false);
+        let mut r = Renderer::new(gpu, hwnd, (w, h)).unwrap();
+        let mut u = Ui::new(&r.gpu.dev).unwrap();
+        let at = num("RADCLIP_SHOTS_AT").unwrap_or(app.dur() / 3.0);
+        shot(&mut app, &mut r, &mut u, at, "player.png");
+
+        let c0 = num("RADCLIP_SHOTS_CLIP_AT").unwrap_or(at);
+        let c1 = (c0 + 10.0).min(app.dur());
+        app.act(keys::Action::Clip, false);
+        app.seek_to(c0);
+        until(&mut app, "the clip's start", |a| !a.engine.seeking());
+        app.act(keys::Action::ClipSet(crate::logic::range::Edge::Start), false);
+        app.seek_to(c1);
+        until(&mut app, "the clip's end", |a| !a.engine.seeking());
+        app.act(keys::Action::ClipSet(crate::logic::range::Edge::End), false);
+        until(&mut app, "the encoders", |a| a.enc.is_some());
+        shot(&mut app, &mut r, &mut u, f64::midpoint(c0, c1), "clip.png");
+    }
 }
