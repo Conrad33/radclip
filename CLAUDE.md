@@ -14,6 +14,7 @@ dist/js/ui/*.js            the page, one module per area (below)
 src-tauri/src/main.rs      the commands the page calls (thin wrappers around the modules)
 src-tauri/src/*.rs         one module per area; each starts with a //! comment saying what it does
 tools/page-server.mjs      the page in a normal browser with a fake backend (see Checking)
+tools/screenshots.mjs      makes the README screenshots in docs/ (npm run screenshots -- <folder>)
 test/*.test.js             node:test unit tests for dist/js/lib
 ```
 
@@ -54,7 +55,7 @@ Every string the user sees is plain and direct: say what happened or what a cont
 more. No exclamation marks, no "Oops", no "Let's", no friendly or chatty tone, no emoji. Error
 messages say what failed and, if there is one, what to do. Match the existing wording in the UI.
 
-The README's Keyboard table lists the shortcuts in `keys.js`; change both together.
+Buttons show their shortcut in their tooltip (`data-key` in `index.html`); keep those in step with `keys.js`.
 
 ## Checking a change
 

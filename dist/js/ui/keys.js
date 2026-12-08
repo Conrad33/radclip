@@ -1,4 +1,4 @@
-// Keyboard shortcuts (listed in the README's Keyboard table; keep the two in step).
+// Keyboard shortcuts. Buttons show theirs in their tooltip (data-key in index.html); keep the two in step.
 import { $, v, menu, infop, osd } from './core.js';
 import { clip } from './state.js';
 import { toggle, seekBy, seekTo, go, bumpRate, fullscreen, isFullscreen, idleKick, side } from './player.js';

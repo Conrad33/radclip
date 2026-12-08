@@ -1,13 +1,14 @@
 // Serves the page (dist/) in a normal browser with a fake Tauri backend, to try UI changes without
 // building or launching the app:
 //
-//   npm run page -- [folder of videos] [--port 5173] [--restarted] [--delay ms]
+//   npm run page -- [folder of videos] [--port 5173] [--restarted] [--delay ms] [--release]
 //
 // Then open http://localhost:5173. The folder's videos are the up next list (with no folder, the
 // page starts empty). Commands that need the real app (exports, thumbnails, frame times, updates)
 // return fixed or empty answers; see FAKE below. --restarted makes the page start as if it had been
 // restarted after a crash. --delay holds every answer that many milliseconds, to see loading
-// states. Window calls (minimize, full screen…) are logged to window.__calls.
+// states. --release makes it a release build (no badge in the title bar). Window calls (minimize,
+// full screen…) are logged to window.__calls.
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -31,7 +32,7 @@ const videos = folder ? fs.readdirSync(folder).filter(n => VIDEO.test(n)).map(na
 const FAKE = {
   page_ready: null,
   app_version: '1.0.0',
-  build_info: { version: '1.0.0', kind: 'dev' },
+  build_info: { version: '1.0.0', kind: flag('--release') ? 'release' : 'dev' },
   initial_path: videos[0] ? videos[0].path : null,
   open_target: videos.length ? { folder: path.basename(folder), files: videos, start: null } : { folder: '', files: [], start: null },
   recovery: flag('--restarted') && videos[0] ? { resume: { path: videos[0].path, at: 3, playing: true }, cause: 'crash' } : { resume: null, cause: null },
