@@ -52,3 +52,10 @@ strip = true
 # a separate radclip.pdb, uploaded to Sentry by CI so crash reports show function names; the exe stays small
 debug = "line-tables-only"
 panic = "abort"
+
+# pull request installers: the same, but optimised in parallel pieces, which builds much faster
+# on CI's machines; releases and main use the full release profile
+[profile.pr]
+inherits = "release"
+lto = false
+codegen-units = 16

@@ -82,13 +82,15 @@ jobs:
       RADCLIP_RUN_ID: ${{ github.run_id }}
       # for uploading debug symbols; empty where the secret isn't available
       SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
+      # pull requests build with the quicker pr profile (Cargo.toml); its output goes to target/pr
+      PROFILE: ${{ github.event_name == 'pull_request' && 'pr' || 'release' }}
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
-      - run: cargo build --release --locked
+      - run: cargo build --profile ${{ env.PROFILE }} --locked
         working-directory: src-tauri
       # crash reports from this build show function names: Sentry gets radclip.pdb (and the exe it
       # belongs to), with the source files it points at
@@ -96,12 +98,12 @@ jobs:
         if: env.SENTRY_AUTH_TOKEN != ''
         env:
           SENTRY_PROJECT: conrad-7a/radclip
-        run: npx -y @sentry/cli@4.6.0 debug-files upload --include-sources target/release/radclip.exe target/release/radclip.pdb
+        run: npx -y @sentry/cli@4.6.0 debug-files upload --include-sources target/${{ env.PROFILE }}/radclip.exe target/${{ env.PROFILE }}/radclip.pdb
         working-directory: src-tauri
       - uses: actions/upload-artifact@v7
         with:
           name: app
-          path: src-tauri/target/release/radclip.exe
+          path: src-tauri/target/${{ env.PROFILE }}/radclip.exe
           retention-days: 7
 
   package:
