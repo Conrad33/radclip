@@ -1,4 +1,4 @@
-# Builds the installer: ffmpeg (cached until its build scripts change), the app, and NSIS.
+# Builds the installer: ffmpeg (cached until its build scripts change), the app, and Inno Setup.
 # - Every pull request gets an installer to try, labelled with the PR, commit and run (shown in About).
 # - Every merge to main gets one too, labelled "main": the latest version, without a release. It can
 #   also be run by hand (Actions → Build → Run workflow). Building on main also keeps ffmpeg cached
@@ -140,7 +140,11 @@ jobs:
 
   package:
     needs: [ffmpeg, av, app]
-    runs-on: ubuntu-24.04
+    # Inno Setup only runs on Windows; the steps are bash (Git's), as on Linux
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
     permissions:
       contents: write
     env:
@@ -161,18 +165,23 @@ jobs:
       - name: Build the installer
         env:
           PR: ${{ github.event.pull_request.number }}
+          # renovate: datasource=nuget depName=innosetup registryUrl=https://community.chocolatey.org/api/v2
+          INNO_VERSION: 6.7.1
         run: |
-          sudo apt-get update -q && sudo apt-get install -qy --no-install-recommends nsis
+          # radclip.iss needs 6.6 or later, for the dark mode; upgrade also covers an older copy on the runner image
+          choco upgrade innosetup --version "$INNO_VERSION" -y --no-progress >/dev/null
+          iscc="/c/Program Files (x86)/Inno Setup 6/ISCC.exe"
           # a test build's installer says where and which run it's from, in its file name and in
           # Windows' app list
           label=()
-          if [ -n "$PR" ]; then label=(-DSUFFIX="-pr$PR-build$GITHUB_RUN_NUMBER" -DLABEL="PR #$PR, build $GITHUB_RUN_NUMBER")
-          elif [ "$GITHUB_REF_TYPE" != tag ]; then label=(-DSUFFIX="-main-build$GITHUB_RUN_NUMBER" -DLABEL="main, build $GITHUB_RUN_NUMBER"); fi
+          if [ -n "$PR" ]; then label=(/DSUFFIX="-pr$PR-build$GITHUB_RUN_NUMBER" /DLABEL="PR #$PR, build $GITHUB_RUN_NUMBER")
+          elif [ "$GITHUB_REF_TYPE" != tag ]; then label=(/DSUFFIX="-main-build$GITHUB_RUN_NUMBER" /DLABEL="main, build $GITHUB_RUN_NUMBER"); fi
           cp artifacts/app/radclip.exe installer/RadClip.exe
           cp artifacts/av/radclip-av.dll artifacts/ffmpeg/ffmpeg.exe installer/
           cp LICENSE installer/LICENSE.txt
           cp THIRD-PARTY-NOTICES.txt COPYING.GPLv3.txt COPYING.LGPLv2.1.txt installer/
-          makensis -V2 -DVERSION=${{ steps.version.outputs.version }} "${label[@]}" installer/installer.nsi
+          # Git's bash would turn /D... into a path; this leaves the arguments alone
+          MSYS2_ARG_CONV_EXCL='*' "$iscc" /Q /DVERSION=${{ steps.version.outputs.version }} "${label[@]}" installer/radclip.iss
           mkdir -p release
           mv installer/RadClip-Setup-*.exe release/
           # the sources only go in releases; for a PR they'd just make the download bigger
