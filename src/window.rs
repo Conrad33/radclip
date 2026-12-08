@@ -142,8 +142,9 @@ pub fn run(start: impl FnOnce(&mut App)) -> Result<()> {
             ..Default::default()
         };
         RegisterClassExW(&raw const wc);
+        let top = if app.on_top { WS_EX_TOPMOST } else { WINDOW_EX_STYLE(0) };
         let hwnd = CreateWindowExW(
-            WS_EX_APPWINDOW,
+            WS_EX_APPWINDOW | top,
             CLASS,
             w!("RadClip"),
             WS_OVERLAPPEDWINDOW,
@@ -866,6 +867,10 @@ unsafe fn request(hwnd: HWND, r: Req) {
                 let _ = SetWindowPlacement(hwnd, &raw const p);
                 let _ = SetWindowPos(hwnd, None, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER);
             }
+        }
+        Req::OnTop(on) => {
+            let z = if on { HWND_TOPMOST } else { HWND_NOTOPMOST };
+            let _ = SetWindowPos(hwnd, Some(z), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         }
         Req::Title(s) => {
             let _ = SetWindowTextW(hwnd, &HSTRING::from(format!("{s} - RadClip")));

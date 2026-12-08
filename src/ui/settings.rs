@@ -1,4 +1,4 @@
-//! The settings menu (the gear): playback speed, audio tracks, loop this video.
+//! The settings menu (the gear): playback speed, audio tracks, loop this video, always on top.
 
 use super::icons;
 use super::style::*;
@@ -12,6 +12,7 @@ enum Row {
     Rate(usize),
     Track(usize),
     LoopOne,
+    OnTop,
 }
 
 pub fn draw(ui: &mut Ui, app: &mut App) {
@@ -27,6 +28,7 @@ pub fn draw(ui: &mut Ui, app: &mut App) {
                 v.push(("Audio".into(), Row::Go(Page::Audio)));
             }
             v.push(("Loop this video".into(), Row::LoopOne));
+            v.push(("Always on top".into(), Row::OnTop));
             v
         }
         Page::Speed => lp::RATES.iter().enumerate().map(|(i, r)| (lp::rate_label(*r), Row::Rate(i))).collect(),
@@ -79,6 +81,12 @@ pub fn draw(ui: &mut Ui, app: &mut App) {
                 switch(&p, b.max.x - 54.0, b.center().y, if app.looping_one() { 1.0 } else { 0.0 });
                 if resp.clicked() {
                     app.set_loop_one(!app.looping_one());
+                }
+            }
+            Row::OnTop => {
+                switch(&p, b.max.x - 54.0, b.center().y, if app.on_top { 1.0 } else { 0.0 });
+                if resp.clicked() {
+                    app.set_on_top(!app.on_top);
                 }
             }
             Row::Rate(i) => {

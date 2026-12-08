@@ -180,6 +180,7 @@ impl App {
             Action::Rate(d) => self.set_rate(lp::step_rate(self.rate, d)),
             Action::Go(d) => self.go(d),
             Action::Fullscreen if !repeat => self.fullscreen(!self.full),
+            Action::OnTop if !repeat => self.set_on_top(!self.on_top),
             Action::Mute if !repeat => self.mute(),
             Action::SeekFrac(f) => self.seek_to(self.dur() * f),
             Action::Info if !repeat => self.flip(Open::Info),

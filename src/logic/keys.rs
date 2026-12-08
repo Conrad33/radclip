@@ -17,6 +17,7 @@ pub enum Action {
     Clip,
     ClipSet(Edge),
     Escape,
+    OnTop,
 }
 
 /// Keys that type nothing.
@@ -60,6 +61,7 @@ pub fn typed(c: char, shift: bool) -> Option<Action> {
         'm' => Action::Mute,
         'i' => Action::Info,
         'c' => Action::Clip,
+        't' => Action::OnTop,
         '[' => Action::ClipSet(Edge::Start),
         ']' => Action::ClipSet(Edge::End),
         d @ '0'..='9' => Action::SeekFrac(f64::from(d as u32 - '0' as u32) / 10.0),
@@ -77,6 +79,7 @@ mod tests {
         assert_eq!(typed('F', true), Some(Action::Fullscreen));
         assert_eq!(typed('7', false), Some(Action::SeekFrac(0.7)));
         assert_eq!((typed('n', false), typed('N', true)), (None, Some(Action::Go(1))));
+        assert_eq!(typed('T', false), Some(Action::OnTop));
         assert_eq!(typed('z', false), None);
         assert_eq!(named(Key::End), Action::SeekFrac(1.0));
     }
