@@ -28,7 +28,7 @@ pub fn item(p: &Path, m: &std::fs::Metadata) -> Item {
     }
 }
 
-/// Every video file directly in `dir`, unsorted (the page sorts).
+/// Every video file directly in `dir`, unsorted (the list sorts them).
 pub fn videos(dir: &Path) -> Result<Vec<Item>, String> {
     let mut files = Vec::new();
     for e in std::fs::read_dir(dir).map_err(|e| e.to_string())?.flatten() {

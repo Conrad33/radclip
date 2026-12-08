@@ -1,0 +1,272 @@
+//! The interface, drawn with egui over the video. `Ui` turns window input into egui's, runs a frame
+//! and draws it; each area of the window has its own module, and `draw` puts them together.
+
+mod about;
+mod bar;
+mod clip;
+mod icons;
+mod info;
+mod menus;
+mod notes;
+mod render;
+mod settings;
+mod side;
+mod style;
+#[cfg(test)]
+mod tests;
+mod title;
+mod widgets;
+
+use crate::app::{App, Fresh, Open, Sheet};
+use crate::picture::Pixels;
+use egui::{pos2, vec2, Context, CursorIcon, Event, Id, Key, Modifiers, PointerButton, Rect, TextureHandle, TextureOptions};
+use std::time::{Duration, Instant};
+use windows::core::Result;
+use windows::Win32::Graphics::Direct3D11::{ID3D11Device, ID3D11DeviceContext, ID3D11RenderTargetView, ID3D11ShaderResourceView};
+
+/// Where the last frame put the title bar's parts, for Windows' hit testing.
+#[derive(Clone, Default)]
+pub struct Chrome {
+    /// the strip the window is dragged by
+    pub title: Option<Rect>,
+    pub max: Option<Rect>,
+    /// controls in the strip, which aren't for dragging
+    pub busy: Vec<Rect>,
+}
+
+pub struct Ui {
+    ctx: Context,
+    render: render::Renderer,
+    events: Vec<Event>,
+    mods: Modifiers,
+    t0: Instant,
+    pub chrome: Chrome,
+    pub cursor: CursorIcon,
+    /// when egui wants drawing again without anything happening (a tooltip's delay)
+    pub wake: Option<Duration>,
+}
+
+impl Ui {
+    pub fn new(dev: &ID3D11Device) -> Result<Self> {
+        let ctx = Context::default();
+        style::setup(&ctx);
+        Ok(Self {
+            ctx,
+            render: render::Renderer::new(dev)?,
+            events: Vec::new(),
+            mods: Modifiers::default(),
+            t0: Instant::now(),
+            chrome: Chrome::default(),
+            cursor: CursorIcon::Default,
+            wake: None,
+        })
+    }
+
+    pub fn pointer_moved(&mut self, x: f32, y: f32) {
+        self.events.push(Event::PointerMoved(pos2(x, y)));
+    }
+    pub fn pointer_gone(&mut self) {
+        self.events.push(Event::PointerGone);
+    }
+    pub fn button(&mut self, x: f32, y: f32, button: PointerButton, pressed: bool) {
+        self.events.push(Event::PointerButton { pos: pos2(x, y), button, pressed, modifiers: self.mods });
+    }
+    /// The wheel turned `lines` lines (positive is away from the user), sideways with `sideways`.
+    pub fn wheel(&mut self, lines: f32, sideways: bool) {
+        let delta = if sideways { vec2(-lines, 0.0) } else { vec2(0.0, lines) };
+        self.events.push(Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta,
+            phase: egui::TouchPhase::Move,
+            modifiers: self.mods,
+            source: egui::MouseWheelSource::Wheel,
+        });
+    }
+    pub fn modifiers(&mut self, shift: bool, ctrl: bool, alt: bool) {
+        self.mods = Modifiers { alt, ctrl, shift, mac_cmd: false, command: ctrl };
+    }
+    pub fn key(&mut self, key: Key, pressed: bool, repeat: bool) {
+        self.events.push(Event::Key { key, physical_key: None, pressed, repeat, modifiers: self.mods });
+    }
+    pub fn text(&mut self, s: String) {
+        self.events.push(Event::Text(s));
+    }
+    pub fn copy(&mut self) {
+        self.events.push(Event::Copy);
+    }
+    pub fn cut(&mut self) {
+        self.events.push(Event::Cut);
+    }
+    pub fn paste(&mut self, s: String) {
+        self.events.push(Event::Paste(s));
+    }
+    pub fn focus(&mut self, on: bool) {
+        self.events.push(Event::WindowFocused(on));
+    }
+
+    /// A text box has the keyboard, so keys are for it and not shortcuts.
+    pub fn typing(&self) -> bool {
+        self.ctx.egui_wants_keyboard_input()
+    }
+    /// Something reached with Tab has the keyboard, so Space and Enter press it.
+    pub fn focused(&self) -> bool {
+        self.ctx.memory(|m| m.focused().is_some())
+    }
+    /// A menu is open, so arrows and Enter are for it.
+    pub fn menu_open(&self) -> bool {
+        egui::Popup::is_any_open(&self.ctx)
+    }
+    /// Closes any open menu; true if there was one.
+    pub fn close_menu(&mut self) -> bool {
+        let open = self.menu_open();
+        if open {
+            egui::Popup::close_all(&self.ctx);
+        }
+        open
+    }
+
+    /// Draws the interface over what's in `rtv`, which is `size` pixels at `scale` pixels per point.
+    pub fn frame(
+        &mut self,
+        app: &mut App,
+        x: &ID3D11DeviceContext,
+        rtv: &ID3D11RenderTargetView,
+        size: (u32, u32),
+        scale: f32,
+        blur: Option<ID3D11ShaderResourceView>,
+    ) -> Result<()> {
+        if let Some(b) = &blur {
+            self.render.set_user_texture(1, b.clone());
+        }
+        let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(size.0 as f32, size.1 as f32) / scale);
+        let mut raw = egui::RawInput {
+            screen_rect: Some(screen),
+            time: Some(self.t0.elapsed().as_secs_f64()),
+            events: std::mem::take(&mut self.events),
+            focused: true,
+            ..Default::default()
+        };
+        raw.viewports.entry(raw.viewport_id).or_default().native_pixels_per_point = Some(scale);
+        self.ctx.data_mut(|d| d.insert_temp(Id::unique("blur"), blur.is_some()));
+        let mut out = self.ctx.run_ui(raw, |ui| draw(ui, app));
+        self.chrome = self.ctx.data(|d| d.get_temp::<Chrome>(Id::unique("chrome"))).unwrap_or_default();
+        self.cursor = out.platform_output.cursor_icon;
+        for c in &out.platform_output.commands {
+            if let egui::OutputCommand::CopyText(s) = c {
+                app.reqs.push(crate::app::Req::CopyText(s.clone(), false));
+            }
+        }
+        let delay = out.viewport_output.get(&egui::ViewportId::ROOT).map_or(Duration::MAX, |v| v.repaint_delay);
+        if delay.is_zero() {
+            app.dirty = true;
+        }
+        self.wake = (delay < Duration::from_secs(60)).then_some(delay);
+        let mut delta = std::mem::take(&mut out.textures_delta);
+        let prims = self.ctx.tessellate(out.shapes, out.pixels_per_point);
+        let r = self.render.render(x, rtv, size, out.pixels_per_point, &prims, &delta);
+        // used or not (a failed frame starts over with a new device), egui's changes are done with
+        delta.clear();
+        r
+    }
+}
+
+/// Turns decoded pixels into a texture.
+fn texture(ctx: &Context, name: &str, p: &Pixels) -> Option<TextureHandle> {
+    if p.w == 0 || p.data.len() < (p.w * p.h * 4) as usize {
+        return None;
+    }
+    // they're BGRA; egui wants RGBA
+    let rgba: Vec<u8> = p.data.as_chunks::<4>().0.iter().flat_map(|c| [c[2], c[1], c[0], 255]).collect();
+    let img = egui::ColorImage::from_rgba_premultiplied([p.w as usize, p.h as usize], &rgba);
+    Some(ctx.load_texture(name, img, TextureOptions::LINEAR))
+}
+
+/// Puts pictures that arrived since the last frame on the graphics card.
+fn take_pictures(ctx: &Context, app: &mut App) {
+    for (what, px) in std::mem::take(&mut app.fresh) {
+        let Some(img) = texture(ctx, "picture", &px) else { continue };
+        match what {
+            Fresh::Thumb(p) => {
+                let tick = app.thumb_tick;
+                let t = app.thumbs.entry(p).or_default();
+                (t.img, t.used) = (Some(img), tick);
+            }
+            Fresh::Sheet(t) => app.sheet = Some(Sheet { t, img }),
+            Fresh::Still => app.clip.still = Some(img),
+        }
+    }
+    app.prune_pictures();
+}
+
+fn draw(ui: &mut egui::Ui, app: &mut App) {
+    let ctx = ui.ctx().clone();
+    take_pictures(&ctx, app);
+    app.thumb_tick += 1;
+    app.visible.clear();
+    let s = ctx.content_rect();
+    app.size = (s.width(), s.height());
+    // the controls fade out together when the pointer rests
+    let shown = ctx.animate_bool_with_time(Id::unique("controls"), !app.idle, 0.25);
+    let empty = app.idx.is_none() && app.starting.is_none();
+    notes::video(ui, app);
+    if empty {
+        notes::empty(ui, app);
+    } else if app.starting.is_none() {
+        notes::flash(ui, app);
+        notes::error(ui, app);
+        if shown > 0.0 {
+            bar::draw(ui, app, shown);
+        }
+    }
+    let mut chrome = Chrome::default();
+    if shown > 0.0 || empty {
+        chrome = title::draw(ui, app, if empty { 1.0 } else { shown });
+    }
+    match app.open {
+        Open::Settings => settings::draw(ui, app),
+        Open::Clip => clip::draw(ui, app),
+        Open::Info => info::draw(ui, app),
+        _ => {}
+    }
+    side::draw(ui, app);
+    notes::snack(ui, app);
+    notes::osd(ui, app);
+    if app.about.open {
+        // the title bar stays usable over About's backdrop
+        chrome = about::draw(ui, app);
+    }
+    notes::dropping(ui, app);
+    if notes::spinner(ui, app) {
+        ctx.request_repaint();
+    }
+    ctx.data_mut(|d| d.insert_temp(Id::unique("chrome"), chrome));
+}
+
+/// The keys egui understands, from Windows' key codes.
+pub fn key_of(vk: u16) -> Option<Key> {
+    use windows::Win32::UI::Input::KeyboardAndMouse::*;
+    let k = windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY(vk);
+    Some(match k {
+        VK_LEFT => Key::ArrowLeft,
+        VK_RIGHT => Key::ArrowRight,
+        VK_UP => Key::ArrowUp,
+        VK_DOWN => Key::ArrowDown,
+        VK_HOME => Key::Home,
+        VK_END => Key::End,
+        VK_PRIOR => Key::PageUp,
+        VK_NEXT => Key::PageDown,
+        VK_BACK => Key::Backspace,
+        VK_DELETE => Key::Delete,
+        VK_RETURN => Key::Enter,
+        VK_ESCAPE => Key::Escape,
+        VK_TAB => Key::Tab,
+        VK_SPACE => Key::Space,
+        VK_A => Key::A,
+        VK_C => Key::C,
+        VK_V => Key::V,
+        VK_X => Key::X,
+        VK_Z => Key::Z,
+        VK_Y => Key::Y,
+        _ => return None,
+    })
+}

@@ -17,7 +17,7 @@ use windows::Win32::System::LibraryLoader::*;
 use windows::Win32::System::Threading::{GetCurrentProcess, GetCurrentThreadId, TerminateProcess};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-/// Where the page was: the video, the time in it, and whether it was playing.
+/// Where the app was: the video, the time in it, and whether it was playing.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Resume {
     pub path: String,
@@ -369,10 +369,11 @@ unsafe fn module_at(addr: *const c_void) -> Option<String> {
     Some(String::from_utf16_lossy(&b[..n]))
 }
 
+/// Runs on the crashed thread, which may have crashed inside the heap: it allocates nothing, and the
+/// module is looked up by the thread that handles it.
 unsafe extern "system" fn on_exception(p: *const EXCEPTION_POINTERS) -> i32 {
-    let r = &*(*p).ExceptionRecord;
-    let report = Report { kind: "CRASH", reason: None, exit_code: Some(r.ExceptionCode.0), module: module_at(r.ExceptionAddress) };
-    fail(report, Cause::Crash, p as usize)
+    let code = (*(*p).ExceptionRecord).ExceptionCode.0;
+    fail(Report { kind: "CRASH", reason: None, exit_code: Some(code), module: None }, Cause::Crash, p as usize)
 }
 
 /// Starts watching for crashes and panics. Call first thing.
@@ -463,7 +464,12 @@ fn handle(f: &Failure) {
     let dump = rx.recv_timeout(Duration::from_secs(5)).unwrap_or(false).then_some(name);
     prune_dumps(&dir);
     let action = if restart { "restart" } else { "stop" };
-    let _ = prepend(&log_path(), &entry(&when, &f.report, action, last.as_ref(), dump.as_deref()));
+    let mut report = Report { module: f.report.module.clone(), ..f.report };
+    if f.info != 0 {
+        // SAFETY: as for the dump, the record stays put while the failed thread waits.
+        report.module = unsafe { module_at((*(*(f.info as *const EXCEPTION_POINTERS)).ExceptionRecord).ExceptionAddress) };
+    }
+    let _ = prepend(&log_path(), &entry(&when, &report, action, last.as_ref(), dump.as_deref()));
     if restart {
         let r = Relaunch {
             wait_pid: Some(std::process::id()),

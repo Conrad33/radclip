@@ -1,13 +1,12 @@
-//! The app's state and what everything does. ui.rs draws it; window.rs passes it input and carries out
+//! The app's state and what everything does. ui/ draws it; window.rs passes it input and carries out
 //! what it asks of Windows.
 
 use crate::about::BuildInfo;
 use crate::clip::{ClipDone, ClipState, Format};
-use crate::edit::Edit;
 use crate::encoders::Encoders;
 use crate::engine::{Engine, Media, Now};
-use crate::gfx::{Image, Pixels, Rect};
 use crate::logic::{audio as la, clip as lc, format as lf, frames as lfr, player as lp, playlist as pl, range as lr};
+use crate::picture::Pixels;
 use crate::pl_file;
 use crate::probe::{Probe, TrackInfo};
 use crate::recover::{Cause, Resume};
@@ -22,80 +21,8 @@ use std::time::{Duration, Instant};
 
 pub use lr::Edge;
 
-/// Everything that can be pointed at.
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Id {
-    Video,
-    /// part of a panel that does nothing
-    Panel,
-    Title,
-    Min,
-    Max,
-    Close,
-    Update,
-    Build,
-    Play,
-    Prev,
-    Next,
-    Mute,
-    Volume,
-    FrameBack,
-    FrameNext,
-    Auto,
-    Gear,
-    ClipB,
-    InfoB,
-    ListB,
-    Full,
-    Prog,
-    Go(Page),
-    Rate(usize),
-    Track(usize),
-    LoopOne,
-    OpenFile,
-    OpenFolder,
-    Mb,
-    MbClear,
-    Fmt(Format),
-    Mode,
-    Res(u32),
-    Fps(f64),
-    ClipTrack(usize),
-    Export,
-    Cancel,
-    CopyClip,
-    SaveClip,
-    ShowClip,
-    NewClip,
-    /// only there for its tooltip
-    Hint(u8),
-    InfoClose,
-    SideClose,
-    LoopAll,
-    Shuffle,
-    AutoSwitch,
-    SearchB,
-    SortB,
-    Sort(pl::Sort),
-    Search,
-    Item(usize),
-    Bar,
-    Backdrop,
-    AboutClose,
-    AutoUpdate,
-    Reports,
-    Check,
-    Github,
-    Licences,
-    Diag,
-    DiagBack,
-    DiagCopy,
-    CacheFolder,
-    BuildPart(&'static str),
-    Ctx(usize),
-    Snack(usize),
-    SnackClose,
-}
+/// A picture on the graphics card.
+pub type Image = egui::TextureHandle;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Page {
@@ -141,45 +68,6 @@ pub enum Req {
     Quit,
 }
 
-pub struct Hit {
-    pub r: Rect,
-    pub id: Id,
-    pub tip: String,
-    pub key: &'static str,
-    /// reachable with Tab
-    pub tab: bool,
-}
-
-pub enum Do {
-    Play(usize),
-    OpenFile,
-    OpenFolder,
-    About,
-    Loop,
-    CopyFrame,
-    SaveFrame,
-    Show(String),
-    CopyFile(String),
-    CopyPath(String),
-    Cut,
-    Copy,
-    Paste,
-    SelectAll,
-    Line,
-}
-pub struct CtxItem {
-    pub label: &'static str,
-    pub key: &'static str,
-    pub check: Option<bool>,
-    pub off: bool,
-    pub act: Do,
-}
-pub struct Ctx {
-    pub at: (f32, f32),
-    pub items: Vec<CtxItem>,
-    pub sel: Option<usize>,
-}
-
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum SnackDo {
     Send,
@@ -213,7 +101,6 @@ pub struct ClipUi {
     /// resolution and rate picks; None for Auto
     pub res: Option<u32>,
     pub fps: Option<f64>,
-    pub scroll: f32,
 }
 
 #[derive(Default)]
@@ -226,7 +113,6 @@ pub struct About {
     pub installing: bool,
     pub cache: Option<CacheInfo>,
     pub copied: Option<Instant>,
-    pub scroll: f32,
 }
 
 #[derive(Default)]
@@ -291,14 +177,6 @@ pub enum Drag {
     Seek,
     Edge(Edge),
     Volume,
-    Bar(f32),
-    Text,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Field {
-    Mb,
-    Search,
 }
 
 /// A frame key or button held down.
@@ -324,9 +202,9 @@ pub struct App {
     pub sort: pl::Sort,
     /// places in `files` the list shows
     pub shown: Vec<usize>,
-    pub list_scroll: f32,
-    pub list_h: f32,
+    /// the list scrolls to the open video, or to the top, at the next drawing
     pub show_cur: bool,
+    pub list_top: bool,
     hist: Vec<String>,
     seen: HashSet<String>,
     /// with shuffle on, the next video is picked ahead, so its preview is the one that plays
@@ -337,7 +215,9 @@ pub struct App {
     pub thumb_jobs: usize,
     pub thumb_tick: u64,
     pub search_on: bool,
-    pub sort_open: bool,
+    pub search: String,
+    /// the search box takes the keyboard at the next drawing
+    pub focus_search: bool,
 
     // playback
     pub media: Option<Media>,
@@ -384,7 +264,8 @@ pub struct App {
     upd_at: Option<Instant>,
     pub build: BuildInfo,
     pub consent: Consent,
-    pub ctx: Option<Ctx>,
+    /// a right-click or other menu is open
+    pub menu: bool,
     pub snack: Option<Snack>,
     pub osd: Option<(String, Instant)>,
     pub flash: Option<(bool, Instant)>,
@@ -395,28 +276,10 @@ pub struct App {
     idle_at: Option<Instant>,
     pub idle: bool,
     pub size: (f32, f32),
-    pub mouse: Option<(f32, f32)>,
-    pub hits: Vec<Hit>,
-    pub hot: Option<Id>,
-    pub press: Option<Id>,
     pub drag: Option<Drag>,
-    pub prog: Rect,
-    pub row: Rect,
-    pub list_r: Rect,
-    pub vol_r: Rect,
-    pub vol_open: bool,
-    pub step_open: bool,
-    pub tab: Option<Id>,
-    pub field: Option<Field>,
-    pub mb: Edit,
-    pub search: Edit,
-    pub text_x: f32,
-    pub blink: Instant,
-    pub stops: Vec<f32>,
+    /// the max size box's text
+    pub mb: String,
     save_at: Option<Instant>,
-    pub anim: HashMap<&'static str, f32>,
-    pub last_draw: Instant,
-    pub moving: bool,
 }
 
 const NEVER: Duration = Duration::from_hours(1);
@@ -439,9 +302,8 @@ impl App {
             folder: String::new(),
             sort: pl::Sort::parse(&set.get("sort", String::new())),
             shown: vec![],
-            list_scroll: 0.0,
-            list_h: 0.0,
             show_cur: false,
+            list_top: false,
             hist: vec![],
             seen: HashSet::new(),
             planned: None,
@@ -451,7 +313,8 @@ impl App {
             thumb_jobs: 0,
             thumb_tick: 0,
             search_on: false,
-            sort_open: false,
+            search: String::new(),
+            focus_search: false,
             media: None,
             playing: false,
             t: 0.0,
@@ -493,7 +356,7 @@ impl App {
             upd_at: None,
             build: BuildInfo::current(),
             consent: Consent::Ask,
-            ctx: None,
+            menu: false,
             snack: None,
             osd: None,
             flash: None,
@@ -503,33 +366,11 @@ impl App {
             idle_at: None,
             idle: false,
             size: (1280.0, 800.0),
-            mouse: None,
-            hits: vec![],
-            hot: None,
-            press: None,
             drag: None,
-            prog: Rect::default(),
-            row: Rect::default(),
-            list_r: Rect::default(),
-            vol_r: Rect::default(),
-            vol_open: false,
-            step_open: false,
-            tab: None,
-            field: None,
-            mb: Edit::default(),
-            search: Edit::default(),
-            text_x: 0.0,
-            blink: now,
-            stops: vec![],
+            mb: if mb > 0.0 { mb.to_string() } else { String::new() },
             save_at: None,
-            anim: HashMap::new(),
-            last_draw: now,
-            moving: false,
             set,
         };
-        if mb > 0.0 {
-            a.mb.set(&mb.to_string());
-        }
         a.engine.audio().set_rate(a.rate);
         a.apply_volume();
         let found: Option<UpdateInfo> = a.set.get("updFound", None);
@@ -640,17 +481,17 @@ impl App {
 
     fn reset_list(&mut self) {
         self.idx = None;
-        self.search.set("");
+        self.search.clear();
         self.hist.clear();
         self.seen.clear();
         self.planned = None;
-        self.list_scroll = 0.0;
+        self.list_top = true;
         self.relist();
     }
 
     /// Works out which rows the list shows.
     pub fn relist(&mut self) {
-        self.shown = pl::search(&self.files, &self.search.text());
+        self.shown = pl::search(&self.files, &self.search);
         self.dirty = true;
     }
 
@@ -929,7 +770,7 @@ impl App {
         self.playing
             && self.drag.is_none()
             && !matches!(self.open, Open::Settings | Open::Clip | Open::Info)
-            && self.ctx.is_none()
+            && !self.menu
             && !self.about.open
     }
 
@@ -1063,8 +904,6 @@ impl App {
             return;
         }
         self.open = what;
-        self.sort_open = false;
-        self.field = None;
         self.page = Page::Main;
         match what {
             Open::Info => self.load_probe(),
@@ -1138,7 +977,7 @@ impl App {
             fmt: self.fmt(),
             src: self.source(),
             len: self.clip.e - self.clip.s,
-            mb: lc::parse_mb(&self.mb.text()),
+            mb: lc::parse_mb(&self.mb),
             res: self.clip.res,
             fps: self.clip.fps,
             audio: self.clip_tracks(),
@@ -1185,7 +1024,6 @@ impl App {
         if self.playing {
             self.set_playing(false);
         }
-        self.field = None;
         self.reqs.push(Req::Still);
         self.clip.meta = Some((p.h, p.f, p.fmt, self.clip.e - self.clip.s, p.mb * 1e6));
         (self.clip.busy, self.clip.pct) = (true, 0.0);
@@ -1235,7 +1073,7 @@ impl App {
             self.consent = report::consent();
         }
         self.about.open = on;
-        (self.about.diag, self.about.scroll) = (false, 0.0);
+        self.about.diag = false;
         if !self.about.busy {
             self.upd_stat();
         }
@@ -1473,7 +1311,6 @@ impl App {
             self.upd_at,
             self.hold.as_ref().map(|h| h.next),
             (self.step_q != 0 || self.scrub_next.is_some()).then(|| now + Duration::from_millis(5)),
-            self.field.map(|_| now + Duration::from_millis(250)),
             self.starting.map(|_| now + Duration::from_millis(50)),
             n.next.map(|s| now + Duration::from_secs_f64((s / self.rate).clamp(0.0005, 0.25))),
         ];

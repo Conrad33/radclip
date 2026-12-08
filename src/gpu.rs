@@ -327,14 +327,15 @@ pub struct Renderer {
     pub size: (u32, u32),
 }
 
+const VIDEO: &[u8] = include_bytes!("video.hlsl");
+
 const SWAP_FLAGS: DXGI_SWAP_CHAIN_FLAG = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
 
-fn shader(cso: &[u8], entry: &str, target: &str) -> Vec<u8> {
+/// A compiled shader: the one build.rs made, or compiled now from `src` by a build made on Linux.
+pub fn shader(cso: &[u8], src: &[u8], entry: &str, target: &str) -> Vec<u8> {
     if !cso.is_empty() {
         return cso.to_vec();
     }
-    // only a build made on Linux gets here
-    let src = include_bytes!("video.hlsl");
     let (e, t) = (format!("{entry}\0"), format!("{target}\0"));
     let (mut code, mut err) = (None, None);
     // SAFETY: the source and names outlive the call, and the blobs are read within their own size.
@@ -387,13 +388,13 @@ impl Renderer {
             });
             let mut vs = None;
             gpu.dev.CreateVertexShader(
-                &shader(include_bytes!(concat!(env!("OUT_DIR"), "/vs.cso")), "vs", "vs_4_0"),
+                &shader(include_bytes!(concat!(env!("OUT_DIR"), "/vs.cso")), VIDEO, "vs", "vs_4_0"),
                 None,
                 Some(&raw mut vs),
             )?;
             let pixel = |cso: &[u8], entry| {
                 let mut ps = None;
-                gpu.dev.CreatePixelShader(&shader(cso, entry, "ps_4_0"), None, Some(&raw mut ps))?;
+                gpu.dev.CreatePixelShader(&shader(cso, VIDEO, entry, "ps_4_0"), None, Some(&raw mut ps))?;
                 ps.ok_or_else(windows::core::Error::empty)
             };
             let ps = [
@@ -519,6 +520,16 @@ impl Renderer {
             }
         }
         Ok(())
+    }
+
+    /// The window's back buffer, once `draw` has run.
+    pub fn target(&self) -> Option<&ID3D11RenderTargetView> {
+        self.rtv.as_ref()
+    }
+
+    /// The small blurred copy, once `blurred` has run.
+    pub fn blur_view(&self) -> Option<ID3D11ShaderResourceView> {
+        self.blur.as_ref().map(|b| b[0].srv.clone())
     }
 
     /// Makes the small blurred copy of the picture. Returns its texture.

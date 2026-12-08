@@ -3,7 +3,14 @@
 
 use std::path::PathBuf;
 
-const SHADERS: [(&str, &str); 4] = [("vs", "vs_4_0"), ("ps", "ps_4_0"), ("ps_small", "ps_4_0"), ("ps_blur", "ps_4_0")];
+const SHADERS: [(&str, &str, &str); 6] = [
+    ("src/video.hlsl", "vs", "vs_4_0"),
+    ("src/video.hlsl", "ps", "ps_4_0"),
+    ("src/video.hlsl", "ps_small", "ps_4_0"),
+    ("src/video.hlsl", "ps_blur", "ps_4_0"),
+    ("src/ui/ui.hlsl", "ui_vs", "vs_4_0"),
+    ("src/ui/ui.hlsl", "ui_ps", "ps_4_0"),
+];
 
 #[cfg(windows)]
 fn compile(src: &[u8], entry: &str, target: &str) -> Vec<u8> {
@@ -41,11 +48,12 @@ fn compile(_: &[u8], _: &str, _: &str) -> Vec<u8> {
 
 fn main() {
     println!("cargo:rerun-if-changed=src/video.hlsl");
+    println!("cargo:rerun-if-changed=src/ui/ui.hlsl");
     println!("cargo:rerun-if-changed=radclip.rc");
     println!("cargo:rerun-if-changed=radclip.manifest");
     let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR"));
-    let src = std::fs::read("src/video.hlsl").expect("src/video.hlsl");
-    for (entry, target) in SHADERS {
+    for (file, entry, target) in SHADERS {
+        let src = std::fs::read(file).expect(file);
         std::fs::write(out.join(format!("{entry}.cso")), compile(&src, entry, target)).expect("write shader");
     }
     embed_resource::compile("radclip.rc", embed_resource::NONE).manifest_optional().expect("resources");

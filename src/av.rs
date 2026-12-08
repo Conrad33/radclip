@@ -257,13 +257,15 @@ impl Drop for Decoder {
     }
 }
 
-/// Picks the graphics card's format when it's offered, else the first one in memory.
-unsafe extern "C" fn pick_card(_: *mut AVCodecContext, mut f: *const AVPixelFormat) -> AVPixelFormat {
+/// Picks the graphics card's format when it's offered, else the first one in memory. Only 4:2:0 in 8
+/// or 10 bits stays on the card: `Uploader::decoded` reads NV12 and P010, and nothing else.
+unsafe extern "C" fn pick_card(c: *mut AVCodecContext, mut f: *const AVPixelFormat) -> AVPixelFormat {
+    let fits = matches!((*c).sw_pix_fmt, AV_PIX_FMT_YUV420P | AV_PIX_FMT_YUVJ420P | AV_PIX_FMT_YUV420P10LE);
     let mut memory = AV_PIX_FMT_NONE;
     while *f != AV_PIX_FMT_NONE {
         match *f {
-            AV_PIX_FMT_D3D11 => return AV_PIX_FMT_D3D11,
-            AV_PIX_FMT_D3D11VA_VLD | AV_PIX_FMT_DXVA2_VLD | AV_PIX_FMT_D3D12 | AV_PIX_FMT_VULKAN | AV_PIX_FMT_CUDA => {}
+            AV_PIX_FMT_D3D11 if fits => return AV_PIX_FMT_D3D11,
+            AV_PIX_FMT_D3D11 | AV_PIX_FMT_D3D11VA_VLD | AV_PIX_FMT_DXVA2_VLD | AV_PIX_FMT_D3D12 | AV_PIX_FMT_VULKAN | AV_PIX_FMT_CUDA => {}
             x if memory == AV_PIX_FMT_NONE => memory = x,
             _ => {}
         }
@@ -426,7 +428,9 @@ impl AvFrame {
                 let tex = ID3D11Texture2D::from_raw_borrowed(&p).ok_or("no texture")?;
                 return up.decoded(tex, f.data[1] as usize as u32, pts, dur, look((cl, ct, w, h))).map_err(|e| e.message());
             }
+            // rows stored bottom up (some raw video) go through the scaler, which reads them either way
             let (cw, ch, depth) = match f.format {
+                _ if f.linesize[..3].iter().any(|l| *l < 0) => return self.converted()?.upload(up, pts, dur, turns, sar),
                 AV_PIX_FMT_YUV420P | AV_PIX_FMT_YUVJ420P => (2, 2, 8),
                 AV_PIX_FMT_YUV422P | AV_PIX_FMT_YUVJ422P => (2, 1, 8),
                 AV_PIX_FMT_YUV444P | AV_PIX_FMT_YUVJ444P | AV_PIX_FMT_GBRP => (1, 1, 8),

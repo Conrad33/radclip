@@ -4,12 +4,13 @@
 //! threads while this one makes the window, which shows with the video already in it. The interface
 //! comes with the second frame.
 
-use crate::app::{App, Fresh, Id, Msg, Req};
+use crate::actions::copied_until;
+use crate::app::{App, Fresh, Msg, Req};
 use crate::engine::Engine;
-use crate::gfx::{png, Gfx, Pixels};
 use crate::gpu::{Frame, Gpu, Renderer};
-use crate::input::{copied_until, Cursor, EditKey};
 use crate::logic::{keys, player::fit_box};
+use crate::picture::{png, Pixels};
+use crate::ui::{key_of, Ui};
 use crate::{recover, timing};
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicIsize, Ordering};
@@ -46,7 +47,10 @@ struct Host {
     hwnd: HWND,
     app: App,
     rend: Option<Renderer>,
-    gfx: Option<Gfx>,
+    /// the interface; made with the second frame
+    ui: Option<Ui>,
+    /// where the pointer last was, to tell real moves from Windows repeating one
+    mouse: Option<(f32, f32)>,
     /// the frame last drawn
     shown: Option<Arc<Frame>>,
     scale: f32,
@@ -75,7 +79,8 @@ fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain([0]).collect()
 }
 
-/// Passes a path on to the copy of the app that's already running. False if there's none.
+/// Passes a path on to the copy of the app that's already running. False if there's none or it
+/// didn't take the path, so this copy should run.
 pub fn hand_over(path: Option<&str>) -> bool {
     // SAFETY: plain calls; the mutex is kept for the life of the process, and the copied data outlives
     // the message.
@@ -94,12 +99,14 @@ pub fn hand_over(path: Option<&str>) -> bool {
                 let mut pid = 0;
                 GetWindowThreadProcessId(h, Some(&raw mut pid));
                 let _ = AllowSetForegroundWindow(pid);
-                SendMessageTimeoutW(h, WM_COPYDATA, WPARAM(0), LPARAM(&raw const c as isize), SMTO_ABORTIFHUNG, 5000, None);
-                return true;
+                // a hung copy doesn't take it; then this one opens the file itself
+                let sent = SendMessageTimeoutW(h, WM_COPYDATA, WPARAM(0), LPARAM(&raw const c as isize), SMTO_ABORTIFHUNG, 5000, None);
+                return sent.0 != 0;
             }
             std::thread::sleep(Duration::from_millis(50));
         }
-        true
+        // the other copy never made a window: run alongside it rather than not at all
+        false
     }
 }
 
@@ -167,7 +174,8 @@ pub fn run(start: impl FnOnce(&mut App)) -> Result<()> {
             hwnd,
             app,
             rend: Some(rend),
-            gfx: None,
+            ui: None,
+            mouse: None,
             shown: None,
             scale,
             placed: WINDOWPLACEMENT::default(),
@@ -268,20 +276,16 @@ impl Host {
         }
         if self.app.dirty {
             // something is moving: the next frame waits for the screen in `draw`
-            if self.app.moving || self.app.field.is_none() && !self.app.counting {
-                return 0;
-            }
-            return ms(wait).min(100);
+            return 0;
         }
+        // the interface may want drawing again soon (a tooltip's delay, a text box's caret)
+        let wait = self.ui.as_ref().and_then(|u| u.wake).map_or(wait, |w| wait.min(w));
         ms(wait)
     }
 
     fn draw(&mut self, frame: Option<Arc<Frame>>, size: (u32, u32)) -> Result<()> {
         let Some(r) = &mut self.rend else { return Err(DXGI_ERROR_DEVICE_REMOVED.into()) };
         if r.size != size {
-            if let Some(g) = &mut self.gfx {
-                g.release();
-            }
             r.resize(size)?;
         }
         self.app.size = (size.0 as f32 / self.scale, size.1 as f32 / self.scale);
@@ -294,16 +298,18 @@ impl Host {
             }
             // the interface comes with the second frame, so the first doesn't wait for it
             let ui = self.visible || f.is_none();
-            if ui && self.gfx.is_none() {
-                self.gfx = Some(Gfx::new(&r.gpu)?);
+            if ui && self.ui.is_none() {
+                self.ui = Some(Ui::new(&r.gpu.dev)?);
             }
-            let panels = ui && (!self.app.idle || self.app.moving || self.app.open != crate::app::Open::None || self.app.ctx.is_some());
-            let blur = if panels { Some(r.blurred(f, at)?) } else { None };
+            // the glass panels' blurred copy of the picture, only when something could show it
+            let panels = ui && (!self.app.idle || self.app.open != crate::app::Open::None || self.app.menu || self.app.about.open);
+            if panels {
+                r.blurred(f, at)?;
+            }
             r.draw(f, at)?;
-            if let Some(g) = self.gfx.as_mut().filter(|_| ui) {
-                g.begin(&r.swap, blur.as_ref(), self.scale)?;
-                self.app.draw(g);
-                g.end()?;
+            if let (Some(u), Some(rtv)) = (self.ui.as_mut().filter(|_| ui), r.target()) {
+                let blur = if panels { r.blur_view() } else { None };
+                u.frame(&mut self.app, &r.gpu.ctx, rtv, size, self.scale, blur)?;
             }
             r.swap.Present(1, DXGI_PRESENT(0)).ok()
         }
@@ -340,12 +346,9 @@ impl Host {
         if !lost {
             // a one-off failure (the window is being resized): just draw again
             self.app.dirty = true;
-            if let Some(g) = &mut self.gfx {
-                g.release();
-            }
             return;
         }
-        (self.gfx, self.shown) = (None, None);
+        (self.ui, self.shown) = (None, None);
         self.app.engine.drop_frames();
         self.app.lost_pictures();
         self.rend = None;
@@ -377,6 +380,43 @@ impl Host {
                 }
             }
         }
+    }
+
+    /// The pointer moved to `(x, y)`.
+    fn moved(&mut self, (x, y): (f32, f32)) {
+        // Windows sends moves when only what's under the pointer changed
+        if self.mouse == Some((x, y)) {
+            return;
+        }
+        self.mouse = Some((x, y));
+        self.app.idle_kick();
+        if let Some(u) = &mut self.ui {
+            u.pointer_moved(x, y);
+        }
+        self.app.dirty = true;
+    }
+    fn left(&mut self) {
+        self.mouse = None;
+        if let Some(u) = &mut self.ui {
+            u.pointer_gone();
+        }
+        if self.app.playing && self.app.drag.is_none() {
+            self.app.idle = true;
+        }
+        self.app.dirty = true;
+    }
+    fn press(&mut self, l: LPARAM, b: egui::PointerButton, down: bool) {
+        let (x, y) = self.at(l);
+        self.moved((x, y));
+        self.app.idle_kick();
+        if let Some(u) = &mut self.ui {
+            u.modifiers(down_(VK_SHIFT), down_(VK_CONTROL), down_(VK_MENU));
+            u.button(x, y, b, down);
+        }
+        if !down && b == egui::PointerButton::Primary {
+            self.app.hold_end();
+        }
+        self.app.dirty = true;
     }
 
     fn at(&self, l: LPARAM) -> (f32, f32) {
@@ -432,57 +472,66 @@ impl Host {
                 return HTRIGHT;
             }
         }
-        if self.app.drag.is_some() {
-            return HTCLIENT;
-        }
-        match self.app.hit(x, y).map(|h| h.id) {
-            Some(Id::Title) => HTCAPTION,
+        let Some(u) = self.ui.as_ref().filter(|u| self.app.drag.is_none() && !u.menu_open()) else { return HTCLIENT };
+        let p = egui::pos2(x, y);
+        let c = &u.chrome;
+        if c.max.is_some_and(|r| r.contains(p)) {
             // lets Windows 11 show its snap layouts
-            Some(Id::Max) => HTMAXBUTTON,
-            _ => HTCLIENT,
+            HTMAXBUTTON
+        } else if c.busy.iter().any(|r| r.contains(p)) {
+            HTCLIENT
+        } else if c.title.is_some_and(|r| r.contains(p)) {
+            HTCAPTION
+        } else {
+            HTCLIENT
         }
     }
 
+    /// A key went down. True when it was used.
     fn key(&mut self, vk: VIRTUAL_KEY, repeat: bool) -> bool {
-        let (shift, ctrl, alt) = (down(VK_SHIFT), down(VK_CONTROL), down(VK_MENU));
-        let a = &mut self.app;
+        let (shift, ctrl, alt) = (down_(VK_SHIFT), down_(VK_CONTROL), down_(VK_MENU));
+        let Self { app: a, ui, .. } = self;
+        a.dirty = true;
         if alt {
             return false;
         }
-        if a.field.is_some() && a.ctx.is_none() {
-            let k = match vk {
-                VK_LEFT => EditKey::Left,
-                VK_RIGHT => EditKey::Right,
-                VK_HOME => EditKey::Home,
-                VK_END => EditKey::End,
-                VK_BACK => EditKey::Back,
-                VK_DELETE => EditKey::Delete,
-                VK_RETURN => EditKey::Enter,
-                VK_ESCAPE => EditKey::Escape,
-                VK_A if ctrl => EditKey::All,
-                VK_X if ctrl => EditKey::Cut,
-                VK_C if ctrl => EditKey::Copy,
-                VK_V if ctrl => EditKey::Paste,
-                VK_TAB => {
-                    a.tab(shift);
-                    return true;
-                }
-                _ => return false,
-            };
-            a.edit_key(k, shift, ctrl);
+        let Some(u) = ui.as_mut() else { return false };
+        u.modifiers(shift, ctrl, alt);
+        let ek = key_of(vk.0);
+        // a text box has the keyboard: keys are for it
+        if u.typing() {
+            match vk {
+                VK_C if ctrl => u.copy(),
+                VK_X if ctrl => u.cut(),
+                VK_V if ctrl => a.reqs.push(Req::PasteInto),
+                _ => match ek {
+                    Some(k) => u.key(k, true, repeat),
+                    None => return false,
+                },
+            }
             return true;
+        }
+        // keys that move around the interface: Tab, and arrows and Enter in an open menu; Space and
+        // Enter press what Tab reached
+        let menu = u.menu_open() && matches!(vk, VK_UP | VK_DOWN | VK_LEFT | VK_RIGHT | VK_RETURN | VK_SPACE | VK_HOME | VK_END);
+        let press = u.focused() && matches!(vk, VK_RETURN | VK_SPACE);
+        if vk == VK_TAB || menu || press {
+            if let Some(k) = ek {
+                u.key(k, true, repeat);
+            }
+            return true;
+        }
+        if vk == VK_ESCAPE {
+            // closes an open menu first, else lets go of what Tab reached, then the app's own
+            if u.close_menu() {
+                return true;
+            }
+            u.key(egui::Key::Escape, true, repeat);
         }
         if ctrl {
             return false;
         }
         let k = match vk {
-            VK_TAB => {
-                a.tab(shift);
-                return true;
-            }
-            VK_RETURN => return a.press_tab(),
-            VK_DOWN if a.menu_key(1) => return true,
-            VK_UP if a.menu_key(-1) => return true,
             VK_MEDIA_PLAY_PAUSE => {
                 a.toggle();
                 return true;
@@ -503,6 +552,34 @@ impl Host {
         true
     }
 
+    /// A key came up.
+    fn key_up(&mut self, vk: VIRTUAL_KEY) {
+        if self.step_key == vk.0 {
+            self.app.hold_end();
+        }
+        if let (Some(u), Some(k)) = (&mut self.ui, key_of(vk.0)) {
+            u.modifiers(down_(VK_SHIFT), down_(VK_CONTROL), down_(VK_MENU));
+            u.key(k, false, false);
+        }
+    }
+
+    /// A character typed: for a text box, else a shortcut.
+    fn typed(&mut self, c: char, repeat: bool) {
+        self.app.dirty = true;
+        let Some(u) = &mut self.ui else { return };
+        if u.typing() {
+            u.text(c.to_string());
+            return;
+        }
+        // Space presses what Tab reached, in `key`
+        if c == ' ' && u.focused() || self.app.about.open {
+            return;
+        }
+        if let Some(a) = keys::typed(c, down_(VK_SHIFT)) {
+            self.app.act(a, repeat);
+        }
+    }
+
     fn pixels(&self, w: u32, h: u32) -> Result<Pixels> {
         let (Some(r), Some(f)) = (&self.rend, &self.shown) else { return Err(Error::empty()) };
         let (w, h) = if w == 0 { f.shown } else { (w, h) };
@@ -510,7 +587,7 @@ impl Host {
     }
 }
 
-fn down(k: VIRTUAL_KEY) -> bool {
+fn down_(k: VIRTUAL_KEY) -> bool {
     // SAFETY: a plain call.
     unsafe { GetKeyState(i32::from(k.0)) < 0 }
 }
@@ -552,7 +629,9 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
         WM_SIZE => {
             with(|h| {
                 h.app.maxed = w.0 as u32 == SIZE_MAXIMIZED;
-                h.app.ctx = None;
+                if let Some(u) = &mut h.ui {
+                    u.close_menu();
+                }
                 h.app.dirty = true;
             });
             return done;
@@ -571,25 +650,30 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
         WM_NCHITTEST => return LRESULT(with(|h| h.part(l)).unwrap_or(HTCLIENT) as isize),
         WM_NCMOUSEMOVE => {
             with(|h| {
-                let (x, y) = h.at_screen(l);
-                h.app.mouse_move(x, y);
+                let p = h.at_screen(l);
+                h.moved(p);
             });
         }
         WM_NCMOUSELEAVE => {
             with(|h| {
                 if !h.tracking {
-                    h.app.mouse_leave();
+                    h.left();
                 }
             });
         }
         WM_NCLBUTTONDOWN | WM_NCLBUTTONDBLCLK if w.0 as u32 == HTMAXBUTTON => return done,
         WM_NCLBUTTONUP if w.0 as u32 == HTMAXBUTTON => {
-            with(|h| h.app.click(Id::Max));
+            with(|h| h.app.reqs.push(Req::ToggleMax));
             requests();
             return done;
         }
         WM_NCLBUTTONDOWN => {
-            with(|h| (h.app.ctx, h.app.field, h.app.dirty) = (None, None, true));
+            with(|h| {
+                if let Some(u) = &mut h.ui {
+                    u.close_menu();
+                }
+                h.app.dirty = true;
+            });
         }
         WM_MOUSEMOVE => {
             with(|h| {
@@ -602,58 +686,51 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
                     };
                     h.tracking = TrackMouseEvent(&raw mut t).is_ok();
                 }
-                let (x, y) = h.at(l);
-                h.app.mouse_move(x, y);
-                set_cursor(h.app.cursor());
+                let p = h.at(l);
+                h.moved(p);
             });
             return done;
         }
         WM_MOUSELEAVE => {
             with(|h| {
                 h.tracking = false;
-                h.app.mouse_leave();
+                h.left();
             });
             return done;
         }
         WM_SETCURSOR if l.0 as u32 & 0xffff == HTCLIENT => {
-            with(|h| set_cursor(h.app.cursor()));
+            with(|h| set_cursor(h.cursor()));
             return LRESULT(1);
         }
         WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
             SetCapture(hwnd);
-            with(|h| {
-                let (x, y) = h.at(l);
-                h.app.mouse_down(x, y, down(VK_SHIFT));
-                if msg == WM_LBUTTONDBLCLK {
-                    h.app.double_click();
-                }
-            });
+            with(|h| h.press(l, egui::PointerButton::Primary, true));
             return done;
         }
         WM_LBUTTONUP => {
-            with(|h| {
-                let (x, y) = h.at(l);
-                h.app.mouse_up(x, y);
-            });
+            with(|h| h.press(l, egui::PointerButton::Primary, false));
             let _ = ReleaseCapture();
             return done;
         }
-        WM_RBUTTONUP => {
-            with(|h| {
-                let (x, y) = h.at(l);
-                h.app.right_click(x, y);
-            });
+        WM_RBUTTONDOWN | WM_RBUTTONDBLCLK | WM_RBUTTONUP => {
+            with(|h| h.press(l, egui::PointerButton::Secondary, msg != WM_RBUTTONUP));
             return done;
         }
-        WM_MOUSEWHEEL => {
-            with(|h| h.app.wheel(f32::from((w.0 >> 16) as i16) / 120.0 * 100.0));
+        WM_MOUSEWHEEL | WM_MOUSEHWHEEL => {
+            with(|h| {
+                if let Some(u) = &mut h.ui {
+                    let lines = f32::from((w.0 >> 16) as i16) / 120.0 * 3.0;
+                    u.wheel(if msg == WM_MOUSEHWHEEL { -lines } else { lines }, msg == WM_MOUSEHWHEEL);
+                }
+                h.app.dirty = true;
+            });
             return done;
         }
         WM_KEYDOWN => {
             let repeat = l.0 >> 30 & 1 == 1;
             let used = with(|h| {
                 // the character message that follows this key belongs to it
-                if !repeat && h.app.field.is_none() {
+                if !repeat && h.ui.as_ref().is_none_or(|u| !u.typing()) {
                     h.step_key = w.0 as u16;
                 }
                 h.key(VIRTUAL_KEY(w.0 as u16), repeat)
@@ -663,11 +740,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
             }
         }
         WM_KEYUP => {
-            with(|h| {
-                if h.step_key == w.0 as u16 {
-                    h.app.hold_end();
-                }
-            });
+            with(|h| h.key_up(VIRTUAL_KEY(w.0 as u16)));
         }
         WM_CHAR => {
             with(|h| {
@@ -681,13 +754,27 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
                     _ => char::from_u32(u32::from(u)),
                 };
                 if let Some(c) = c.filter(|c| !c.is_control()) {
-                    h.app.typed(c, down(VK_SHIFT), l.0 >> 30 & 1 == 1);
+                    h.typed(c, l.0 >> 30 & 1 == 1);
                 }
             });
             return done;
         }
         WM_KILLFOCUS | WM_CAPTURECHANGED if msg == WM_KILLFOCUS => {
-            with(|h| h.app.cancel());
+            with(|h| {
+                h.app.drag = None;
+                h.app.hold_end();
+                if let Some(u) = &mut h.ui {
+                    u.focus(false);
+                }
+                h.app.dirty = true;
+            });
+        }
+        WM_SETFOCUS => {
+            with(|h| {
+                if let Some(u) = &mut h.ui {
+                    u.focus(true);
+                }
+            });
         }
         WM_COPYDATA => {
             let c = &*(l.0 as *const COPYDATASTRUCT);
@@ -716,18 +803,33 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
     DefWindowProcW(hwnd, msg, w, l)
 }
 
-unsafe fn set_cursor(c: Cursor) {
+/// The pointer's shape, from the interface; none while the controls are hidden.
+unsafe fn set_cursor(c: Option<egui::CursorIcon>) {
+    use egui::CursorIcon as C;
     let id = match c {
-        Cursor::Hidden => {
+        None | Some(C::None) => {
             SetCursor(None);
             return;
         }
-        Cursor::Arrow => IDC_ARROW,
-        Cursor::Hand => IDC_HAND,
-        Cursor::Text => IDC_IBEAM,
-        Cursor::Sideways => IDC_SIZEWE,
+        Some(C::PointingHand) => IDC_HAND,
+        Some(C::Text) => IDC_IBEAM,
+        Some(C::ResizeHorizontal | C::ResizeEast | C::ResizeWest | C::ResizeColumn) => IDC_SIZEWE,
+        Some(C::Grab | C::Grabbing | C::Move | C::AllScroll) => IDC_SIZEALL,
+        Some(C::NotAllowed | C::NoDrop) => IDC_NO,
+        Some(C::Wait) => IDC_WAIT,
+        Some(C::Progress) => IDC_APPSTARTING,
+        _ => IDC_ARROW,
     };
     SetCursor(LoadCursorW(None, id).ok());
+}
+
+impl Host {
+    fn cursor(&self) -> Option<egui::CursorIcon> {
+        if self.app.idle && self.app.drag.is_none() {
+            return None;
+        }
+        Some(self.ui.as_ref().map_or(egui::CursorIcon::Default, |u| u.cursor))
+    }
 }
 
 // ---------- what the app asks for ----------
@@ -815,7 +917,11 @@ unsafe fn request(hwnd: HWND, r: Req) {
         }
         Req::PasteInto => {
             if let Some(s) = clipboard_text(hwnd) {
-                with(|h| h.app.paste(&s));
+                with(|h| {
+                    if let Some(u) = &mut h.ui {
+                        u.paste(s);
+                    }
+                });
             }
         }
         Req::Still => {
@@ -999,11 +1105,10 @@ impl IDropTarget_Impl for Drop_Impl {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::gfx::{rect, text};
     use windows::Win32::Graphics::Direct3D11::ID3D11Texture2D;
 
-    /// A renderer on a hidden window, and a test video's first frame.
-    fn stage(video: &str) -> (Renderer, Arc<Frame>) {
+    /// A renderer on a hidden window, and a test video's first frame and its engine.
+    fn stage(video: &str) -> (Renderer, Arc<Frame>, Engine) {
         // SAFETY: plain window and COM calls.
         unsafe {
             let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
@@ -1015,7 +1120,7 @@ mod tests {
             let t = Instant::now();
             loop {
                 if let Some(f) = e.now().frame {
-                    return (Renderer::new(gpu, h, (640, 360)).unwrap(), f);
+                    return (Renderer::new(gpu, h, (640, 360)).unwrap(), f, e);
                 }
                 assert!(t.elapsed().as_secs() < 20, "no frame");
                 std::thread::sleep(Duration::from_millis(5));
@@ -1053,48 +1158,65 @@ mod tests {
 
     #[test]
     fn frames_have_the_right_colours() {
-        let (r, f) = stage("steps.mp4");
+        let (r, f, _) = stage("steps.mp4");
+        assert_eq!(f.shown, (320, 180));
+        check(&r.capture(&f, 320, 180).unwrap(), 320, &BARS);
+    }
+
+    /// The first frame is decoded on the CPU and the rest on the graphics card when it can: they
+    /// must look the same.
+    #[test]
+    fn frames_from_the_card_match_the_first() {
+        let (r, _, e) = stage("steps.mp4");
+        e.seek(2.0);
+        let t = Instant::now();
+        let f = loop {
+            if let Some(f) = e.now().frame.filter(|f| !e.seeking() && f.pts > 1.9) {
+                break f;
+            }
+            assert!(t.elapsed().as_secs() < 20, "no frame");
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        if !e.media().unwrap().on_card {
+            eprintln!("no video decoding on this graphics card; only the CPU was checked");
+        }
         assert_eq!(f.shown, (320, 180));
         check(&r.capture(&f, 320, 180).unwrap(), 320, &BARS);
     }
 
     #[test]
     fn rotated_videos_are_upright() {
-        let (r, f) = stage("turned.mp4");
+        let (r, f, _) = stage("turned.mp4");
         assert_eq!(f.shown, (180, 320));
         check(&r.capture(&f, 180, 320).unwrap(), 180, &TURNED);
     }
 
     #[test]
     fn the_interface_draws_over_the_video() {
-        let (mut r, f) = stage("steps.mp4");
+        let (mut r, f, _) = stage("steps.mp4");
         let at = (0, 0, 640, 360);
-        let blur = r.blurred(Some(&f), at).unwrap();
+        r.blurred(Some(&f), at).unwrap();
         r.draw(Some(&f), at).unwrap();
-        let mut g = Gfx::new(&r.gpu).unwrap();
-        g.begin(&r.swap, Some(&blur), 1.0).unwrap();
-        g.fill(rect(0.0, 0.0, 40.0, 40.0), 0.0, 0x336699ff);
-        g.glass(rect(100.0, 100.0, 60.0, 60.0), 4.0, 0x00000000);
-        g.text("██", 400.0, 100.0, 200.0, text(40.0), 0xffffffff);
-        g.end().unwrap();
+        // with nothing open, the interface is the "Drop a video or folder here" screen
+        let mut app = App::new(Engine::new(|| {}), Arc::new(|| {}));
+        let mut u = Ui::new(&r.gpu.dev).unwrap();
+        for _ in 0..2 {
+            // fonts are ready from the second frame
+            u.frame(&mut app, &r.gpu.ctx, r.target().unwrap(), (640, 360), 1.0, r.blur_view()).unwrap();
+        }
         // SAFETY: a plain COM call.
         let back: ID3D11Texture2D = unsafe { r.swap.GetBuffer(0).unwrap() };
         let px = r.read(&back, 640, 360).unwrap();
-        let bars = BARS.map(|(x, y, c)| (x * 2, y * 2, c));
-        check(&px, 640, &bars[1..4]);
-        check(&px, 640, &[(20, 20, [0x33, 0x66, 0x99])]);
-        let at = |x: usize, y: usize| px[(y * 640 + x) * 4 + 1];
-        // glass over the green bar is blurred green, and text leaves white pixels
-        assert!(at(150, 130) > 150, "glass: {}", at(150, 130));
+        // the video still shows where there's nothing over it
+        check(&px, 640, &[(20, 340, [253, 0, 0])]);
+        // and the heading leaves white pixels across the middle
         let white =
-            (100..150).flat_map(|y| (400..460).map(move |x| (y * 640 + x) * 4)).filter(|i| px[*i..*i + 3].iter().all(|c| *c > 240)).count();
-        assert!(white > 100, "text: {white}");
+            (172..212).flat_map(|y| (100..540).map(move |x| (y * 640 + x) * 4)).filter(|i| px[*i..*i + 3].iter().all(|c| *c > 230)).count();
+        assert!(white > 300, "text: {white}");
         // and again after the window is resized, with nothing holding its old buffer
         drop(back);
-        g.release();
         r.resize((320, 180)).unwrap();
         r.draw(Some(&f), (0, 0, 320, 180)).unwrap();
-        g.begin(&r.swap, None, 1.5).unwrap();
-        g.end().unwrap();
+        u.frame(&mut app, &r.gpu.ctx, r.target().unwrap(), (320, 180), 1.5, None).unwrap();
     }
 }

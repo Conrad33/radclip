@@ -65,7 +65,7 @@ impl BuildInfo {
         )
     }
 
-    /// The label as text, the same as the page shows (dist/js/lib/build.js): "1.0.0",
+    /// The label as text, as About shows it: "1.0.0",
     /// "1.0.0 · PR #5 · 8bbf3cc · build 4", "1.0.0 · main · 8bbf3cc · build 6" or "1.0.0 · dev".
     pub fn label(&self) -> String {
         let mut parts = vec![self.version.to_string()];

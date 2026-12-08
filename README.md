@@ -1,4 +1,4 @@
-<img src="src-tauri/icons/128x128.png" width="72" align="left" alt="">
+<img src="icons/128x128.png" width="72" align="left" alt="">
 
 # RadClip
 

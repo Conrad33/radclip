@@ -2,21 +2,20 @@
 //! RadClip: a video player with a clip exporter.
 
 mod about;
+mod actions;
 mod app;
 mod audio;
 mod av;
 #[rustfmt::skip]
 mod avsys;
 mod clip;
-mod edit;
 mod encoders;
 mod engine;
 mod folder;
 mod frames;
-mod gfx;
 mod gpu;
-mod input;
 mod logic;
+mod picture;
 mod probe;
 mod process;
 mod recover;

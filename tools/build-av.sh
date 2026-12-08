@@ -32,7 +32,7 @@ EOF
   --buildtype=release --default-library=static -Denable_tools=false -Denable_tests=false >/dev/null
 ninja -C dav1d/bw >/dev/null && ninja -C dav1d/bw install >/dev/null
 
-clone FFmpeg/FFmpeg ffmpeg n7.1.1
+clone FFmpeg/FFmpeg ffmpeg n7.1.6
 cd ffmpeg
 ./configure --prefix="$P" --arch=x86_64 --target-os=mingw32 --cross-prefix=$H- \
   --pkg-config=pkg-config --pkg-config-flags=--static --enable-static --disable-shared --enable-pic \

@@ -51,12 +51,6 @@ pub fn fit_box(vw: f64, vh: f64, w: u32, h: u32) -> (i32, i32, u32, u32) {
     (((fw - bw) / 2.0).round() as i32, ((fh - bh) / 2.0).round() as i32, bw as u32, bh as u32)
 }
 
-/// Where a menu opened at (x, y) goes: 4 px inside the window; above the pointer when it would run off
-/// the bottom.
-pub fn menu_spot(x: f32, y: f32, (w, h): (f32, f32), (ww, wh): (f32, f32)) -> (f32, f32) {
-    (x.min(ww - w - 4.0).max(4.0), if y + h > wh - 4.0 { y - h } else { y }.max(4.0))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -90,6 +84,5 @@ mod tests {
         assert_eq!(fit_box(1920., 1080., 2000, 1080), (40, 0, 1920, 1080));
         assert_eq!(fit_box(1920., 1080., 1920, 1200), (0, 60, 1920, 1080));
         assert_eq!(centre_in(10., 32., 500.), 32.);
-        assert_eq!(menu_spot(990., 790., (200., 100.), (1000., 800.)), (796., 690.));
     }
 }

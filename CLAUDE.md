@@ -1,8 +1,8 @@
 # RadClip: notes for working on it
 
 RadClip is a Windows video player with a clip exporter: one Rust program, no webview. It decodes with
-FFmpeg's libraries (`radclip-av.dll`), draws with Direct3D 11 and Direct2D, and exports with
-`ffmpeg.exe`. Opening a video has to be fast: the goal is the first frame on screen within 100 ms.
+FFmpeg's libraries (`radclip-av.dll`), draws the video with Direct3D 11 and the interface with egui,
+and exports with `ffmpeg.exe`. Opening a video has to be fast: the goal is the first frame on screen within 100 ms.
 
 ## Layout
 
@@ -13,9 +13,9 @@ Each module starts with a `//!` comment saying what it does.
 | `main.rs` | arguments, the single running copy, crash recovery, then `window::run` |
 | `window.rs` | the window, startup order, when to draw, input messages, dialogs, clipboard, drag and drop |
 | `app.rs` | all state, and what everything does (`App`) |
-| `input.rs` | pointer, keyboard, menus, thumbnails queue (`impl App`) |
-| `ui.rs` | drawing, and the list of what's where for `input.rs` (`impl App`) |
-| `gfx.rs` | Direct2D helpers: text, icons, glass panels, images |
+| `actions.rs` | what buttons, menus and keys do, the thumbnails queue (`impl App`) |
+| `ui/` | the interface in egui, one module per area (below) |
+| `picture.rs` | images read and written with WIC |
 | `engine.rs` | the decoder thread, seeking, stepping, the frames around the one on screen |
 | `av.rs`, `avsys.rs` | FFmpeg wrappers, and its generated declarations |
 | `audio.rs`, `stretch.rs` | mixing tracks into WASAPI, the playback clock, speed without pitch change |
@@ -25,10 +25,27 @@ Each module starts with a `//!` comment saying what it does.
 | `clip.rs`, `encoders.rs`, `thumbs.rs`, `frames.rs`, `probe.rs` | ffmpeg.exe work and file details |
 | `recover.rs`, `report.rs` | restart after a crash or hang, crash reports |
 
+### The interface (`src/ui/`)
+
+`mod.rs` turns window input into egui's, runs a frame and draws it with `render.rs` and `ui.hlsl`;
+`draw` puts the areas together. `bar.rs` the controls along the bottom, `title.rs` the title bar,
+`side.rs` Up next, `settings.rs`, `clip.rs`, `info.rs` and `about.rs` the panels, `menus.rs` the
+right-click menus, `notes.rs` what's over the video (empty window, snackbar, messages, spinner),
+`widgets.rs` shared pieces (glass, buttons, tooltips), `style.rs` colours and fonts, `icons.rs` the
+icons.
+
+- Areas are placed by hand with `rect(x, y, w, h)` in logical pixels, not egui layouts, so they look
+  as designed. A clickable area that isn't a control uses `Sense::CLICK`, so Tab skips it.
+- Controls give their name with `widget_info` (the tooltip's text for icon buttons): the tests in
+  `ui/tests.rs` find them by it.
+- Windows' hit testing needs the title bar's parts: `title.rs` returns them as `Chrome`.
+- `window.rs` decides whether a key is for egui (typing, a menu, Tab and Enter on a focused control)
+  or a shortcut in `logic/keys.rs`.
+
 ## Rules
 
 - Nothing new before the first frame. It's decoded on the CPU while the graphics device is made, and
-  shown before Direct2D exists. `timing::mark` shows what costs what.
+  shown before the interface exists. `timing::mark` shows what costs what.
 - The main thread never waits on files, ffmpeg or the decoder: use `App::spawn` and a `Msg`.
 - Windows calls back into the window from dialogs and window changes, so `App` asks for those through
   `Req`, and `window.rs` runs them outside `with`.
@@ -47,6 +64,10 @@ messages say what failed and, if there is one, what to do. Match the existing wo
 ```
 cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
 ```
+
+The interface tests (`ui/tests.rs`) run it without a window through `egui_kittest`: click controls
+by name and check `App`. A change to something a user does should add or update one. Tests only play
+the silent clips in `test/media`, with the volume at zero, and never read or save settings.
 
 Tests and the app need `radclip-av.dll` next to the exe or on PATH, and exporting needs `ffmpeg.exe`:
 take both from an installed RadClip or a Build run. `tools/build-av.sh` and `tools/build-ffmpeg.sh`

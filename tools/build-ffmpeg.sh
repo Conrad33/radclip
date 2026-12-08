@@ -87,7 +87,7 @@ meson setup dav1d/bw dav1d --cross-file /opt/src/cross.txt --prefix="$P" --libdi
 ninja -C dav1d/bw >/dev/null && ninja -C dav1d/bw install >/dev/null
 
 step ffmpeg
-clone FFmpeg/FFmpeg ffmpeg n7.1.1
+clone FFmpeg/FFmpeg ffmpeg n7.1.6
 cd ffmpeg
 ./configure --prefix="$P/ff" --arch=x86_64 --target-os=mingw32 --cross-prefix=$H- \
   --pkg-config=pkg-config --pkg-config-flags=--static \

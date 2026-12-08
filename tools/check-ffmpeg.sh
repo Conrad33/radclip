@@ -6,7 +6,7 @@
 # on any failure.
 #
 # The graphics-card encoders need the card to run, so for those it only checks they're built in.
-# The commands mirror src-tauri/src/clip.rs; keep them in step when that file changes.
+# The commands mirror src/clip.rs; keep them in step when that file changes.
 set -uo pipefail
 HERE="$(dirname "$(readlink -f "$0")")"
 . "$HERE/ffmpeg-components.sh"
@@ -24,7 +24,7 @@ build() {
   [ -d svt ] || git clone -q --depth 1 --branch v2.3.0 https://github.com/AOMediaCodec/SVT-AV1 svt
   [ -d dav1d ] || git clone -q --depth 1 --branch 1.5.1 https://github.com/videolan/dav1d dav1d
   [ -d nvh ] || git clone -q --depth 1 --branch n12.2.72.0 https://github.com/FFmpeg/nv-codec-headers nvh
-  [ -d ffmpeg ] || git clone -q --depth 1 --branch n7.1.1 https://github.com/FFmpeg/FFmpeg ffmpeg
+  [ -d ffmpeg ] || git clone -q --depth 1 --branch n7.1.6 https://github.com/FFmpeg/FFmpeg ffmpeg
   if [ ! -d AMF ]; then
     git clone -q --filter=blob:none --sparse https://github.com/GPUOpen-LibrariesAndSDKs/AMF AMF
     git -C AMF sparse-checkout set amf/public/include

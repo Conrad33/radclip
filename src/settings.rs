@@ -16,7 +16,8 @@ pub struct Settings {
 
 impl Settings {
     pub fn load() -> Settings {
-        let text = std::fs::read_to_string(dir().join("settings.json")).unwrap_or_default();
+        // tests start from the defaults and never touch the real file
+        let text = if cfg!(test) { String::new() } else { std::fs::read_to_string(dir().join("settings.json")).unwrap_or_default() };
         Settings { map: serde_json::from_str(&text).unwrap_or_default(), dirty: false }
     }
 
@@ -34,7 +35,7 @@ impl Settings {
 
     /// Writes changes, through a second file so a crash can't leave half of one.
     pub fn save(&mut self) {
-        if !std::mem::take(&mut self.dirty) {
+        if !std::mem::take(&mut self.dirty) || cfg!(test) {
             return;
         }
         let (p, part) = (dir().join("settings.json"), dir().join("settings.json.part"));
