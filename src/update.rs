@@ -203,6 +203,26 @@ mod tests {
         assert!(verify_with(&public, data, &sig[..63]).unwrap_err().contains("missing or damaged"));
     }
 
+    /// Releases are signed by OpenSSL in CI (build.yml: `openssl pkeyutl -sign -rawin`), not by this
+    /// crate, so a signature made the same way by a throwaway key has to pass. Without this, an
+    /// ed25519-dalek update that broke signing and checking alike would still pass the test above.
+    #[test]
+    fn openssl_signatures_verify() {
+        // `openssl genpkey -algorithm ed25519`, its raw public key, and the signature of DATA
+        const PUBLIC: [u8; 32] = [
+            194, 132, 186, 61, 252, 236, 126, 191, 110, 112, 18, 11, 60, 151, 198, 154, 230, 49, 231, 45, 22, 189, 45, 27, 141, 58, 67,
+            154, 49, 104, 235, 121,
+        ];
+        const SIG: [u8; 64] = [
+            32, 176, 202, 100, 156, 73, 227, 96, 88, 172, 96, 46, 207, 110, 197, 77, 11, 162, 63, 135, 25, 15, 81, 88, 37, 235, 236, 89,
+            231, 106, 255, 148, 218, 219, 215, 234, 233, 137, 168, 231, 93, 113, 216, 106, 56, 197, 175, 78, 152, 49, 53, 140, 175, 10,
+            150, 132, 137, 26, 231, 65, 202, 69, 52, 7,
+        ];
+        const DATA: &[u8] = b"RadClip test installer bytes";
+        assert_eq!(verify_with(&PUBLIC, DATA, &SIG), Ok(()));
+        assert!(verify_with(&PUBLIC, b"RadClip test installer bytez", &SIG).is_err());
+    }
+
     #[test]
     fn the_release_key_rejects_a_test_signature() {
         let sig = SigningKey::from_bytes(&[7u8; 32]).sign(b"x").to_bytes();
