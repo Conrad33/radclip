@@ -232,8 +232,20 @@ async fn check_update() -> Result<Option<update::UpdateInfo>, String> {
 
 /// Downloads and verifies the update, starts its installer, then closes the app so it can be replaced.
 #[tauri::command]
-async fn install_update(app: tauri::AppHandle, info: update::UpdateInfo) -> Result<(), String> {
-    blocking(move || update::install(&info)).await??;
+async fn install_update(app: tauri::AppHandle, state: tauri::State<'_, recover::State>, info: update::UpdateInfo) -> Result<(), String> {
+    // the new version picks up where the page is now
+    let here = state.last();
+    blocking(move || {
+        if let Some(r) = &here {
+            recover::save_for_update(r);
+        }
+        let done = update::install(&info);
+        if done.is_err() {
+            recover::forget_update();
+        }
+        done
+    })
+    .await??;
     std::thread::spawn(move || {
         std::thread::sleep(std::time::Duration::from_millis(400));
         app.exit(0);
@@ -263,7 +275,13 @@ fn open_external(what: String) -> Result<(), String> {
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
-    let relaunch = recover::Relaunch::parse(&args);
+    let mut relaunch = recover::Relaunch::parse(&args);
+    let mut path = path_arg(&args);
+    // started by the installer after an update: pick up where the old version was
+    let after_update = recover::take_after_update();
+    if let (Some(r), None, None) = (after_update, &path, relaunch.at) {
+        (relaunch.at, relaunch.playing, path) = (Some(r.at), r.playing, Some(r.path));
+    }
     // relaunched after a failure: let the old app finish exiting first, since it holds the
     // single-instance lock and the new one would otherwise hand its arguments to it and quit
     if let Some(pid) = relaunch.wait_pid {
@@ -281,7 +299,7 @@ fn main() {
         }))
         .plugin(tauri_plugin_dialog::init())
         .manage(clip::ClipState::default())
-        .manage(recover::State::new(&relaunch, path_arg(&args)))
+        .manage(recover::State::new(&relaunch, path))
         .setup(|app| {
             let dir = thumbs::list_dir();
             let _ = std::fs::create_dir_all(&dir);
