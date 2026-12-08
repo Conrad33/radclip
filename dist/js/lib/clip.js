@@ -176,3 +176,7 @@ export function diagRows(enc) {
   }
   return r;
 }
+
+/** Whether Diagnostics should warn: ffmpeg missing, or a graphics card that failed its test.
+    @param {Partial<Encoders>} enc */
+export const diagWarn = enc => !enc.ffmpeg || diagRows(enc).some(x => x[2] === 'warn');

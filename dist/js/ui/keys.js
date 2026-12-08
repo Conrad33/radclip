@@ -1,4 +1,5 @@
-// Keyboard shortcuts. Buttons show theirs in their tooltip (data-key in index.html); keep the two in step.
+// Keyboard shortcuts: runs the actions in lib/keys.js's table. Buttons show their key in their tooltip
+// (data-key in index.html); test/keys.test.js checks the two agree.
 import { $, v, menu, infop, osd, tgt } from './core.js';
 import { clip } from './state.js';
 import { toggle, seekBy, seekTo, go, bumpRate, fullscreen, isFullscreen, idleKick, side } from './player.js';
@@ -7,6 +8,7 @@ import { showInfo } from './info.js';
 import { clipOpen, clipSet } from './clip.js';
 import { aboutOpen, aboutIsOpen } from './about.js';
 import { smenu } from './playlist.js';
+import { keyAction } from '../lib/keys.js';
 
 // a mouse click shouldn't leave a button focused, or Space would press it again instead of playing
 addEventListener('pointerup', e => { if (e.pointerType !== 'mouse') return; const b = /** @type {HTMLElement | null} */ (document.activeElement); if (b && b.matches('.controls button,.wb,.side button,.clipbox button,.clipbox input[type=checkbox]')) b.blur() });
@@ -26,37 +28,24 @@ function escape() {
 }
 function volume(d) { if (d > 0) v.muted = false; v.volume = Math.min(1, Math.max(0, v.volume + d)); osd(Math.round(v.volume * 100) + '%') }
 
+/** What each action in lib/keys.js does. @type {Record<string, (arg: any, e: KeyboardEvent) => void>} */
+const ACTIONS = {
+  toggle, seekBy, volume, go, fullscreen: () => fullscreen(), rate: d => bumpRate(d),
+  step: (d, e) => { if (!e.repeat) holdStart(d) },
+  mute: () => { v.muted = !v.muted },
+  seekFrac: f => seekTo(v.duration * f),  // does nothing until a video has loaded
+  info: () => showInfo(), clip: () => clipOpen(), clipSet,
+};
+
 document.addEventListener('keydown', e => {
   if (e.ctrlKey || e.metaKey || e.altKey) return;
   const tg = tgt(e);
   if (tg.matches('select,textarea,input:not([type=range])')) return;
   const k = e.key.length === 1 ? e.key.toLowerCase() : e.key;
   if (tg.matches('input[type=range]') && k.startsWith('Arrow')) return;
-  let h = true;
-  switch (k) {
-    case ' ': case 'k': toggle(); break;
-    case 'j': seekBy(-10); break;
-    case 'l': seekBy(10); break;
-    case 'ArrowLeft': seekBy(-5); break;
-    case 'ArrowRight': seekBy(5); break;
-    case 'ArrowUp': volume(0.05); break;
-    case 'ArrowDown': volume(-0.05); break;
-    case ',': if (!e.repeat) holdStart(-1); break;
-    case '.': if (!e.repeat) holdStart(1); break;
-    case '<': bumpRate(-1); break;
-    case '>': bumpRate(1); break;
-    case 'n': go(1); break;
-    case 'p': go(-1); break;
-    case 'f': fullscreen(); break;
-    case 'm': v.muted = !v.muted; break;
-    case 'Home': seekTo(0); break;
-    case 'End': seekTo(v.duration); break;
-    case 'i': showInfo(); break;
-    case 'c': clipOpen(); break;
-    case '[': clipSet('s'); break;
-    case ']': clipSet('e'); break;
-    case 'Escape': h = escape(); break;
-    default: if (/^[0-9]$/.test(k) && isFinite(v.duration)) seekTo(v.duration * (+k) / 10); else h = false;
-  }
+  const a = keyAction(k);
+  if (!a) return;
+  const [name, arg] = a;
+  const h = name === 'escape' ? escape() : (ACTIONS[name](arg, e), true);
   if (h) { e.preventDefault(); idleKick() }
 });
