@@ -59,6 +59,9 @@ fn main() {
     }
     recover::install(&relaunch, path.clone());
     recover::install_panic_hook();
+    // debug builds can crash, panic or hang on purpose, to try recovery
+    #[cfg(debug_assertions)]
+    recover::rehearse(&args);
     let start = recover::state().take_recovery();
     if let Err(e) = window::run(|app| app.start(start.resume, start.cause, path)) {
         panic!("{e:?}");

@@ -391,6 +391,18 @@ pub fn install(relaunch: &Relaunch, path: Option<String>) {
     unsafe { SetUnhandledExceptionFilter(Some(on_exception)) };
 }
 
+/// Fails on purpose after 4 seconds: `--try=crash` or `--try=panic`.
+#[cfg(debug_assertions)]
+pub fn rehearse(args: &[String]) {
+    let Some(how) = args.iter().find_map(|a| a.strip_prefix("--try=")).map(str::to_string) else { return };
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(4));
+        assert!(how != "panic", "rehearsal");
+        // SAFETY: none; crashing is the point.
+        unsafe { std::ptr::null_mut::<u8>().wrapping_add(8).write_volatile(1) };
+    });
+}
+
 /// Restarts after a panic. Set after crash reporting's own hook, which still runs first.
 pub fn install_panic_hook() {
     let before = std::panic::take_hook();
@@ -424,10 +436,10 @@ pub fn watch(hwnd: isize) {
 }
 
 /// Writes a crash dump of this process.
-unsafe fn write_dump(path: &Path, f: &Failure) -> bool {
+unsafe fn write_dump(path: &Path, thread: u32, info: usize) -> bool {
     let Ok(file) = std::fs::File::create(path) else { return false };
-    let x = MINIDUMP_EXCEPTION_INFORMATION { ThreadId: f.thread, ExceptionPointers: f.info as _, ClientPointers: false.into() };
-    let x = (f.info != 0).then_some(&raw const x);
+    let x = MINIDUMP_EXCEPTION_INFORMATION { ThreadId: thread, ExceptionPointers: info as _, ClientPointers: false.into() };
+    let x = (info != 0).then_some(&raw const x);
     let kind = MiniDumpWithUnloadedModules | MiniDumpWithThreadInfo;
     MiniDumpWriteDump(GetCurrentProcess(), std::process::id(), HANDLE(file.as_raw_handle()), kind, x, None, None).is_ok()
 }
@@ -441,8 +453,14 @@ fn handle(f: &Failure) {
     let dir = crash_dir();
     let _ = std::fs::create_dir_all(&dir);
     let name = dump_name(&when);
-    // SAFETY: the failed thread is stopped in `fail`, so its exception record stays put.
-    let dump = unsafe { write_dump(&dir.join(&name), f) }.then_some(name);
+    // writing a dump from inside a crashed process can hang, so it only gets a few seconds
+    let (tx, rx) = std::sync::mpsc::channel();
+    let (path, thread, info) = (dir.join(&name), f.thread, f.info);
+    std::thread::spawn(move || {
+        // SAFETY: the failed thread is stopped in `fail`, so its exception record stays put.
+        let _ = tx.send(unsafe { write_dump(&path, thread, info) });
+    });
+    let dump = rx.recv_timeout(Duration::from_secs(5)).unwrap_or(false).then_some(name);
     prune_dumps(&dir);
     let action = if restart { "restart" } else { "stop" };
     let _ = prepend(&log_path(), &entry(&when, &f.report, action, last.as_ref(), dump.as_deref()));
