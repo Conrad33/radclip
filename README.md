@@ -10,11 +10,9 @@ A video player for Windows with a YouTube-style interface and a clip tool for sh
 
 ## Clipping
 
-Set a start and end, enter a max file size (for example 10 MB for Discord), and export. RadClip picks the resolution, frame rate and bitrate to stay under it. Copy the clip to paste it into a chat, or save it. Exports to H.264, HEVC, AV1 or GIF, on NVIDIA or AMD graphics cards or the CPU.
+Set a start and end, enter a max file size (for example 20 MB for Discord), and export. RadClip picks the resolution, frame rate and bitrate to stay under it. Copy the clip to paste it into a chat, or save it. Exports to H.264, HEVC, AV1 or GIF, on NVIDIA or AMD graphics cards or the CPU.
 
-| Clip | Clip, customized |
-| --- | --- |
-| ![Clip](docs/clip.png) | ![Clip, customized](docs/clip-custom.png) |
+![Clipping](docs/clip.png)
 
 ## Install
 
