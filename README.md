@@ -2,15 +2,15 @@
 
 # RadClip
 
-A video player for Windows that works like YouTube, with a clip tool for sharing.
+A video player for Windows with a YouTube-style interface and a clip tool for sharing.
 
 **[Download](https://github.com/Conrad33/radclip/releases/latest)** · Windows 10 and 11, 64-bit
 
 ![RadClip](docs/player.png)
 
-## Plays like YouTube
+## A YouTube-style interface
 
-The controls, shortcuts and timeline previews you already know, so there's nothing to learn. The rest of the folder sits in Up next, so you can work through a pile of recordings one after another.
+The same look, controls, shortcuts and timeline previews as YouTube's player, so it's familiar from the start. Other videos in the folder are listed in Up next.
 
 ## Clips that fit
 
