@@ -73,6 +73,10 @@ Tests and the app need `radclip-av.dll` next to the exe or on PATH, and exportin
 take both from an installed RadClip or a Build run. `tools/build-av.sh` and `tools/build-ffmpeg.sh`
 make them on Linux. After changing export settings try a real export of each format.
 
+The README screenshots (`docs/`) come from `window::tests::readme_screenshots`, an ignored test that
+draws the app on a hidden window: set `RADCLIP_SHOTS_VIDEO` and run it with `--ignored`. Make them
+again when the player or clip panel looks different.
+
 ## Workflow
 
 - Branch from `main`, one change per branch, open a PR. PRs are squash-merged; don't commit to
