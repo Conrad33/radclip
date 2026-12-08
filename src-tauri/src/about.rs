@@ -1,6 +1,6 @@
 //! Where this build came from. CI stamps it in through environment variables at compile time:
-//! a tagged release, or a pull request's test build (its number, commit and CI run). A build on a PC
-//! sets none of them and counts as a development build.
+//! a tagged release, a pull request's test build (its number, commit and CI run), or a build of main
+//! (its commit and run). A build on a PC sets none of them and counts as a development build.
 
 use crate::update::REPO;
 use serde::Serialize;
@@ -10,6 +10,7 @@ use serde::Serialize;
 pub enum Kind {
     Release,
     Pr,
+    Main,
     Dev,
 }
 
@@ -42,12 +43,14 @@ impl BuildInfo {
         let kind = match kind {
             Some("release") => Kind::Release,
             Some("pr") if num::<u32>(pr).is_some() => Kind::Pr,
+            Some("main") => Kind::Main,
             _ => Kind::Dev,
         };
         if kind == Kind::Dev {
             return BuildInfo { version, kind, pr: None, commit: None, run: None, run_id: None };
         }
-        BuildInfo { version, kind, pr: num(pr), commit, run: num(run), run_id: num(run_id) }
+        let pr = if kind == Kind::Pr { num(pr) } else { None };
+        BuildInfo { version, kind, pr, commit, run: num(run), run_id: num(run_id) }
     }
 
     /// This build's.
@@ -63,14 +66,17 @@ impl BuildInfo {
     }
 
     /// The label as text, the same as the page shows (dist/js/lib/build.js): "1.0.0",
-    /// "1.0.0 · PR #5 · 8bbf3cc · build 4" or "1.0.0 · dev".
+    /// "1.0.0 · PR #5 · 8bbf3cc · build 4", "1.0.0 · main · 8bbf3cc · build 6" or "1.0.0 · dev".
     pub fn label(&self) -> String {
         let mut parts = vec![self.version.to_string()];
         match self.kind {
             Kind::Release => {}
             Kind::Dev => parts.push("dev".into()),
-            Kind::Pr => {
+            Kind::Pr | Kind::Main => {
                 parts.extend(self.pr.map(|n| format!("PR #{n}")));
+                if self.kind == Kind::Main {
+                    parts.push("main".into());
+                }
                 parts.extend(self.commit.map(|c| c[..7].to_string()));
                 parts.extend(self.run.map(|r| format!("build {r}")));
             }
@@ -136,6 +142,15 @@ mod tests {
         // a PR build's version isn't a release, and unknown parts have no page
         assert_eq!(b.link("version"), None);
         assert_eq!(b.link("elsewhere"), None);
+    }
+
+    #[test]
+    fn a_main_build_has_no_pr() {
+        let b = BuildInfo::from_env("1.0.0", Some("main"), Some("5"), Some(SHA), Some("6"), Some("1"));
+        assert_eq!((b.kind, b.pr, b.commit, b.run), (Kind::Main, None, Some(SHA), Some(6)));
+        assert_eq!(b.label(), "1.0.0 · main · 0b84efa · build 6");
+        assert_eq!(b.link("commit").as_deref(), Some(&*format!("https://github.com/Conrad33/radclip/commit/{SHA}")));
+        assert_eq!((b.link("pr"), b.link("version")), (None, None));
     }
 
     #[test]
