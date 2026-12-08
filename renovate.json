@@ -1,7 +1,7 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": ["config:recommended"],
-  "description": "Weekly dependency updates. A scheduled Claude job reviews them: it merges what CI covers and leaves pull requests labelled 'check by hand' for a person.",
+  "description": "Weekly dependency updates. A scheduled Claude job reviews them and fixes what breaks: it merges what CI covers, and gets pull requests labelled 'check by hand' passing CI for a person to test and merge.",
   "timezone": "UTC",
   "schedule": ["* 0-5 * * 1"],
   "minimumReleaseAge": "7 days",
@@ -50,25 +50,14 @@
       "groupName": "GitHub Actions"
     },
     {
-      "description": "CI can't test the graphics card encoders and decoding these touch",
-      "matchDepNames": ["FFmpeg/FFmpeg", "FFmpeg/nv-codec-headers"],
+      "description": "A new FFmpeg branch and the SVT-AV1 it needs have to move together (ffmpeg 7.1 only builds with SVT-AV1 2.x)",
+      "matchDepNames": ["FFmpeg/FFmpeg", "AOMediaCodec/SVT-AV1"],
+      "groupName": "FFmpeg"
+    },
+    {
+      "description": "CI can't test the graphics card encoders and decoding these touch, and newer nv-codec-headers need a newer NVIDIA driver: the Claude job makes them pass CI, a person tests and merges",
+      "matchDepNames": ["FFmpeg/FFmpeg", "AOMediaCodec/SVT-AV1", "FFmpeg/nv-codec-headers"],
       "addLabels": ["check by hand"]
-    },
-    {
-      "description": "A new FFmpeg branch (past 7.1) or SVT-AV1 3.x needs code changes: only when asked for on the Dependency Dashboard",
-      "matchDepNames": ["FFmpeg/FFmpeg"],
-      "matchUpdateTypes": ["major", "minor"],
-      "dependencyDashboardApproval": true
-    },
-    {
-      "matchDepNames": ["AOMediaCodec/SVT-AV1"],
-      "matchUpdateTypes": ["major"],
-      "dependencyDashboardApproval": true
-    },
-    {
-      "description": "Newer headers need a newer NVIDIA driver than some people have",
-      "matchDepNames": ["FFmpeg/nv-codec-headers"],
-      "dependencyDashboardApproval": true
     }
   ]
 }
