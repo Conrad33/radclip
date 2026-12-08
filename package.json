@@ -4,6 +4,7 @@
   "description": "Development tools for RadClip's page (lint and tests). The app itself has no build step.",
   "type": "module",
   "scripts": {
+    "page": "node tools/page-server.mjs",
     "lint": "eslint .",
     "test": "node --test \"test/**/*.test.js\"",
     "coverage": "node --test --experimental-test-coverage \"test/**/*.test.js\""

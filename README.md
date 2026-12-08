@@ -81,7 +81,7 @@ Every pull request also gets an installer, downloadable from its Build run, so a
 
 ## Developing
 
-The backend is Rust in `src-tauri/src`, one module per job (`clip` exports, `probe` reads file details, `thumbs` makes previews, and so on). The page is `dist/` as is, with no build step: `index.html`, `app.css` and `js/app.js`, an ES module. Logic that doesn't touch the page (the clip planner, frame timing, the playlist, text formatting) lives in `dist/js/lib/`, where it can be tested.
+The backend is Rust in `src-tauri/src`, one module per job (`clip` exports, `probe` reads file details, `thumbs` makes previews, and so on). The page is `dist/` as is, with no build step: `index.html`, `app.css` and ES modules: `js/app.js` starts the page, and `js/ui/` has one module per part of it (the player, Up next, the clip panel…). Logic that doesn't touch the page (the clip planner, frame timing, the playlist, text formatting) lives in `dist/js/lib/`, where it can be tested.
 
 Checks, all run by CI (`.github/workflows/ci.yml`) on every push and pull request:
 
@@ -96,6 +96,10 @@ npm ci                                    # once: ESLint, for development only
 npm run lint                              # ESLint
 npm test                                  # page logic tests (Node's test runner); npm run coverage for coverage
 ```
+
+To try page changes without building the app, `npm run page -- "C:\path	oideos"` serves `dist/` at http://localhost:5173 with a stand-in for the Rust side (`tools/page-server.mjs`).
+
+[CLAUDE.md](CLAUDE.md) has the page's module map and the rules for working on it.
 
 Tests don't run ffmpeg, so after changing export settings try a real export of each format.
 
