@@ -48,6 +48,8 @@ pub enum Req {
     ToggleMax,
     Close,
     Fullscreen(bool),
+    /// keep the window above other windows, or not
+    OnTop(bool),
     Title(String),
     PickFile,
     PickFolder,
@@ -240,6 +242,8 @@ pub struct App {
     pub auto: bool,
     pub loop_all: bool,
     pub loop_one: bool,
+    /// the window stays above other windows
+    pub on_top: bool,
     pub shuf: bool,
     pub a_sel: Option<Vec<usize>>,
     pub a_n: usize,
@@ -334,6 +338,7 @@ impl App {
             auto: set.get("auto", true),
             loop_all: set.get("loopAll", false),
             loop_one: set.get("loopOne", false),
+            on_top: set.get("onTop", false),
             shuf: set.get("shuf", false),
             a_sel: None,
             a_n: 0,
@@ -758,6 +763,14 @@ impl App {
         self.full = on;
         self.reqs.push(Req::Fullscreen(on));
         self.dirty = true;
+    }
+
+    /// Keeps the window above other windows; saved between runs.
+    pub fn set_on_top(&mut self, on: bool) {
+        self.on_top = on;
+        self.keep("onTop", on);
+        self.reqs.push(Req::OnTop(on));
+        self.say(if on { "Always on top" } else { "Always on top off" });
     }
 
     /// Shows the controls, and hides them again after 2.5 s of no movement while playing.
