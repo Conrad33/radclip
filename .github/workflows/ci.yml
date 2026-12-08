@@ -53,3 +53,21 @@ jobs:
       - run: npm ci
       - run: npm run lint
       - run: npm test
+
+  ui:
+    # the page in headless Edge (already on the Windows runners), against the page server
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run test:ui
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: ui-test-traces
+          path: test-results/
+          retention-days: 7
