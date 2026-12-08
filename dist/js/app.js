@@ -967,7 +967,7 @@ invoke('build_info').then(b=>{
   build=b;
   $('#aver').innerHTML='Version '+buildParts(b).map(p=>p.open?`<button class="alink" data-open="${esc(p.open)}">${esc(p.text)}</button>`:esc(p.text)).join(' · ');
   const badge=buildBadge(b),w=$('#wbuild');
-  if(badge){w.textContent=badge.text;w.hidden=false;if(badge.open){w.dataset.open=badge.open;w.dataset.tip='Open this pull request on GitHub'}else w.dataset.tip='Development build'}
+  if(badge){w.textContent=badge.text;w.hidden=false;if(badge.open){w.dataset.open=badge.open;w.dataset.tip=b.kind==='main'?'Open this commit on GitHub':'Open this pull request on GitHub'}else w.dataset.tip='Development build'}
 }).catch(()=>{});
 $('#aver').addEventListener('click',e=>{const a=e.target.closest('[data-open]');if(a)openBuild(a.dataset.open)});
 $('#wbuild').onclick=e=>{if(e.currentTarget.dataset.open)openBuild(e.currentTarget.dataset.open)};
