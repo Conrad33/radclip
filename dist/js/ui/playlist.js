@@ -9,6 +9,7 @@ import { setTip, tipRefresh } from './tooltip.js';
 import { btnState, ui } from './player.js';
 import { renderInfo, loadProbe, loadFrameTimes } from './info.js';
 import { clipFileChanged } from './clip.js';
+import { setUI } from './settings.js';
 
 let folder = '', hist = [], seen = new Set();
 let sort = validSort(S.get('sort', 'name'));
@@ -43,28 +44,51 @@ export async function refreshList() {
 }
 
 /* ---------- autoplay, loop, shuffle ---------- */
-const REP = 'M7 7h10v3l4-4-4-4v3H5v6h2V7zm10 10H7v-3l-4 4 4 4v-3h12v-6h-2v4z', ONE = 'M13 15V9h-1l-2 1v1h1.5v4H13z';
+const REP = 'M7 7h10v3l4-4-4-4v3H5v6h2V7zm10 10H7v-3l-4 4 4 4v-3h12v-6h-2v4z';
 const SHUF = 'M10.59 9.17 5.41 4 4 5.41l5.17 5.17 1.42-1.41zM14.5 4l2.04 2.04L4 18.59 5.41 20 17.96 7.46 20 9.5V4h-5.5zm.33 9.41-1.41 1.41 3.13 3.13L14.5 20H20v-5.5l-2.04 2.04-3.13-3.13z';
 export function modeUI() {
   const m = modeView(st), lb = $('#loopB'), sb = $('#shufB');
   v.loop = m.videoLoops;
-  lb.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${REP}${m.loopBadge === 'one' ? ONE : ''}"/>${m.loopBadge === 'all' ? '<circle cx="12" cy="12" r="1.8"/>' : ''}</svg>`;
+  lb.hidden = !m.loopShown;
+  lb.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${REP}"/>${m.loopOn ? '<circle cx="12" cy="12" r="1.8"/>' : ''}</svg>`;
   lb.setAttribute('aria-pressed', String(m.loopOn)); setTip(lb, m.loopTip);
   sb.hidden = !m.shufShown;
   sb.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${SHUF}"/>${st.shuf ? '<circle cx="5.2" cy="12.2" r="1.7"/>' : ''}</svg>`;
   sb.setAttribute('aria-pressed', String(st.shuf)); setTip(sb, m.shufTip);
-  $in('#auto').checked = st.auto; $('#autoL').dataset.tip = m.autoTip; tipRefresh();
+  $in('#auto').checked = st.auto; $('#autoL').dataset.tip = m.autoTip;
+  const ab = $('#autoB'); ab.setAttribute('aria-checked', String(st.auto)); ab.dataset.tip = m.autoTip;
+  tipRefresh(); setUI();
 }
 /** Changes any of auto, loopAll, loopOne, shuf, and saves them. */
 export function setModes(o) {
   for (const k of ['auto', 'loopAll', 'loopOne', 'shuf']) if (k in o) { st[k] = o[k]; S.set(k, o[k]) }
   if ('shuf' in o) seen = new Set(curFile() ? [curFile().path] : []);
+  planned = null;
   modeUI(); btnState();
 }
 export function shuffling() { return st.auto && st.shuf }
+/* when shuffling, the next video is picked ahead of time, so the one the next video card shows is the
+   one that plays */
+let planned = /** @type {{ from: string, path: string, seen: Set<string>, reset: boolean } | null} */ (null);
 export function nextIdx(manual) {
+  const p = planned, f = curFile(); planned = null;
+  if (p && shuffling() && f && p.from === f.path && (manual || !p.reset || st.loopAll)) {
+    const j = st.files.findIndex(x => x.path === p.path);
+    if (j >= 0) { seen = p.seen; return j }
+  }
   let i; [i, seen] = nextIndex(st.files, st.idx, { shuffle: shuffling(), auto: st.auto, loopAll: st.loopAll, manual, seen });
   return i;
+}
+/** The video next would play, without moving on. */
+export function peekNext() {
+  const opts = { shuffle: shuffling(), auto: st.auto, loopAll: st.loopAll, manual: true, seen }, f = curFile();
+  if (!opts.shuffle || !f) return nextIndex(st.files, st.idx, opts)[0];
+  if (!planned || planned.from !== f.path || !st.files.some(x => x.path === planned?.path)) {
+    const [i, s] = nextIndex(st.files, st.idx, opts);
+    planned = i >= 0 ? { from: f.path, path: st.files[i].path, seen: s, reset: s !== seen } : null;
+    if (!planned) return -1;
+  }
+  return st.files.findIndex(x => x.path === planned?.path);
 }
 export function prevIdx() { return prevIndex(st.files, st.idx, { shuffle: shuffling(), hist }) }
 
@@ -123,8 +147,10 @@ smenu.onclick = e => { const b = up(e, '[data-s]'); if (!b) return; sort = valid
 document.addEventListener('click', e => { if (!up(e, '.sortw')) smenu.classList.remove('on') });
 $('#q').addEventListener('input', renderList);
 $('#q').addEventListener('keydown', e => { if (e.key === 'Escape') { e.stopPropagation(); e.preventDefault(); if (tgt(e).value) { tgt(e).value = ''; renderList() } else { srchShow(false); $('#srchB').focus() } } else if (e.key === 'Enter') { const li = /** @type {HTMLElement | null} */ (list.querySelector('[data-i]')); if (li) load(Number(li.dataset.i)) } });
-$('#auto').onchange = e => setModes({ auto: tgt(e).checked });
-$('#loopB').onclick = () => st.auto ? setModes({ loopAll: !st.loopAll }) : setModes({ loopOne: !st.loopOne });
+// autoplay and looping the one video turn each other off
+$('#auto').onchange = e => setModes(tgt(e).checked ? { auto: true, loopOne: false } : { auto: false });
+$('#autoB').onclick = () => setModes(st.auto ? { auto: false } : { auto: true, loopOne: false });
+$('#loopB').onclick = () => setModes({ loopAll: !st.loopAll });
 $('#shufB').onclick = () => setModes({ shuf: !st.shuf });
 function srchShow(on) { $('#srch').hidden = !on; $('#srchB').setAttribute('aria-expanded', on); if (on) $('#q').focus(); else if ($in('#q').value) { $in('#q').value = ''; renderList() } }
 $('#srchB').onclick = () => srchShow($('#srch').hidden);

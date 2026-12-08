@@ -1,12 +1,14 @@
 // The player: play/pause, seeking and the seek bar, volume, speed, full screen, the controls showing
-// and hiding, timeline previews, which panel is open, and the video's own events.
-import { $, T, invoke, win, S, v, P, prog, menu, infop, hasRVFC, icon, osd, tgt, $in, up } from './core.js';
+// and hiding, timeline previews, the next and previous video card, which panel is open, and the video's
+// own events.
+import { $, T, invoke, win, S, v, P, prog, infop, hasRVFC, icon, osd, tgt, $in, up } from './core.js';
 import { st, clip, curFile, nowT } from './state.js';
 import { fmt } from '../lib/format.js';
-import { RATES, rateLabel, stepRate, seekText, seekLimit, restartsClip, shownTime, nextDisabled, mayIdle, fracAt, centreIn, spriteAt, fitBox } from '../lib/player.js';
+import { stepRate, seekText, seekLimit, restartsClip, shownTime, nextDisabled, mayIdle, fracAt, centreIn, spriteAt, fitBox } from '../lib/player.js';
 import { tipHide, tipRefresh } from './tooltip.js';
-import { load, nextIdx, prevIdx, shuffling } from './playlist.js';
-import { thWatch } from './upnext-thumbs.js';
+import { load, nextIdx, prevIdx, peekNext, shuffling } from './playlist.js';
+import { thWatch, thGet } from './upnext-thumbs.js';
+import { setUI, setOpen, setIsOpen } from './settings.js';
 import { liveInfo, renderInfo, showInfo } from './info.js';
 import { arm, step, holdStart, holdEnd } from './step.js';
 import { clipOpen, clipTick, clipGrab, clipDragTo } from './clip.js';
@@ -43,13 +45,13 @@ export function ui() {
 }
 function setBtn(id, iconId, label) { const b = $(id); b.innerHTML = icon(iconId); b.dataset.tip = label; b.setAttribute('aria-label', label); tipRefresh() }
 export function btnState() {
+  P.classList.toggle('paused', v.paused);  // shows the frame buttons
   setBtn('#play', v.paused ? 'play' : 'pause', v.paused ? 'Play' : 'Pause');
   $in('#prev').disabled = prevIdx() < 0;
   $in('#next').disabled = nextDisabled({ idx: st.idx, count: st.files.length, shuffle: shuffling(), auto: st.auto, loopAll: st.loopAll });
 }
 export function volUI() { const m = v.muted || v.volume === 0; setBtn('#mute', m ? 'voff' : 'von', m ? 'Unmute' : 'Mute'); vol.value = String(m ? 0 : v.volume); vol.style.setProperty('--v', (m ? 0 : v.volume) * 100 + '%') }
-export function menuUI() { menu.innerHTML = '<div class="mh">Playback speed</div>' + RATES.map(r => `<button data-r="${r}" class="${r === st.rate ? 'on' : ''}">${rateLabel(r)}</button>`).join(''); $('#spd').textContent = st.rate + '×' }
-function setRate(r) { st.rate = r; v.playbackRate = r; v.defaultPlaybackRate = r; S.set('rate', r); menuUI(); osd(r + '×') }
+export function setRate(r) { st.rate = r; v.playbackRate = r; v.defaultPlaybackRate = r; S.set('rate', r); setUI(); osd(r + '×') }
 export function bumpRate(d) { setRate(stepRate(st.rate, d)) }
 let fsOn = false;
 export function isFullscreen() { return fsOn }
@@ -62,13 +64,13 @@ export function fsUI() { setBtn('#fs', fsOn ? 'fsx' : 'fs', fsOn ? 'Exit full sc
 function flash(id) { const f = $('#flash'); f.innerHTML = icon(id); f.classList.remove('go'); void f.offsetWidth; f.classList.add('go') }
 /** Shows the controls, and hides them again after 2.5 s of no movement while playing. */
 let idleT;
-export function idleKick() { P.classList.remove('idle'); clearTimeout(idleT); idleT = setTimeout(() => { if (mayIdle({ paused: v.paused, scrub: st.scrub, menuOpen: menu.classList.contains('on'), clipOpen: clip.on, infoOpen: !infop.hidden })) { P.classList.add('idle'); tipHide() } }, 2500) }
+export function idleKick() { P.classList.remove('idle'); clearTimeout(idleT); idleT = setTimeout(() => { if (mayIdle({ paused: v.paused, scrub: st.scrub, menuOpen: setIsOpen(), clipOpen: clip.on, infoOpen: !infop.hidden })) { P.classList.add('idle'); tipHide() } }, 2500) }
 
-/* ---------- panels: only one of the info panel, clip box, speed menu and up next list is open ---------- */
+/* ---------- panels: only one of the info panel, clip box, settings menu and up next list is open ---------- */
 export function closeOthers(keep) {
   if (keep !== 'info' && !infop.hidden) showInfo(false);
   if (keep !== 'clip' && clip.on) clipOpen(false);
-  if (keep !== 'speed') menu.classList.remove('on');
+  if (keep !== 'settings') setOpen(false);
   if (keep !== 'side') $('#app').classList.remove('showside');
 }
 export function side(on) {
@@ -97,6 +99,23 @@ v.addEventListener('loadeddata', () => P.classList.remove('starting'));
 /* ---------- controls ---------- */
 $('#play').onclick = toggle;
 $('#prev').onclick = () => go(-1); $('#next').onclick = () => go(1);
+/* hovering next or previous video shows that video's thumbnail and the shortcut, centred over the button */
+const vcard = $('#vcard');
+function cardShow(b, d) {
+  const j = d > 0 ? peekNext() : prevIdx(), f = st.files[j];
+  if (b.disabled || !f) { vcard.classList.remove('on'); return }
+  const r = thGet(f);
+  $('#vcw').textContent = d > 0 ? 'NEXT' : 'PREVIOUS'; $('#vck').textContent = (b.dataset.key || '').toUpperCase();
+  $('#vct').innerHTML = r && r.p ? `<img src="${T.core.convertFileSrc(r.p)}" alt="">` : '';
+  vcard.classList.add('on');
+  const pr = P.getBoundingClientRect(), br = b.getBoundingClientRect();
+  vcard.style.left = centreIn(br.left + br.width / 2 - pr.left, vcard.offsetWidth / 2 + 8, pr.width) - vcard.offsetWidth / 2 + 'px';
+}
+for (const [id, d] of /** @type {[string, number][]} */ ([['#prev', -1], ['#next', 1]])) {
+  const b = $in(id);
+  b.addEventListener('pointerenter', () => cardShow(b, d));
+  for (const ev of ['pointerleave', 'pointerdown']) b.addEventListener(ev, () => vcard.classList.remove('on'));
+}
 for (const [id, dir] of /** @type {[string, number][]} */ ([['#fb', -1], ['#ff', 1]])) {
   const b = $(id);
   b.addEventListener('pointerdown', e => { if (e.button === 0) { b.setPointerCapture(e.pointerId); holdStart(dir) } });
@@ -108,12 +127,9 @@ vol.oninput = () => { v.volume = +vol.value; v.muted = +vol.value === 0; vol.sty
 $('#fs').onclick = () => fullscreen();
 $('#lst').onclick = e => { e.stopPropagation(); side() };
 $('#sclose').onclick = () => side(false);
-$('#spd').onclick = e => { e.stopPropagation(); const on = !menu.classList.contains('on'); if (on) { if (clip.busy) return; closeOthers('speed') } menu.classList.toggle('on', on) };
-menu.onclick = e => { const b = up(e, '[data-r]'); if (b) { setRate(Number(b.dataset.r)); menu.classList.remove('on') } };
-document.addEventListener('click', e => { if (!up(e, '#menu,#spd')) menu.classList.remove('on') });
 document.addEventListener('fullscreenchange', fsUI);
 // a click on the video plays or pauses (or closes the open menu or list); a double click toggles full screen
-P.addEventListener('click', e => { if (!tgt(e).isConnected || up(e, '.controls,.menu,.clipbox,.empty-state,.err,.snack,.infop,.wbar')) return; if (menu.classList.contains('on')) { menu.classList.remove('on'); return } if ($('#app').classList.contains('showside')) { side(false); return } toggle() });
+P.addEventListener('click', e => { if (!tgt(e).isConnected || up(e, '.controls,.menu,.clipbox,.empty-state,.err,.snack,.infop,.wbar')) return; if (setIsOpen()) { setOpen(false); return } if ($('#app').classList.contains('showside')) { side(false); return } toggle() });
 P.addEventListener('dblclick', e => { if (up(e, '.controls,.empty-state,.snack,.infop,.wbar')) return; fullscreen() });
 P.addEventListener('pointermove', idleKick);
 P.addEventListener('pointerleave', () => { if (!v.paused && !st.scrub) P.classList.add('idle') });
@@ -171,5 +187,5 @@ addEventListener('resize', fitVideo); // also when the screen's scale changes
 /** Sets the saved volume and draws the controls' first state. */
 export function initPlayer() {
   v.volume = S.get('vol', 1); v.muted = S.get('muted', false);
-  menuUI(); volUI(); btnState(); fsUI(); ui();
+  setUI(); volUI(); btnState(); fsUI(); ui();
 }

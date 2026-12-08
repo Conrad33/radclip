@@ -97,14 +97,45 @@ kbd{font:500 12px/1 Roboto,sans-serif;background:var(--card);border-radius:4px;p
 .vol input::-webkit-slider-runnable-track{height:4px;border-radius:2px;background:linear-gradient(to right,#fff var(--v,100%),rgba(255,255,255,.3) var(--v,100%))}
 .vol input::-webkit-slider-thumb{-webkit-appearance:none;appearance:none;width:12px;height:12px;border-radius:50%;background:#fff;margin-top:-4px;border:0}
 .vol input:focus{outline:none}
-.time{padding:0 16px;font-size:14px;font-weight:500;white-space:nowrap;font-variant-numeric:tabular-nums}
-.menu{display:none;position:absolute;right:14px;bottom:76px;background:rgba(28,28,28,.88);-webkit-backdrop-filter:blur(16px);backdrop-filter:blur(16px);border-radius:12px;padding:8px 0;min-width:170px}
+/* play on its own; the frame buttons sit either side of the time, shown while paused, clipping, or on hover or focus */
+.grp.solo{padding:0}.grp.solo .b.big{width:48px;height:48px}
+.tpill .fr{width:0;padding:0;opacity:0;overflow:hidden;transition:width .2s,opacity .2s}
+.time{padding:0 12px;font-size:14px;font-weight:500;white-space:nowrap;font-variant-numeric:tabular-nums;transition:padding .2s}
+.tpill:hover .fr,.tpill:focus-within .fr,.player.paused .tpill .fr,.player.clipping .tpill .fr{width:40px;opacity:1}
+.tpill:hover .time,.tpill:focus-within .time,.player.paused .tpill .time,.player.clipping .tpill .time{padding:0 4px}
+/* the autoplay switch: a play icon in the knob when on, pause when off */
+.b.aut{width:56px;border-radius:20px}
+.sw{position:relative;display:block;width:36px;height:14px;border-radius:7px;background:rgba(255,255,255,.3);transition:background .15s}
+.sw i{position:absolute;left:-4px;top:-3px;width:20px;height:20px;border-radius:50%;background:#bbb;display:grid;place-items:center;transition:left .15s,background .15s}
+.b.aut .sw svg{width:12px;height:12px;fill:#0f0f0f;filter:none}
+.b.aut[aria-checked=true] .sw{background:rgba(255,255,255,.55)}
+.b.aut[aria-checked=true] .sw i{left:20px;background:#fff}
+.b.aut[aria-checked=true] .off,.b.aut[aria-checked=false] .on{display:none}
+/* the next and previous video card: the video's thumbnail and the shortcut */
+.vcard{position:absolute;bottom:90px;left:0;z-index:6;width:260px;padding:12px;border-radius:12px;background:rgba(28,28,28,.92);-webkit-backdrop-filter:blur(16px);backdrop-filter:blur(16px);display:none;flex-direction:column;align-items:center;gap:10px;pointer-events:none;text-shadow:none}
+.vcard.on{display:flex}
+.vch{display:flex;gap:10px;font-size:13px;font-weight:500;letter-spacing:.04em}.vch span{color:var(--mute)}
+.vct{width:236px;aspect-ratio:16/9;border-radius:8px;background:var(--card2);overflow:hidden}
+.vct img{width:100%;height:100%;object-fit:cover;display:block}
+/* the settings menu: rows that open a list (speed, audio) or switch (loop) */
+.menu{display:none;position:absolute;right:14px;bottom:90px;z-index:6;background:rgba(28,28,28,.92);-webkit-backdrop-filter:blur(16px);backdrop-filter:blur(16px);border-radius:12px;padding:8px 0;min-width:250px;text-shadow:none}
 .menu.on{display:block}
-.menu .mh{padding:6px 16px 8px;color:var(--mute);font-size:13px}
-.menu button{display:block;width:100%;text-align:left;padding:9px 16px 9px 36px;font-size:14px;position:relative}
-.menu button:hover{background:rgba(255,255,255,.1)}
+.menu button{display:flex;align-items:center;gap:12px;width:100%;text-align:left;padding:0 16px 0 36px;height:36px;font-size:14px;position:relative}
+.menu button:hover,.menu button:focus-visible{background:rgba(255,255,255,.1);outline:none}
 .menu button.on::before{content:"";position:absolute;left:14px;top:50%;width:8px;height:8px;margin-top:-4px;border-radius:50%;background:var(--red)}
-@media(max-width:700px){.time{display:none}}
+.menu .mrow{padding-left:16px;height:40px}
+.menu .ml{flex:1}.menu .mv{color:var(--mute)}
+.menu svg{width:20px;height:20px;flex:none}
+.menu .mrow>svg{fill:var(--mute);margin-right:-6px}
+.menu .mback{padding-left:10px;height:40px;font-weight:500;gap:8px}
+.menu .msep{height:1px;margin:4px 0;background:rgba(255,255,255,.12)}
+.menu .mchk svg{position:absolute;left:10px;top:50%;margin-top:-10px;visibility:hidden}
+.menu .mchk[aria-checked=true] svg{visibility:visible}
+.menu .msw{position:relative;width:36px;height:14px;border-radius:7px;background:rgba(255,255,255,.3)}
+.menu .msw::after{content:"";position:absolute;left:-4px;top:-3px;width:20px;height:20px;border-radius:50%;background:#bbb;transition:left .15s}
+.menu [aria-checked=true] .msw{background:rgba(255,255,255,.55)}
+.menu [aria-checked=true] .msw::after{left:20px;background:#fff}
+@media(max-width:700px){.time{display:none}.tpill .fr{width:40px;opacity:1}}
 @media(max-width:520px){.vol input{display:none}.row{gap:4px}}
 .ytip{position:fixed;left:0;top:0;z-index:1100;display:flex;align-items:center;gap:8px;padding:6px 10px;border-radius:8px;background:#3a3a3a;box-shadow:0 6px 20px rgba(0,0,0,.5),inset 0 0 0 1px rgba(255,255,255,.08);font-size:13px;font-weight:500;white-space:nowrap;pointer-events:none;opacity:0;transition:opacity .1s}
 .ytip.on{opacity:1}

@@ -27,7 +27,9 @@ test/ui/*.spec.mjs         Playwright smoke tests: the page in headless Edge wit
 | `core.js` | Tauri handles (`invoke`, `win`, `T`), `$`, saved settings `S`, shared elements (`v` the video, `P` the player…), `osd()`, `fail()`, `icon()` |
 | `state.js` | `st`, the shared playback and list state, and `clip`, the clip panel's state; `curFile()`, `nowT()` |
 | `errors.js` | tells the app the page loaded; reports uncaught errors. Imported first |
-| `player.js` | play/pause, seeking, the seek bar and its previews, controls, volume, speed, full screen, idle hiding, fitting the video to whole pixels |
+| `player.js` | play/pause, seeking, the seek bar and its previews, controls, the next/previous video card, volume, speed, full screen, idle hiding, fitting the video to whole pixels |
+| `settings.js` | the settings menu (gear): speed, audio tracks, loop this video |
+| `audio.js` | which audio tracks play (the Audio setting, or the clip panel's while open); several at once through hidden synced players |
 | `playlist.js` | opening a file or folder, the Up next list, sort, search, loop/shuffle modes, `load()` |
 | `upnext-thumbs.js` | Up next thumbnails |
 | `info.js` | the Video info panel, frame times and frame counting |

@@ -11,6 +11,8 @@ import './ui/tooltip.js';
 import './ui/info.js';
 import './ui/step.js';
 import './ui/clip.js';
+import './ui/audio.js';
+import './ui/settings.js';
 import './ui/menus.js';
 import './ui/keys.js';
 

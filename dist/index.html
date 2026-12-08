@@ -24,6 +24,7 @@
   <symbol id="i-search" viewBox="0 0 24 24"><path d="M15.5 14h-.79l-.28-.27A6.47 6.47 0 0 0 16 9.5 6.5 6.5 0 1 0 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z"/></symbol>
   <symbol id="i-sort" viewBox="0 0 24 24"><path d="M3 18h6v-2H3v2zM3 6v2h18V6H3zm0 7h12v-2H3v2z"/></symbol>
   <symbol id="i-cut" viewBox="0 0 24 24"><path d="M9.64 7.64c.23-.5.36-1.05.36-1.64 0-2.21-1.79-4-4-4S2 3.79 2 6s1.79 4 4 4c.59 0 1.14-.13 1.64-.36L10 12l-2.36 2.36C7.14 14.13 6.59 14 6 14c-2.21 0-4 1.79-4 4s1.79 4 4 4 4-1.79 4-4c0-.59-.13-1.14-.36-1.64L12 14l7 7h3v-1L9.64 7.64zM6 8c-1.1 0-2-.89-2-2s.9-2 2-2 2 .89 2 2-.9 2-2 2zm0 12c-1.1 0-2-.89-2-2s.9-2 2-2 2 .89 2 2-.9 2-2 2zm6-7.5c-.28 0-.5-.22-.5-.5s.22-.5.5-.5.5.22.5.5-.22.5-.5.5zM19 3l-6 6 2 2 7-7V3z"/></symbol>
+  <symbol id="i-gear" viewBox="0 0 24 24"><path d="M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58a.49.49 0 0 0 .12-.61l-1.92-3.32a.49.49 0 0 0-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54a.48.48 0 0 0-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96a.49.49 0 0 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58a.49.49 0 0 0-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61l-2.01-1.58zM12 15.6A3.6 3.6 0 1 1 12 8.4a3.6 3.6 0 0 1 0 7.2z"/></symbol>
   <symbol id="i-check" viewBox="0 0 24 24"><path d="M9 16.17 4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z"/></symbol>
   <symbol id="i-hp" viewBox="0 0 24 24"><path d="M12 1c-4.97 0-9 4.03-9 9v7c0 1.66 1.34 3 3 3h3v-8H5v-2c0-3.87 3.13-7 7-7s7 3.13 7 7v2h-4v8h3c1.66 0 3-1.34 3-3v-7c0-4.97-4.03-9-9-9z"/></symbol>
   <symbol id="i-down" viewBox="0 0 24 24"><path d="M7 10l5 5 5-5z"/></symbol>
@@ -91,27 +92,31 @@
         <div class="tip" id="tip">0:00</div>
       </div>
       <div class="row">
-        <div class="grp">
-          <button class="b" id="prev" data-tip="Previous" data-key="P" aria-label="Previous"><svg><use href="#i-prev"/></svg></button>
+        <div class="grp solo">
           <button class="b big" id="play" data-tip="Play" data-key="K" aria-label="Play"><svg><use href="#i-play"/></svg></button>
-          <button class="b" id="next" data-tip="Next" data-key="N" aria-label="Next"><svg><use href="#i-next"/></svg></button>
         </div>
         <div class="grp">
-          <button class="b" id="fb" data-tip="Previous frame" data-key="," aria-label="Previous frame"><svg><use href="#i-fb"/></svg></button>
-          <button class="b" id="ff" data-tip="Next frame" data-key="." aria-label="Next frame"><svg><use href="#i-ff"/></svg></button>
+          <button class="b" id="prev" data-key="Shift+P" aria-label="Previous video"><svg><use href="#i-prev"/></svg></button>
+          <button class="b" id="next" data-key="Shift+N" aria-label="Next video"><svg><use href="#i-next"/></svg></button>
         </div>
         <div class="grp vol"><button class="b" id="mute" data-tip="Mute" data-key="M" aria-label="Mute"><svg><use href="#i-von"/></svg></button><input type="range" id="vol" min="0" max="1" step="0.01" aria-label="Volume"></div>
-        <div class="grp time" id="time">0:00 / 0:00</div>
+        <div class="grp tpill" id="tpill">
+          <button class="b fr" id="fb" data-tip="Previous frame" data-key="," aria-label="Previous frame"><svg><use href="#i-fb"/></svg></button>
+          <span class="time" id="time">0:00 / 0:00</span>
+          <button class="b fr" id="ff" data-tip="Next frame" data-key="." aria-label="Next frame"><svg><use href="#i-ff"/></svg></button>
+        </div>
         <span class="grow"></span>
         <div class="grp">
+          <button class="b aut" id="autoB" role="switch" aria-checked="false" data-tip="Autoplay is off" aria-label="Autoplay"><span class="sw"><i><svg viewBox="0 0 24 24" aria-hidden="true"><path class="on" d="M8 5v14l11-7z"/><path class="off" d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/></svg></i></span></button>
+          <button class="b" id="set" data-tip="Settings" aria-label="Settings" aria-haspopup="menu" aria-expanded="false"><svg><use href="#i-gear"/></svg></button>
           <button class="b" id="clipb" data-tip="Clip" data-key="C" aria-label="Clip"><svg><use href="#i-cut"/></svg></button>
           <button class="b" id="inf" data-tip="Video info" data-key="I" aria-label="Video info"><svg><use href="#i-info"/></svg></button>
-          <button class="b txt" id="spd" data-tip="Playback speed" data-key="" aria-label="Playback speed">1×</button>
           <button class="b" id="lst" data-tip="Up next" data-key="" aria-label="Up next"><svg><use href="#i-list"/></svg></button>
           <button class="b" id="fs" data-tip="Full screen" data-key="F" aria-label="Full screen"><svg><use href="#i-fs"/></svg></button>
         </div>
       </div>
-      <div class="menu" id="menu"></div>
+      <div class="vcard" id="vcard" aria-hidden="true"><div class="vch"><span id="vcw">NEXT</span><b id="vck">SHIFT+N</b></div><div class="vct" id="vct"></div></div>
+      <div class="menu" id="menu" role="menu" aria-label="Settings"></div>
       <div class="clipbox" id="clipbox" hidden>
         <div class="cbh"><span id="cbtitle">Clip</span><span id="crng"></span></div>
         <div class="cbform" id="cbform">
