@@ -109,3 +109,33 @@ fn search_narrows_up_next_and_enter_plays_the_first() {
     h.key_press(egui::Key::Enter);
     until(&mut h, "bravo", |a| a.cur().is_some_and(|f| f.name == "bravo.mp4") && a.ready());
 }
+
+#[test]
+fn the_wheel_over_the_volume_control_changes_it() {
+    let mut h = opened("alpha.mp4");
+    // a clip with no sound, so a volume above zero is still silent
+    h.state_mut().set_volume(0.5, false);
+    h.run_steps(2);
+    let at = h.get_by_label("Mute").rect().center();
+    let wheel = |h: &mut Harness<'_, App>, lines: f32| {
+        h.event(egui::Event::PointerMoved(at));
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta: egui::vec2(0.0, lines),
+            phase: egui::TouchPhase::Move,
+            modifiers: egui::Modifiers::NONE,
+            source: egui::MouseWheelSource::Wheel,
+        });
+        h.run_steps(2);
+    };
+    // one notch up, then two down
+    wheel(&mut h, 3.0);
+    assert!((h.state().volume - 0.55).abs() < 1e-9, "{}", h.state().volume);
+    wheel(&mut h, -6.0);
+    assert!((h.state().volume - 0.45).abs() < 1e-9, "{}", h.state().volume);
+    // half a notch does nothing until the other half comes
+    wheel(&mut h, 1.5);
+    assert!((h.state().volume - 0.45).abs() < 1e-9);
+    wheel(&mut h, 1.5);
+    assert!((h.state().volume - 0.5).abs() < 1e-9, "{}", h.state().volume);
+}
