@@ -863,6 +863,22 @@ T.event.listen('clip-progress',e=>{
 });
 new ResizeObserver(clipDraw).observe(prog);
 
+/* The video's box: fitted like object-fit:contain, but on whole screen pixels. Left to the browser,
+   a fitted video can start part way into a pixel, which Windows' video overlay and Chromium's own
+   drawing round differently, so the picture moved a pixel whenever the controls showed or hid. */
+function fitVideo(){
+  const vw=v.videoWidth,vh=v.videoHeight;
+  if(!vw||!vh){v.removeAttribute('style');return}
+  const r=P.getBoundingClientRect(),d=devicePixelRatio||1;
+  const k=Math.min(r.width/vw,r.height/vh),w=Math.round(vw*k*d),h=Math.round(vh*k*d);
+  // rounded from the window's corner, which sits on a whole pixel, not the player's
+  const x=Math.round(r.left*d+(r.width*d-w)/2)/d-r.left,y=Math.round(r.top*d+(r.height*d-h)/2)/d-r.top;
+  Object.assign(v.style,{inset:'auto',left:x+'px',top:y+'px',width:w/d+'px',height:h/d+'px',objectFit:'fill'});
+}
+new ResizeObserver(fitVideo).observe(P);
+v.addEventListener('loadedmetadata',fitVideo);v.addEventListener('resize',fitVideo);
+addEventListener('resize',fitVideo); // also when the screen's scale changes
+
 /* ---------- about and updates ----------
    At most once every 20 hours (if allowed), ask GitHub for the latest release. A newer one shows the
    "Update available" pill; installing downloads it, checks its signature and restarts into it. */
