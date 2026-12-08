@@ -9,7 +9,7 @@ export default [
     languageOptions: { sourceType: 'module', globals: globals.browser },
   },
   {
-    files: ['test/**/*.js', 'eslint.config.js'],
+    files: ['test/**/*.js', 'tools/**/*.mjs', 'eslint.config.js'],
     languageOptions: { sourceType: 'module', globals: globals.node },
   },
   {
