@@ -1,11 +1,11 @@
 // Makes the README screenshots (docs/player.png and docs/clip.png) from the page, so they can be
 // made again after the UI changes or to show another video:
 //
-//   npm run screenshots -- <folder of videos> [--video name] [--at seconds] [--out docs]
+//   npm run screenshots -- <folder of videos> [--video name] [--at seconds] [--clip-at seconds] [--out docs]
 //
 // It starts the page server (tools/page-server.mjs) and a headless, muted Edge, opens the video,
 // pauses at --at (default: a third of the way in) and captures the player, then opens the clip panel
-// with the next few seconds selected and a 20 MB limit and captures that. Nothing shows on screen or
+// with up to 10 seconds from --clip-at (default: --at) selected and a 20 MB limit and captures that. Nothing shows on screen or
 // plays sound. --video picks a file from the folder (default: the first). Shots are 1280×720.
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -15,8 +15,8 @@ import { fileURLToPath } from 'node:url';
 
 const args = process.argv.slice(2);
 const opt = (n, d) => { const i = args.indexOf(n); return i >= 0 ? args[i + 1] : d };
-const folder = args.find((a, i) => !a.startsWith('--') && !['--video', '--at', '--out'].includes(args[i - 1]));
-if (!folder) { console.error('usage: npm run screenshots -- <folder of videos> [--video name] [--at seconds] [--out docs]'); process.exit(1) }
+const folder = args.find((a, i) => !a.startsWith('--') && !['--video', '--at', '--clip-at', '--out'].includes(args[i - 1]));
+if (!folder) { console.error('usage: npm run screenshots -- <folder of videos> [--video name] [--at seconds] [--clip-at seconds] [--out docs]'); process.exit(1) }
 const here = path.dirname(fileURLToPath(import.meta.url));
 const out = path.resolve(opt('--out', path.join(here, '..', 'docs')));
 const W = 1280, H = 720;
@@ -132,17 +132,19 @@ await seek(t0);
 await hover();
 await shot(cdp, 'player.png');
 
-// the clip panel: the next few seconds selected, a 20 MB limit, shown on a frame inside the clip
-const len = Math.min(10, (info.dur - t0) * 0.8);
+// the clip panel: up to 10 seconds selected, a 20 MB limit, shown on a frame inside the clip
+const c0 = opt('--clip-at', null) != null ? Math.min(+opt('--clip-at'), info.dur) : t0;
+const len = Math.min(10, (info.dur - c0) * 0.8);
+await seek(c0);
 await cdp.run(`(async () => {
   const { clipOpen, clipSet } = await import('/js/ui/clip.js');
   clipOpen(true);
   const m = document.querySelector('#cmb'); m.value = '20'; m.dispatchEvent(new Event('input', { bubbles: true }));
   clipSet('s');
 })()`);
-await seek(t0 + len);
+await seek(c0 + len);
 await cdp.run(`import('/js/ui/clip.js').then(m => m.clipSet('e'))`);
-await seek(t0 + len / 2);
+await seek(c0 + len / 2);
 await cdp.run(`document.activeElement && document.activeElement.blur(); document.querySelector('#osd').classList.remove('on')`);
 await hover();
 await shot(cdp, 'clip.png');
