@@ -1,6 +1,6 @@
 // About: the version (and for test builds where they came from), update checks and installs, crash
 // report consent, and Diagnostics (encoders, thumbnail cache).
-import { $, invoke, S, fail } from './core.js';
+import { $, invoke, S, fail, tgt, $in, up } from './core.js';
 import { clip } from './state.js';
 import { esc, mbStr, verNewer } from '../lib/format.js';
 import { diagRows } from '../lib/clip.js';
@@ -12,7 +12,7 @@ import { setReporting } from './recovery.js';
 /* ---------- updates ----------
    At most once every 20 hours (if allowed), ask GitHub for the latest release. A newer one shows the
    "Update available" pill; installing downloads it, checks its signature and restarts into it. */
-let appVer = '', upd = null, updBusy = false;
+let appVer = '', upd = /** @type {UpdateInfo | null} */ (null), updBusy = false;
 function updStat(a, b) { $('#astat').textContent = a || ''; $('#astat2').textContent = b || '' }
 function updShow() {
   $('#wupd').hidden = !upd;
@@ -22,39 +22,39 @@ function updShow() {
 }
 async function updCheck(manual) {
   if (updBusy) return; updBusy = true;
-  if (manual) { updStat('Checking…', ''); $('#acheck').disabled = true }
+  if (manual) { updStat('Checking…', ''); $in('#acheck').disabled = true }
   try {
     const r = await invoke('check_update');
     S.set('updChecked', Date.now());
     upd = r && verNewer(r.version, appVer) ? r : null; S.set('updFound', upd);
     if (manual && !upd) updStat('You have the latest version', '');
   } catch (e) { if (manual) updStat('Couldn\'t check for updates', String(e).split('\n')[0].slice(0, 120)) }
-  finally { updBusy = false; $('#acheck').disabled = false; updShow() }
+  finally { updBusy = false; $in('#acheck').disabled = false; updShow() }
 }
 async function updInstall() {
-  if (!upd || updBusy) return; updBusy = true; $('#acheck').disabled = true; updStat('Downloading…', `Version ${upd.version}`);
+  if (!upd || updBusy) return; updBusy = true; $in('#acheck').disabled = true; updStat('Downloading…', `Version ${upd.version}`);
   try { await invoke('install_update', { info: upd }); updStat('Installing…', 'RadClip will restart') }
-  catch (e) { updBusy = false; $('#acheck').disabled = false; updStat('Update failed', String(e).split('\n')[0].slice(0, 140)) }
+  catch (e) { updBusy = false; $in('#acheck').disabled = false; updStat('Update failed', String(e).split('\n')[0].slice(0, 140)) }
 }
 
 /* ---------- the About box ---------- */
 export function aboutOpen(on) {
   $('#about').hidden = !on; diagShow(false);
-  if (on) { closeOthers('about'); $('#aauto').checked = S.get('autoUpdate', true) !== false; invoke('reporting').then(c => { $('#areport').checked = c === 'on' }).catch(() => {}); if (!updBusy) { updStat('', ''); updShow() } }
+  if (on) { closeOthers('about'); $in('#aauto').checked = S.get('autoUpdate', true) !== false; invoke('reporting').then(c => { $in('#areport').checked = c === 'on' }).catch(() => {}); if (!updBusy) { updStat('', ''); updShow() } }
 }
 export function aboutIsOpen() { return !$('#about').hidden }
 $('#wupd').onclick = () => aboutOpen(true);
 $('#abx').onclick = () => aboutOpen(false);
-$('#about').addEventListener('click', e => { if (e.target.id === 'about') aboutOpen(false) });
+$('#about').addEventListener('click', e => { if (tgt(e).id === 'about') aboutOpen(false) });
 $('#about').addEventListener('keydown', e => { if (e.key === 'Escape') { e.stopPropagation(); aboutOpen(false) } });
-$('#aauto').onchange = e => S.set('autoUpdate', e.target.checked);
-$('#areport').onchange = e => setReporting(e.target.checked);
+$('#aauto').onchange = e => S.set('autoUpdate', tgt(e).checked);
+$('#areport').onchange = e => setReporting(tgt(e).checked);
 $('#acheck').onclick = () => upd ? updInstall() : updCheck(true);
 $('#agh').onclick = () => invoke('open_external', { what: 'github' }).catch(fail);
 $('#alic').onclick = () => invoke('open_external', { what: 'notices' }).catch(fail);
 
 /* ---------- Diagnostics ---------- */
-let diagCache = null;
+let diagCache = /** @type {CacheInfo | null} */ (null);
 const diagBad = e => !e.ffmpeg || diagRows(e).some(x => x[2] === 'warn');
 /** Turns the Diagnostics link amber when an encoder failed its test. */
 export function diagLink() { $('#adg').classList.toggle('warn', !!clip.enc && diagBad(clip.enc)) }
@@ -79,7 +79,7 @@ function diagShow(on) {
   invoke('cache_info').then(c => { diagCache = c; diagRender() }).catch(() => {});
 }
 function diagText() {
-  const e = clip.enc || {}, c = diagCache, L = [`RadClip ${build ? buildText(build) : appVer}`.trim(), `ffmpeg: ${e.ffmpeg ? e.version : 'missing'}`];
+  const e = clip.enc || /** @type {Partial<Encoders>} */ ({}), c = diagCache, L = [`RadClip ${build ? buildText(build) : appVer}`.trim(), `ffmpeg: ${e.ffmpeg ? e.version : 'missing'}`];
   if (e.ffmpeg) {
     for (const x of diagRows(e)) L.push(`${x[0]}: ${x[1]}${x[3] ? ' (' + x[3] + ')' : ''}`);
     for (const t of e.tests || []) L.push(`  ${t.name}: ${t.status}${t.error ? ' - ' + t.error : ''}`);
@@ -90,15 +90,15 @@ function diagText() {
 $('#adg').onclick = () => diagShow(true);
 $('#adback').onclick = () => diagShow(false);
 $('#adcopy').onclick = () => navigator.clipboard.writeText(diagText()).then(() => { const b = $('#adcopy'); b.textContent = '✓ Copied'; setTimeout(() => b.textContent = 'Copy details', 2000) }, fail);
-$('#adrows').addEventListener('click', e => { if (e.target.closest('#adopen')) invoke('open_cache_folder').catch(fail) });
+$('#adrows').addEventListener('click', e => { if (up(e, '#adopen')) invoke('open_cache_folder').catch(fail) });
 
 /* ---------- the build ----------
    The version in About, and for test builds where they came from; each part opens its page on GitHub.
    The title bar's badge marks a build that isn't a release. */
-let build = null;
+let build = /** @type {BuildInfo | null} */ (null);
 const openBuild = what => invoke('open_external', { what }).catch(fail);
-$('#aver').addEventListener('click', e => { const a = e.target.closest('[data-open]'); if (a) openBuild(a.dataset.open) });
-$('#wbuild').onclick = e => { if (e.currentTarget.dataset.open) openBuild(e.currentTarget.dataset.open) };
+$('#aver').addEventListener('click', e => { const a = up(e, '[data-open]'); if (a && a.dataset.open) openBuild(a.dataset.open) });
+$('#wbuild').onclick = () => { const o = $('#wbuild').dataset.open; if (o) openBuild(o) };
 
 /** At startup: the build label, a saved update, an update check if one is due, and (after a few
     seconds) the encoder tests, so the Diagnostics link can turn amber. */

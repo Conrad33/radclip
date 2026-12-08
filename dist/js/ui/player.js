@@ -1,6 +1,6 @@
 // The player: play/pause, seeking and the seek bar, volume, speed, full screen, the controls showing
 // and hiding, timeline previews, which panel is open, and the video's own events.
-import { $, T, invoke, win, S, v, P, prog, menu, infop, hasRVFC, icon, osd } from './core.js';
+import { $, T, invoke, win, S, v, P, prog, menu, infop, hasRVFC, icon, osd, tgt, $in, up } from './core.js';
 import { st, clip, curFile, nowT } from './state.js';
 import { fmt } from '../lib/format.js';
 import { tipHide, tipRefresh } from './tooltip.js';
@@ -10,7 +10,7 @@ import { liveInfo, renderInfo, showInfo } from './info.js';
 import { arm, step, holdStart, holdEnd } from './step.js';
 import { clipOpen, clipTick, clipGrab, clipDragTo } from './clip.js';
 
-const played = $('#played'), hov = $('#hov'), knob = $('#knob'), tip = $('#tip'), timeEl = $('#time'), vol = $('#vol');
+const played = $('#played'), hov = $('#hov'), knob = $('#knob'), tip = $('#tip'), timeEl = $('#time'), vol = $in('#vol');
 const RATES = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2];
 
 /* ---------- transport ---------- */
@@ -47,10 +47,10 @@ function setBtn(id, iconId, label) { const b = $(id); b.innerHTML = icon(iconId)
 export function btnState() {
   setBtn('#play', v.paused ? 'play' : 'pause', v.paused ? 'Play' : 'Pause');
   const { files, idx, auto, loopAll } = st;
-  $('#prev').disabled = prevIdx() < 0;
-  $('#next').disabled = idx < 0 || (!shuffling() && idx >= files.length - 1 && !(auto && loopAll)) || (shuffling() && files.length < 2 && !loopAll);
+  $in('#prev').disabled = prevIdx() < 0;
+  $in('#next').disabled = idx < 0 || (!shuffling() && idx >= files.length - 1 && !(auto && loopAll)) || (shuffling() && files.length < 2 && !loopAll);
 }
-export function volUI() { const m = v.muted || v.volume === 0; setBtn('#mute', m ? 'voff' : 'von', m ? 'Unmute' : 'Mute'); vol.value = m ? 0 : v.volume; vol.style.setProperty('--v', (m ? 0 : v.volume) * 100 + '%') }
+export function volUI() { const m = v.muted || v.volume === 0; setBtn('#mute', m ? 'voff' : 'von', m ? 'Unmute' : 'Mute'); vol.value = String(m ? 0 : v.volume); vol.style.setProperty('--v', (m ? 0 : v.volume) * 100 + '%') }
 export function menuUI() { menu.innerHTML = '<div class="mh">Playback speed</div>' + RATES.map(r => `<button data-r="${r}" class="${r === st.rate ? 'on' : ''}">${r === 1 ? 'Normal' : r + '×'}</button>`).join(''); $('#spd').textContent = st.rate + '×' }
 function setRate(r) { st.rate = r; v.playbackRate = r; v.defaultPlaybackRate = r; S.set('rate', r); menuUI(); osd(r + '×') }
 export function bumpRate(d) { const i = RATES.indexOf(st.rate); const j = Math.max(0, Math.min(RATES.length - 1, (i < 0 ? 3 : i) + d)); setRate(RATES[j]) }
@@ -100,24 +100,24 @@ v.addEventListener('loadeddata', () => P.classList.remove('starting'));
 /* ---------- controls ---------- */
 $('#play').onclick = toggle;
 $('#prev').onclick = () => go(-1); $('#next').onclick = () => go(1);
-for (const [id, dir] of [['#fb', -1], ['#ff', 1]]) {
+for (const [id, dir] of /** @type {[string, number][]} */ ([['#fb', -1], ['#ff', 1]])) {
   const b = $(id);
   b.addEventListener('pointerdown', e => { if (e.button === 0) { b.setPointerCapture(e.pointerId); holdStart(dir) } });
   for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture']) b.addEventListener(ev, holdEnd);
   b.onclick = e => { if (e.detail === 0) step(dir) };  // Enter/Space on the focused button
 }
 $('#mute').onclick = () => { v.muted = !v.muted; if (!v.muted && v.volume === 0) v.volume = .5 };
-vol.oninput = () => { v.volume = +vol.value; v.muted = +vol.value === 0; vol.style.setProperty('--v', vol.value * 100 + '%') };
+vol.oninput = () => { v.volume = +vol.value; v.muted = +vol.value === 0; vol.style.setProperty('--v', +vol.value * 100 + '%') };
 $('#fs').onclick = () => fullscreen();
 $('#lst').onclick = e => { e.stopPropagation(); side() };
 $('#sclose').onclick = () => side(false);
 $('#spd').onclick = e => { e.stopPropagation(); const on = !menu.classList.contains('on'); if (on) { if (clip.busy) return; closeOthers('speed') } menu.classList.toggle('on', on) };
-menu.onclick = e => { const b = e.target.closest('[data-r]'); if (b) { setRate(+b.dataset.r); menu.classList.remove('on') } };
-document.addEventListener('click', e => { if (!e.target.closest('#menu,#spd')) menu.classList.remove('on') });
+menu.onclick = e => { const b = up(e, '[data-r]'); if (b) { setRate(Number(b.dataset.r)); menu.classList.remove('on') } };
+document.addEventListener('click', e => { if (!up(e, '#menu,#spd')) menu.classList.remove('on') });
 document.addEventListener('fullscreenchange', fsUI);
 // a click on the video plays or pauses (or closes the open menu or list); a double click toggles full screen
-P.addEventListener('click', e => { if (!e.target.isConnected || e.target.closest('.controls,.menu,.clipbox,.empty-state,.err,.snack,.infop,.wbar')) return; if (menu.classList.contains('on')) { menu.classList.remove('on'); return } if ($('#app').classList.contains('showside')) { side(false); return } toggle() });
-P.addEventListener('dblclick', e => { if (e.target.closest('.controls,.empty-state,.snack,.infop,.wbar')) return; fullscreen() });
+P.addEventListener('click', e => { if (!tgt(e).isConnected || up(e, '.controls,.menu,.clipbox,.empty-state,.err,.snack,.infop,.wbar')) return; if (menu.classList.contains('on')) { menu.classList.remove('on'); return } if ($('#app').classList.contains('showside')) { side(false); return } toggle() });
+P.addEventListener('dblclick', e => { if (up(e, '.controls,.empty-state,.snack,.infop,.wbar')) return; fullscreen() });
 P.addEventListener('pointermove', idleKick);
 P.addEventListener('pointerleave', () => { if (!v.paused && !st.scrub) P.classList.add('idle') });
 
@@ -138,7 +138,7 @@ prog.addEventListener('pointerup', endScrub); prog.addEventListener('pointercanc
 prog.addEventListener('pointerleave', () => { if (!st.scrub) hov.style.width = '0' });
 
 /* ---------- timeline previews (a sprite sheet the app makes per video) ---------- */
-const thumb = $('#thumb'); let th = null;
+const thumb = $('#thumb'); let th = /** @type {(Thumbs & { file: string }) | null} */ (null);
 function thumbAt(f, W) {
   if (!th || !curFile() || th.file !== curFile().path) { thumb.classList.remove('ready'); return }
   const i = Math.min(th.count - 1, Math.floor(f * (v.duration || 0) / th.interval));

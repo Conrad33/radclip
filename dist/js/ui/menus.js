@@ -1,6 +1,6 @@
 // The app's own right-click menus (for the video, the up next list and text boxes), and copying or
 // saving the frame on screen.
-import { $, invoke, v, P, osd, fail, copyText } from './core.js';
+import { $, invoke, v, P, osd, fail, copyText, tgt, up } from './core.js';
 import { st, curFile, nowT } from './state.js';
 import { stamp, dirOf, esc } from '../lib/format.js';
 import { load, setModes } from './playlist.js';
@@ -18,21 +18,21 @@ function ctxOpen(x, y, items) {
   const w = ctx.offsetWidth, h = ctx.offsetHeight;
   ctx.style.left = Math.max(4, Math.min(x, innerWidth - w - 4)) + 'px';
   ctx.style.top = Math.max(4, y + h > innerHeight - 4 ? y - h : y) + 'px';
-  const first = ctx.querySelector('button:not([disabled])'); if (first) first.focus({ preventScroll: true });
+  const first = /** @type {HTMLButtonElement | null} */ (ctx.querySelector('button:not([disabled])')); if (first) first.focus({ preventScroll: true });
 }
-ctx.addEventListener('click', e => { const b = e.target.closest('[data-i]'); if (!b || b.disabled) return; const it = ctxItems[+b.dataset.i]; ctxClose(); if (it && it.run) it.run() });
+ctx.addEventListener('click', e => { const b = /** @type {HTMLButtonElement | null} */ (up(e, '[data-i]')); if (!b || b.disabled) return; const it = ctxItems[Number(b.dataset.i)]; ctxClose(); if (it && it.run) it.run() });
 ctx.addEventListener('keydown', e => {
-  const bs = [...ctx.querySelectorAll('button:not([disabled])')], i = bs.indexOf(document.activeElement);
+  const bs = [.../** @type {NodeListOf<HTMLButtonElement>} */ (ctx.querySelectorAll('button:not([disabled])'))], i = bs.indexOf(/** @type {HTMLButtonElement} */ (document.activeElement));
   if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); e.stopPropagation(); const n = bs[(i + (e.key === 'ArrowDown' ? 1 : -1) + bs.length) % bs.length]; if (n) n.focus() }
   else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); ctxClose() }
 });
-addEventListener('pointerdown', e => { if (!e.target.closest('#ctx')) ctxClose() }, true);
+addEventListener('pointerdown', e => { if (!up(e, '#ctx')) ctxClose() }, true);
 addEventListener('blur', ctxClose); addEventListener('resize', ctxClose);
 
 /* ---------- frames ---------- */
 function frameCanvas() {
   const c = document.createElement('canvas'); c.width = v.videoWidth; c.height = v.videoHeight;
-  c.getContext('2d').drawImage(v, 0, 0); return c;
+  /** @type {CanvasRenderingContext2D} */ (c.getContext('2d')).drawImage(v, 0, 0); return c;
 }
 function copyFrame() {
   if (!v.videoWidth) return;
@@ -71,13 +71,13 @@ const fileItems = f => [
 ];
 addEventListener('contextmenu', e => {
   e.preventDefault();
-  const t = e.target, x = e.clientX, y = e.clientY;
+  const t = tgt(e), x = e.clientX, y = e.clientY;
   const input = t.closest('input[type=text],input[type=search],textarea');
   if (input) return textMenu(input, x, y);
-  const li = t.closest('.it[data-i]');
+  const li = /** @type {HTMLElement | null} */ (t.closest('.it[data-i]'));
   if (li) {
-    const f = st.files[+li.dataset.i]; if (!f) return;
-    return ctxOpen(x, y, [{ label: 'Play', run: () => load(+li.dataset.i) }, '-', ...fileItems(f)]);
+    const f = st.files[Number(li.dataset.i)]; if (!f) return;
+    return ctxOpen(x, y, [{ label: 'Play', run: () => load(Number(li.dataset.i)) }, '-', ...fileItems(f)]);
   }
   if (!P.contains(t) || t.closest('.controls,.clipbox,.infop,.wbar')) return ctxClose();
   if (st.idx < 0) return ctxOpen(x, y, [

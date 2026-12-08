@@ -1,5 +1,5 @@
 // Keyboard shortcuts. Buttons show theirs in their tooltip (data-key in index.html); keep the two in step.
-import { $, v, menu, infop, osd } from './core.js';
+import { $, v, menu, infop, osd, tgt } from './core.js';
 import { clip } from './state.js';
 import { toggle, seekBy, seekTo, go, bumpRate, fullscreen, isFullscreen, idleKick, side } from './player.js';
 import { holdStart, holdEnd, heldDir } from './step.js';
@@ -9,7 +9,7 @@ import { aboutOpen, aboutIsOpen } from './about.js';
 import { smenu } from './playlist.js';
 
 // a mouse click shouldn't leave a button focused, or Space would press it again instead of playing
-addEventListener('pointerup', e => { if (e.pointerType !== 'mouse') return; const b = document.activeElement; if (b && b.matches('.controls button,.wb,.side button,.clipbox button,.clipbox input[type=checkbox]')) b.blur() });
+addEventListener('pointerup', e => { if (e.pointerType !== 'mouse') return; const b = /** @type {HTMLElement | null} */ (document.activeElement); if (b && b.matches('.controls button,.wb,.side button,.clipbox button,.clipbox input[type=checkbox]')) b.blur() });
 document.addEventListener('keyup', e => { if ((e.key === ',' && heldDir() < 0) || (e.key === '.' && heldDir() > 0)) holdEnd() });
 
 /** Escape closes the topmost open thing; returns false if nothing was open. */
@@ -28,7 +28,7 @@ function volume(d) { if (d > 0) v.muted = false; v.volume = Math.min(1, Math.max
 
 document.addEventListener('keydown', e => {
   if (e.ctrlKey || e.metaKey || e.altKey) return;
-  const tg = e.target;
+  const tg = tgt(e);
   if (tg.matches('select,textarea,input:not([type=range])')) return;
   const k = e.key.length === 1 ? e.key.toLowerCase() : e.key;
   if (tg.matches('input[type=range]') && k.startsWith('Arrow')) return;
