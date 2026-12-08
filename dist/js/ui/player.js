@@ -98,6 +98,13 @@ v.addEventListener('loadeddata', () => P.classList.remove('starting'));
 /* ---------- controls ---------- */
 $('#play').onclick = toggle;
 $('#prev').onclick = () => go(-1); $('#next').onclick = () => go(1);
+/* the volume slider and frame buttons open on hover, and stay open until the pointer leaves the controls'
+   row (up onto the timeline, or out of the player) or reaches the right-hand buttons */
+const opening = [$('.vol'), $('#tpill')], row = $('.controls .row');
+for (const g of opening) g.addEventListener('pointerenter', () => g.classList.add('open'));
+const shut = () => opening.forEach(g => g.classList.remove('open'));
+row.addEventListener('pointerleave', shut);
+/** @type {HTMLElement} */ (row.lastElementChild).addEventListener('pointerenter', shut);
 /* hovering next or previous video shows that video's thumbnail and the shortcut, centred over the button */
 const vcard = $('#vcard');
 function cardShow(b, d) {
