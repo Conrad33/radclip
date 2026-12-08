@@ -8,6 +8,7 @@ mod clip;
 mod encoders;
 mod folder;
 mod frames;
+mod memory;
 mod probe;
 mod process;
 mod recover;
@@ -70,10 +71,12 @@ fn page_ready(state: tauri::State<recover::State>) {
     state.page_ready();
 }
 
-/// The page's current video, time and whether it's playing, so a restart can pick up there.
+/// The page's current video, time and whether it's playing, so a restart can pick up there (and so
+/// memory use can drop while the window is minimized and nothing plays).
 #[tauri::command]
-fn note_position(state: tauri::State<recover::State>, path: String, t: f64, playing: bool) {
+fn note_position(window: tauri::WebviewWindow, state: tauri::State<recover::State>, path: String, t: f64, playing: bool) {
     report::note_video(&path);
+    memory::playing(&window, playing);
     state.note(path, t, playing);
 }
 
@@ -287,6 +290,13 @@ fn main() {
             }
             report::start(app.state::<recover::State>().restarted());
             Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::Resized(_) = event {
+                if let (Ok(min), Some(w)) = (window.is_minimized(), window.app_handle().get_webview_window(window.label())) {
+                    memory::minimized(&w, min);
+                }
+            }
         })
         .invoke_handler(tauri::generate_handler![
             open_target,
