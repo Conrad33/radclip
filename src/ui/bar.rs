@@ -4,6 +4,7 @@ use super::icons;
 use super::style::*;
 use super::widgets::*;
 use crate::app::{App, Drag, Edge, Open};
+use crate::logic::keys::Action;
 use crate::logic::{format as lf, player as lp, range as lr};
 use egui::{pos2, vec2, CursorIcon, Id, Rect, Role, Sense, Ui, WidgetInfo};
 
@@ -81,6 +82,9 @@ fn row(ui: &mut Ui, app: &mut App, w: f32, h: f32) {
         volume(ui, app, rect(x + 48.0, y + 22.0, 72.0 * k, 4.0), y, k, silent);
     }
     let vol_pill = rect(x, y, vw, 48.0);
+    if at.is_some_and(|q| vol_pill.contains(q)) {
+        wheel_volume(ui, app);
+    }
     x += vw + gap;
 
     let steps_open = small || get(ui, "steps") && on_row;
@@ -184,6 +188,30 @@ fn frame_button(ui: &mut Ui, r: Rect, icon: icons::Icon, size: f32, tip_: Tip, d
         app.step(dir);
     }
     resp
+}
+
+/// The wheel over the volume control turns it up or down, 5% a notch like the arrow keys.
+fn wheel_volume(ui: &mut Ui, app: &mut App) {
+    let lines: f32 = ui.input(|i| {
+        i.events
+            .iter()
+            .map(|e| match e {
+                egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Line, delta, .. } => delta.y,
+                _ => 0.0,
+            })
+            .sum()
+    });
+    if lines == 0.0 {
+        return;
+    }
+    // a notch is three lines; a touchpad sends parts of one, which add up
+    let id = Id::unique("wheel volume");
+    let total = ui.data(|d| d.get_temp::<f32>(id)).unwrap_or(0.0) + lines / 3.0;
+    let notches = total.trunc();
+    ui.data_mut(|d| d.insert_temp(id, total - notches));
+    if notches != 0.0 {
+        app.act(Action::Volume(0.05 * f64::from(notches)), false);
+    }
 }
 
 fn volume(ui: &mut Ui, app: &mut App, t: Rect, y: f32, k: f32, silent: bool) {
