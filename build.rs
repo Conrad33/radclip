@@ -29,9 +29,8 @@ fn compile(src: &[u8], entry: &str, target: &str) -> Vec<u8> {
             &raw mut code,
             Some(&raw mut err),
         );
-        if r.is_err() {
-            panic!("{entry}: {}", err.map_or_else(String::new, |b| String::from_utf8_lossy(&blob(&b)).into_owned()));
-        }
+        let why = err.map_or_else(String::new, |b| String::from_utf8_lossy(&blob(&b)).into_owned());
+        assert!(r.is_ok(), "{entry}: {why}");
         blob(&code.expect("no shader"))
     }
 }
