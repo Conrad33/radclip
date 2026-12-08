@@ -43,6 +43,8 @@ function thRun() {
   }
 }
 const thObs = new IntersectionObserver(es => { for (const e of es) { const k = e.target.dataset.k; if (e.isIntersecting) { thVis.add(k); if (!TH.has(k) && !thQ.includes(k)) thQ.push(k) } else thVis.delete(k) } thRun() }, { root: list, rootMargin: '150px' });
+// a thumbnail shows once it has loaded, so the browser's placeholder never flashes while it decodes
+list.addEventListener('load', e => { if (e.target.tagName === 'IMG') e.target.classList.add('ok') }, true);
 // a cached thumbnail whose file is gone is made again
 list.addEventListener('error', e => { const im = e.target; if (im.tagName !== 'IMG') return; const th = im.closest('.th'); if (!th) return; const k = th.dataset.k, r = TH.get(k); im.remove(); if (r && r.p) { TH.delete(k); if (!thQ.includes(k)) thQ.push(k); thRun() } }, true);
 /** Starts watching the list's rows, after it's drawn or shown. */

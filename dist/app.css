@@ -300,7 +300,8 @@ kbd{font:500 12px/1 Roboto,sans-serif;background:var(--card);border-radius:4px;p
 .it .n{width:22px;flex:none;align-self:center;text-align:center;color:var(--mute);font-size:12px;font-variant-numeric:tabular-nums}
 .it .n svg{width:14px;height:14px;color:#fff}
 .it .th{position:relative;width:120px;height:68px;flex:none;border-radius:8px;overflow:hidden;background:#262626}
-.it .th img{width:100%;height:100%;object-fit:cover;display:block}
+.it .th img{width:100%;height:100%;object-fit:cover;display:block;opacity:0;transition:opacity .12s}
+.it .th img.ok{opacity:1}
 .it .len{position:absolute;right:4px;bottom:4px;padding:1px 4px;border-radius:4px;background:rgba(0,0,0,.8);font-size:11.5px;font-weight:500;font-variant-numeric:tabular-nums}
 .it .tx{min-width:0;padding-top:1px}
 .it .nm{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;font-weight:500;font-size:14px;line-height:1.35;overflow-wrap:anywhere}
