@@ -167,4 +167,7 @@ jobs:
           retention-days: ${{ github.event_name == 'pull_request' && 7 || 30 }}
       - name: Open a draft release
         if: github.ref_type == 'tag'
-        run: gh release create "$GITHUB_REF_NAME" release/*.exe release/*.sig "release/source-code-ffmpeg.tar.xz#Source code (ffmpeg, tar.xz)" --draft --verify-tag --generate-notes --title "RadClip ${{ steps.version.outputs.version }}"
+        run: |
+          # labels are what the release page shows; the updater finds the files by name
+          inst=$(ls release/*.exe)
+          gh release create "$GITHUB_REF_NAME" "$inst#Installer" "$inst.sig#Signature" "release/source-code-ffmpeg.tar.xz#Source code (ffmpeg)" --draft --verify-tag --generate-notes --title "RadClip ${{ steps.version.outputs.version }}"
