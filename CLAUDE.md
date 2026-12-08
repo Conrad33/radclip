@@ -71,7 +71,17 @@ the silent clips in `test/media`, with the volume at zero, and never read or sav
 
 Tests and the app need `radclip-av.dll` next to the exe or on PATH, and exporting needs `ffmpeg.exe`:
 take both from an installed RadClip or a Build run. `tools/build-av.sh` and `tools/build-ffmpeg.sh`
-make them on Linux. After changing export settings try a real export of each format.
+make them on Linux.
+
+The real export tests (`clip::exports`) run `ffmpeg.exe` on the test clips through `export` and read
+the result back; plain `cargo test` skips them. Run them with `cargo test -- --ignored export_` and
+`ffmpeg.exe` on PATH. CI runs them on the CPU encoders in Build's `exports` job; on a PC with a
+graphics card they use its encoder, which CI can't test, so after changing hardware encoder settings
+also export with one.
+
+The README screenshots (`docs/`) come from `window::tests::readme_screenshots`, an ignored test that
+draws the app on a hidden window: set `RADCLIP_SHOTS_VIDEO` and run it with `--ignored`. Make them
+again when the player or clip panel looks different.
 
 ## Workflow
 

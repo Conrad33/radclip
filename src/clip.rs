@@ -751,3 +751,115 @@ mod tests {
         assert_eq!(save_clip(r"C:\Windows\win.ini", "x"), Err("Not a clip".into()));
     }
 }
+
+/// Real exports: the bundled ffmpeg run on the test videos through `export`, the same path the app
+/// takes, and the result read back. They need ffmpeg.exe (next to the test exe or on PATH), so plain
+/// `cargo test` skips them; CI's Build workflow runs them against the ffmpeg it built, with
+/// `cargo test -- --ignored export_`. On a PC with a graphics card they test its encoder instead.
+#[cfg(test)]
+mod exports {
+    use super::*;
+    use crate::probe;
+
+    fn media(name: &str) -> String {
+        format!("{}/test/media/{name}", env!("CARGO_MANIFEST_DIR"))
+    }
+
+    /// Two seconds of `name` in `format` at 240 px high, under `max_mb` (0 for no limit). One at a
+    /// time, as in the app: exports share the clip folder's names and two-pass stats files.
+    fn export(name: &str, format: Format, audio: Vec<u32>, max_mb: f64) -> (ClipDone, f64) {
+        static ONE: Mutex<()> = Mutex::new(());
+        let _turn = ONE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let o = ClipOpts {
+            path: media(name),
+            start: 0.5,
+            end: 2.5,
+            max_mb,
+            format,
+            height: Some(240),
+            fps: Some(15.0),
+            audio,
+            src_height: 360,
+            max_video_kbps: Some(400.0),
+            fps_locked: false,
+            audio_kbps: 96.0,
+        };
+        let last = Arc::new(Mutex::new(0.0f64));
+        let seen = last.clone();
+        let progress: OnProgress = Arc::new(move |p| *seen.lock().unwrap() = p);
+        let done = ClipState::default().export(&progress, o).unwrap_or_else(|e| panic!("{name} {format:?}: {e}"));
+        let p = *last.lock().unwrap();
+        (done, p)
+    }
+
+    /// Checks a video export: its size, codec, height, length and audio, then deletes it.
+    fn check(done: &ClipDone, progress: f64, codec: &str, audio_tracks: usize, max_mb: f64) {
+        let meta = std::fs::metadata(&done.path).expect("the clip is there");
+        assert_eq!(meta.len(), done.size);
+        if max_mb > 0.0 {
+            assert!(done.size <= (max_mb * 1e6) as u64, "{} bytes, over {max_mb} MB", done.size);
+        }
+        assert!(progress > 0.5, "progress reached {progress}");
+        let p = probe::probe(&done.path).expect("the clip reads back");
+        let tracks: Vec<_> = p.tracks.iter().map(|t| format!("{} {}", t.kind, t.codec)).collect();
+        let video: Vec<_> = p.tracks.iter().filter(|t| t.kind == "Video").collect();
+        assert_eq!(video.len(), 1, "{tracks:?}");
+        assert_eq!(video[0].codec, codec);
+        assert_eq!(video[0].height, Some(240));
+        let d = p.duration.unwrap_or(0.0);
+        assert!((d - 2.0).abs() < 0.2, "{d} s long");
+        let audio: Vec<_> = p.tracks.iter().filter(|t| t.kind == "Audio").collect();
+        assert_eq!(audio.len(), audio_tracks, "{tracks:?}");
+        assert!(audio.iter().all(|a| a.codec == "AAC"));
+        let _ = std::fs::remove_file(&done.path);
+    }
+
+    #[test]
+    #[ignore = "runs ffmpeg.exe"]
+    fn export_h264_fits_the_size_and_mixes_two_tracks() {
+        let (d, p) = export("charlie.mp4", Format::H264, vec![0, 1], 0.2);
+        check(&d, p, "H.264 (AVC)", 1, 0.2);
+    }
+
+    #[test]
+    #[ignore = "runs ffmpeg.exe"]
+    fn export_h264_with_no_limit_and_no_sound() {
+        let (d, p) = export("alpha.mp4", Format::H264, vec![], 0.0);
+        check(&d, p, "H.264 (AVC)", 0, 0.0);
+    }
+
+    #[test]
+    #[ignore = "runs ffmpeg.exe"]
+    fn export_hevc_keeps_the_second_track() {
+        let (d, p) = export("charlie.mp4", Format::Hevc, vec![1], 0.2);
+        check(&d, p, "H.265 (HEVC)", 1, 0.2);
+    }
+
+    #[test]
+    #[ignore = "runs ffmpeg.exe"]
+    fn export_av1_from_matroska() {
+        let (d, p) = export("steps.mkv", Format::Av1, vec![0], 0.2);
+        check(&d, p, "AV1", 1, 0.2);
+    }
+
+    #[test]
+    #[ignore = "runs ffmpeg.exe"]
+    fn export_h264_from_webm() {
+        let (d, p) = export("steps.webm", Format::H264, vec![], 0.2);
+        check(&d, p, "H.264 (AVC)", 0, 0.2);
+    }
+
+    #[test]
+    #[ignore = "runs ffmpeg.exe"]
+    fn export_gif_fits_the_size() {
+        let (d, p) = export("alpha.mp4", Format::Gif, vec![], 0.5);
+        let bytes = std::fs::read(&d.path).expect("the GIF is there");
+        assert!(bytes.starts_with(b"GIF89a"));
+        assert!(d.size <= 500_000, "{} bytes", d.size);
+        assert!(p > 0.5, "progress reached {p}");
+        // the logical screen height, after the 6-byte signature and the width
+        let h = u16::from_le_bytes([bytes[8], bytes[9]]);
+        assert!(h > 0 && h <= 240, "{h} px high");
+        let _ = std::fs::remove_file(&d.path);
+    }
+}
