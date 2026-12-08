@@ -15,6 +15,9 @@ test('fmt3 shows tenths, rounded down', () => {
   assert.equal(fmt3(0), '0:00.0');
   assert.equal(fmt3(5.29), '0:05.2');
   assert.equal(fmt3(65.25), '1:05.2');
+  // a whole tenth stays itself despite floating point (65.3 - 60 is 5.29999…)
+  assert.equal(fmt3(65.3), '1:05.3');
+  assert.equal(fmt3(7.2), '0:07.2');
   assert.equal(fmt3(undefined), '0:00.0');
 });
 

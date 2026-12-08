@@ -14,7 +14,8 @@ export const fmt = t => {
 /** Clip time to a tenth of a second: 1:05.3. @param {number} t */
 export const fmt3 = t => {
   t = Math.max(0, t || 0);
-  const m = Math.floor(t / 60), s = Math.floor((t - m * 60) * 10) / 10;
+  // the small allowance stops floating point turning 65.3 into 1:05.2
+  const m = Math.floor(t / 60), s = Math.floor((t - m * 60) * 10 + 1e-6) / 10;
   return m + ':' + s.toFixed(1).padStart(4, '0');
 };
 

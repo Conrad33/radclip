@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { gifRates, ladK, fpsK, fpsChoices, defaultAudio, planClip, encInfo, diagRows } from '../dist/js/lib/clip.js';
+import { gifRates, ladK, fpsK, fpsChoices, defaultAudio, planClip, encInfo, diagRows, resChoices, parseMb, clipSource, isCustom, nearestOption,
+  lenText, trackText, toggleTrack, resAfterFormat, exportOpts, exportError, savePath, syncStep } from '../dist/js/lib/clip.js';
 
 const near = (a, b, eps = 1e-9) => assert.ok(Math.abs(a - b) <= eps, `${a} ≉ ${b}`);
 const src1080 = { h: 1080, w: 1920, fps: 60, codec: 'H.264 (AVC)' };
@@ -155,4 +156,123 @@ test('diagRows has one row per video format', () => {
   assert.deepEqual(r[0], ['H.264', 'NVIDIA', 'ok']);
   assert.deepEqual(r[1], ['HEVC', 'CPU', 'warn', "Your AMD graphics card didn't respond.", 'boom']);
   assert.equal(r[2][2], 'gr');
+});
+
+test('resChoices: the source height, then standard heights below it', () => {
+  assert.deepEqual(resChoices(1080), [1080, 720, 480, 360, 240]);
+  assert.deepEqual(resChoices(1600), [1600, 1440, 1080, 720, 480, 360, 240]);
+  assert.deepEqual(resChoices(200), [200]);
+});
+
+test('parseMb accepts a comma or a point, NaN for anything else', () => {
+  assert.equal(parseMb('20'), 20);
+  assert.equal(parseMb('20,5'), 20.5);
+  assert.equal(parseMb('8.25 MB'), 8.25);
+  assert.ok(Number.isNaN(parseMb('')));
+  assert.ok(Number.isNaN(parseMb('abc')));
+});
+
+test('clipSource prefers what plays, then the file, then 1080p60', () => {
+  const track = { kind: 'Video', codec: 'HEVC', width: 2560, height: 1440, fps: 60, sample_rate: null, channels: null, name: null, default: null };
+  assert.deepEqual(clipSource({ videoWidth: 1920, videoHeight: 1080, track }), { w: 1920, h: 1080, fps: 60, codec: 'HEVC' });
+  assert.deepEqual(clipSource({ videoWidth: 0, videoHeight: 0, track }), { w: 2560, h: 1440, fps: 60, codec: 'HEVC' });
+  assert.deepEqual(clipSource({ videoWidth: 0, videoHeight: 0 }), { w: 1920, h: 1080, fps: 60, codec: '' });
+  // no reported rate: the frame length measured while playing
+  near(clipSource({ videoWidth: 0, videoHeight: 0, fd: 1 / 30 }).fps, 30);
+});
+
+test('isCustom: a picked resolution or rate, or non-default audio (not for GIF)', () => {
+  const base = { res: 'auto', fps: 'auto', fmt: /** @type {const} */ ('h264'), aSel: [0], defAudio: [0] };
+  assert.equal(isCustom(base), false);
+  assert.equal(isCustom({ ...base, aSel: null }), false);
+  assert.equal(isCustom({ ...base, res: '720' }), true);
+  assert.equal(isCustom({ ...base, fps: '30' }), true);
+  assert.equal(isCustom({ ...base, aSel: [0, 1] }), true);
+  assert.equal(isCustom({ ...base, fmt: 'gif', aSel: [0, 1] }), false);
+});
+
+test('nearestOption lights the closest value', () => {
+  const opts = [['1080', '1080p'], ['720', '720p'], ['480', '480p']];
+  assert.equal(nearestOption(opts, '720'), '720');
+  assert.equal(nearestOption(opts, 650), '720');
+  assert.equal(nearestOption(opts, 2000), '1080');
+  assert.equal(nearestOption([['60', '60'], ['30', '30']], 59.94), '60');
+});
+
+test('lenText: tenths under a minute, else minutes', () => {
+  assert.equal(lenText(9.64), '9.6 s');
+  assert.equal(lenText(59.9), '59.9 s');
+  assert.equal(lenText(65.3), '1:05.3');
+});
+
+test('trackText names tracks and lists their details', () => {
+  const t = { kind: 'Audio', codec: 'AAC', width: null, height: null, fps: null, sample_rate: 48000, channels: 2, name: null, default: null };
+  assert.deepEqual(trackText(t, 0, false), { name: '', sub: 'Stereo · 48 kHz · AAC' });
+  assert.deepEqual(trackText({ ...t, name: 'Commentary' }, 1, false), { name: 'Commentary', sub: 'Stereo · 48 kHz · AAC' });
+  assert.deepEqual(trackText(t, 0, true).name, 'game');
+  assert.deepEqual(trackText(t, 1, true).name, 'mic');
+  assert.equal(trackText({ ...t, channels: 6, sample_rate: 44100 }, 0, false).sub, '5.1 · 44.1 kHz · AAC');
+  assert.equal(trackText({ ...t, channels: null, sample_rate: null }, 0, false).sub, 'AAC');
+});
+
+test('toggleTrack keeps the selection in track order without repeats', () => {
+  assert.deepEqual(toggleTrack([2], 0, true), [0, 2]);
+  assert.deepEqual(toggleTrack([0, 2], 2, true), [0, 2]);
+  assert.deepEqual(toggleTrack([0, 2], 0, false), [2]);
+  assert.deepEqual(toggleTrack(null, 1, true), [1]);
+  assert.deepEqual(toggleTrack(null, 1, false), []);
+});
+
+test('resAfterFormat moves a picked resolution between GIF and video', () => {
+  assert.equal(resAfterFormat('h264', 'gif', '1080', 1440, 1080), '480');
+  assert.equal(resAfterFormat('h264', 'gif', '1080', 360, 360), '360');
+  assert.equal(resAfterFormat('gif', 'av1', '480', 1440, 1080), '1080');
+  assert.equal(resAfterFormat('h264', 'av1', '720', 1440, 1080), null);  // video to video keeps it
+  assert.equal(resAfterFormat('h264', 'gif', 'auto', 1440, 1080), null);  // Auto stays Auto
+});
+
+test('exportOpts sends height and rate only when they change from the source', () => {
+  const src = { h: 1080, fps: 60 };
+  const same = planClip(input({ mb: 0 }));
+  const o = exportOpts({ path: 'C:/v/a.mp4', s: 1, e: 11, src, pl: same });
+  assert.deepEqual({ ...o, maxVideoKbps: null }, { path: 'C:/v/a.mp4', start: 1, end: 11, maxMb: 0, format: 'h264', height: null, fps: null,
+    audio: [0], audioKbps: 128, fpsLocked: false, srcHeight: 1080, maxVideoKbps: null });
+  const small = planClip(input({ mb: 2, len: 60 }));
+  const o2 = exportOpts({ path: 'a', s: 0, e: 60, src, pl: small });
+  assert.equal(o2.maxMb, 2);
+  assert.equal(o2.height, small.h < 1080 ? small.h : null);
+  assert.equal(o2.audioKbps, small.audK);
+});
+
+test('exportOpts for GIF always sets height and rate, with no bitrate cap', () => {
+  const pl = planClip(input({ fmt: 'gif', mb: 10, aSel: [] }));
+  const o = exportOpts({ path: 'a', s: 0, e: 5, src: { h: 1080, fps: 60 }, pl });
+  assert.equal(o.format, 'gif');
+  assert.equal(o.height, pl.h);
+  assert.equal(o.fps, pl.f);
+  assert.equal(o.maxVideoKbps, null);
+});
+
+test('exportError keeps ffmpeg\'s last line, without its [tag], and short', () => {
+  assert.equal(exportError('cancelled'), null);
+  assert.deepEqual(exportError('ffmpeg failed\n[h264_nvenc @ 0x1] No capable devices found\n'), ['Export failed', 'No capable devices found']);
+  const long = 'x'.repeat(200);
+  const [, d] = /** @type {[string, string]} */ (exportError(long));
+  assert.equal(d.length, 89);
+  assert.ok(d.endsWith('…'));
+});
+
+test('savePath: next to the video, named after it with _clip', () => {
+  assert.equal(savePath('C:\\Videos\\Game - Replay.mp4', 'Game - Replay.mp4', 'mp4'), 'C:\\Videos\\Game - Replay_clip.mp4');
+  assert.equal(savePath('/home/v/a.b.mkv', 'a.b.mkv', 'gif'), '/home/v/a.b_clip.gif');
+});
+
+test('syncStep jumps after a seek or a big gap, else nudges speed', () => {
+  assert.deepEqual(syncStep({ d: 0.5, seek: false, paused: false, rate: 1 }), { jump: true, rate: 1 });
+  assert.deepEqual(syncStep({ d: 0.005, seek: true, paused: false, rate: 1 }), { jump: false, rate: 1 });
+  assert.deepEqual(syncStep({ d: 0.05, seek: true, paused: false, rate: 1 }), { jump: true, rate: 1 });
+  assert.deepEqual(syncStep({ d: 0.05, seek: false, paused: false, rate: 1 }), { jump: false, rate: 0.96 });
+  assert.deepEqual(syncStep({ d: -0.05, seek: false, paused: false, rate: 2 }), { jump: false, rate: 2.08 });
+  assert.deepEqual(syncStep({ d: 0.05, seek: false, paused: true, rate: 1 }), { jump: false, rate: 1 });
+  assert.deepEqual(syncStep({ d: 0.01, seek: false, paused: false, rate: 1 }), { jump: false, rate: 1 });
 });
