@@ -33,7 +33,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: out
-          key: ffmpeg-${{ hashFiles('tools/build-ffmpeg.sh', 'tools/check-ffmpeg.sh', 'tools/ffmpeg-components.sh') }}
+          key: ffmpeg-${{ hashFiles('tools/build-ffmpeg.sh', 'tools/check-ffmpeg.sh', 'tools/ffmpeg-components.sh', 'tools/versions.sh') }}
       - name: Install build tools
         if: steps.cache.outputs.cache-hit != 'true'
         run: |

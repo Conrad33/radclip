@@ -10,6 +10,7 @@
 set -uo pipefail
 HERE="$(dirname "$(readlink -f "$0")")"
 . "$HERE/ffmpeg-components.sh"
+. "$HERE/versions.sh"
 P=/opt/lnx
 J=$(nproc)
 SRC=/opt/src
@@ -21,10 +22,10 @@ build() {
   cd "$SRC"
   [ -d x264 ] || git clone -q --depth 1 --branch stable https://github.com/mirror/x264 x264
   [ -d x265 ] || git clone -q --depth 1 https://github.com/videolan/x265 x265
-  [ -d svt ] || git clone -q --depth 1 --branch v2.3.0 https://github.com/AOMediaCodec/SVT-AV1 svt
-  [ -d dav1d ] || git clone -q --depth 1 --branch 1.5.1 https://github.com/videolan/dav1d dav1d
-  [ -d nvh ] || git clone -q --depth 1 --branch n12.2.72.0 https://github.com/FFmpeg/nv-codec-headers nvh
-  [ -d ffmpeg ] || git clone -q --depth 1 --branch n7.1.6 https://github.com/FFmpeg/FFmpeg ffmpeg
+  [ -d svt ] || git clone -q --depth 1 --branch "$SVT_AV1_VERSION" https://github.com/AOMediaCodec/SVT-AV1 svt
+  [ -d dav1d ] || git clone -q --depth 1 --branch "$DAV1D_VERSION" https://github.com/videolan/dav1d dav1d
+  [ -d nvh ] || git clone -q --depth 1 --branch "$NV_CODEC_HEADERS_VERSION" https://github.com/FFmpeg/nv-codec-headers nvh
+  [ -d ffmpeg ] || git clone -q --depth 1 --branch "$FFMPEG_VERSION" https://github.com/FFmpeg/FFmpeg ffmpeg
   if [ ! -d AMF ]; then
     git clone -q --filter=blob:none --sparse https://github.com/GPUOpen-LibrariesAndSDKs/AMF AMF
     git -C AMF sparse-checkout set amf/public/include
