@@ -78,6 +78,7 @@ http.createServer((req, res) => {
     const m = /bytes=(\d*)-(\d*)/.exec(req.headers.range || '');
     if (m) {
       const start = m[1] ? +m[1] : st.size - +m[2], end = m[1] && m[2] ? +m[2] : st.size - 1;
+      if (start >= st.size || end < start) { res.writeHead(416, { 'content-range': `bytes */${st.size}` }); res.end(); return }
       res.writeHead(206, { 'content-type': type, 'content-range': `bytes ${start}-${end}/${st.size}`, 'accept-ranges': 'bytes', 'content-length': end - start + 1 });
       fs.createReadStream(file, { start, end }).pipe(res); return;
     }
