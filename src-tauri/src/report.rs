@@ -224,11 +224,6 @@ fn send_dump_later() {
     });
 }
 
-/// Which dump was sent last, so the same crash isn't sent twice.
-fn sent_path() -> PathBuf {
-    consent_path().with_file_name("crash-report-sent.txt")
-}
-
 /// The dump a log entry names, if it's in the crash folder.
 fn entry_dump(fields: &[(String, String)], dir: &Path) -> Option<PathBuf> {
     let name = &fields.iter().find(|(k, _)| k == "dump")?.1;
@@ -247,13 +242,7 @@ fn send_last_dump() -> Result<(), String> {
     }
     let fields = crate::recover::latest_entry(&crate::recover::log_path());
     let dump = entry_dump(&fields, &crate::recover::crash_dir()).ok_or("No crash dump")?;
-    let name = dump.file_name().and_then(|n| n.to_str()).unwrap_or_default().to_string();
-    if std::fs::read_to_string(sent_path()).unwrap_or_default().trim() == name {
-        return Ok(());
-    }
-    upload_dump(&dump, &fields)?;
-    let _ = std::fs::write(sent_path(), name);
-    Ok(())
+    upload_dump(&dump, &fields)
 }
 
 /// The `sentry` form field sent with a dump: release, environment, and the crash log's values as tags.
