@@ -23,10 +23,22 @@
   ],
   "packageRules": [
     {
-      "description": "Rust crates: minor and patch updates together",
+      "description": "Rust crates: updates that can't break the API, together. A minor update of a crate still on 0.x can, so those get their own pull requests",
       "matchManagers": ["cargo"],
       "matchUpdateTypes": ["minor", "patch"],
+      "matchCurrentVersion": "!/^0\\./",
       "groupName": "Rust crates"
+    },
+    {
+      "matchManagers": ["cargo"],
+      "matchUpdateTypes": ["patch"],
+      "matchCurrentVersion": "/^0\\./",
+      "groupName": "Rust crates"
+    },
+    {
+      "description": "The windows crates have to move together",
+      "matchPackageNames": ["/^windows(-core|-sys)?$/"],
+      "groupName": "windows"
     },
     {
       "description": "egui's crates have to move together",
