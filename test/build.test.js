@@ -26,6 +26,18 @@ test('a PR build without a commit or run leaves them out', () => {
   assert.equal(buildText({ version: '1.0.0', kind: 'pr', pr: 7 }), '1.0.0 · PR #7');
 });
 
+test('a main build shows main, the commit and run', () => {
+  const b = { version: '1.0.0', kind: 'main', commit: '0b84efa1234567890abcdef', run: 6 };
+  assert.deepEqual(buildParts(b), [
+    { text: '1.0.0' },
+    { text: 'main' },
+    { text: '0b84efa', open: 'build-commit' },
+    { text: 'build 6', open: 'build-run' },
+  ]);
+  assert.equal(buildText(b), '1.0.0 · main · 0b84efa · build 6');
+  assert.deepEqual(buildBadge(b), { text: 'main', open: 'build-commit' });
+});
+
 test('a development build links nowhere', () => {
   const b = { version: '1.0.0', kind: 'dev' };
   assert.equal(buildText(b), '1.0.0 · dev');

@@ -123,6 +123,7 @@ fn environment(build: &crate::about::BuildInfo) -> &'static str {
     match build.kind {
         crate::about::Kind::Release => "release",
         crate::about::Kind::Pr => "pr",
+        crate::about::Kind::Main => "main",
         crate::about::Kind::Dev => "dev",
     }
 }
