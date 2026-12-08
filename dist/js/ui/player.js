@@ -93,7 +93,9 @@ v.addEventListener('play', () => { if (st.probing) return; btnState(); flash('pl
 v.addEventListener('pause', () => { if (st.probing) return; btnState(); flash('pause'); P.classList.remove('idle') });
 v.addEventListener('volumechange', () => { if (st.probing) return; volUI(); S.set('vol', v.volume); S.set('muted', v.muted) });
 v.addEventListener('ended', () => { const j = st.auto ? nextIdx(false) : -1; if (j >= 0) load(j); else btnState() });
-v.addEventListener('error', () => { if (v.getAttribute('src')) $('#err').hidden = false });
+v.addEventListener('error', () => { if (v.getAttribute('src')) { $('#err').hidden = false; P.classList.remove('starting') } });
+// the controls appear with the first frame, not before it
+v.addEventListener('loadeddata', () => P.classList.remove('starting'));
 
 /* ---------- controls ---------- */
 $('#play').onclick = toggle;
