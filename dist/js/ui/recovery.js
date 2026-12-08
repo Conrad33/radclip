@@ -3,6 +3,7 @@
 import { $, invoke, v, P, fail } from './core.js';
 import { st, curFile } from './state.js';
 import { openPath } from './playlist.js';
+import { startupMark } from './startup.js';
 
 /* ---------- where the page is, for a restart ---------- */
 let noteT = 0;
@@ -43,7 +44,7 @@ export function startRecovery() {
     if (r.resume) { st.resumeAt = r.resume; return openPath(r.resume.path) }
     const p = await invoke('initial_path');
     return p ? openPath(p) : false;
-  }).catch(() => false).then(opened => { if (!opened) nothingOpen() });
+  }).catch(() => false).then(opened => { if (opened) startupMark('opened'); else { startupMark('empty'); nothingOpen() } });
 }
 /** Started with nothing to open (or it failed to open): the empty state, with its open buttons. */
 function nothingOpen() { if (P.classList.contains('starting')) P.classList.replace('starting', 'empty') }

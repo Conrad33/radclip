@@ -285,8 +285,8 @@ fn wait_for_dump(dir: Option<&Path>, cause: Cause, started: SystemTime) -> Optio
     None
 }
 
-/// The local time, as the log shows it.
-fn now() -> String {
+/// The local time, as the logs show it.
+pub(crate) fn now() -> String {
     #[cfg(windows)]
     {
         // SAFETY: GetLocalTime only fills the struct it's given.

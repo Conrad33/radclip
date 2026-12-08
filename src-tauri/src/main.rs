@@ -14,6 +14,7 @@ mod process;
 mod recover;
 mod report;
 mod shell;
+mod startup;
 mod thumbs;
 mod update;
 
@@ -35,6 +36,7 @@ struct Target {
 /// A folder, or a file (opens its folder and starts on that file).
 #[tauri::command]
 fn open_target(app: tauri::AppHandle, path: String) -> Result<Target, String> {
+    startup::file(&path);
     let p = PathBuf::from(&path);
     let meta = std::fs::metadata(&p).map_err(|e| format!("Can't open {path}: {e}"))?;
     let (dir, start) =
@@ -66,6 +68,12 @@ fn initial_path() -> Option<String> {
 }
 
 /// The page has loaded (a restarted copy that fails before this stops instead of restarting again).
+/// A step of this start, for the startup log (see startup.rs).
+#[tauri::command]
+fn startup_mark(label: String) {
+    startup::mark(&label);
+}
+
 #[tauri::command]
 fn page_ready(state: tauri::State<recover::State>) {
     state.page_ready();
@@ -261,6 +269,7 @@ fn open_external(what: String) -> Result<(), String> {
 }
 
 fn main() {
+    startup::start();
     let args: Vec<String> = std::env::args().collect();
     let relaunch = recover::Relaunch::parse(&args);
     // relaunched after a failure: let the old app finish exiting first, since it holds the
@@ -282,6 +291,7 @@ fn main() {
         .manage(clip::ClipState::default())
         .manage(recover::State::new(&relaunch, path_arg(&args)))
         .setup(|app| {
+            startup::mark("setup");
             let dir = thumbs::list_dir();
             let _ = std::fs::create_dir_all(&dir);
             let _ = app.asset_protocol_scope().allow_directory(&dir, false);
@@ -302,6 +312,7 @@ fn main() {
             open_target,
             initial_path,
             page_ready,
+            startup_mark,
             note_position,
             recovery,
             open_crash_log,
