@@ -1,5 +1,6 @@
-//! The title bar: the video's name, the build badge, Update available, and the window buttons.
+//! The title bar: the video's name, the build badge, Update available, the always on top pin, and the window buttons.
 
+use super::icons;
 use super::style::*;
 use super::widgets::*;
 use super::Chrome;
@@ -58,6 +59,23 @@ pub fn draw(ui: &mut Ui, app: &mut App, alpha: f32) -> Chrome {
                     app.reqs.push([Req::Minimize, Req::ToggleMax, Req::Close].into_iter().nth(i).unwrap_or(Req::Minimize));
                 }
             }
+        }
+        if app.on_top && !app.full {
+            // shown only while on, so a click here turns it off
+            x -= 46.0;
+            let r = rect(x, 0.0, 46.0, 40.0);
+            let name = "Turn off always on top";
+            let resp = ui.interact(r, Id::unique("on top"), Sense::click());
+            resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, name));
+            if resp.hovered() {
+                fill(&p, r, 0.0, rgba(0xffffff1f));
+            }
+            icons::paint(&p, icons::PIN, Rect::from_center_size(r.center(), vec2(18.0, 18.0)), WHITE);
+            tip(&resp, (name, "T"));
+            if resp.clicked() {
+                app.set_on_top(false);
+            }
+            chrome.busy.push(r);
         }
         if app.about.upd.is_some() {
             let pw = width(ui.ctx(), "Update available", bold(12.5)) + 24.0;

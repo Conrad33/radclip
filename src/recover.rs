@@ -486,7 +486,7 @@ fn handle(f: &Failure) {
                 None,
                 w!("RadClip stopped working. Open the crash logs?"),
                 w!("RadClip"),
-                MB_YESNO | MB_ICONERROR | MB_SETFOREGROUND,
+                MB_YESNO | MB_ICONERROR | MB_SETFOREGROUND | MB_TOPMOST,
             )
         };
         if open == IDYES {
