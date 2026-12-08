@@ -1,9 +1,10 @@
 # Builds the installer: ffmpeg (cached until its build scripts change), the app, and NSIS.
 # - Every pull request gets an installer to try, labelled with the PR, commit and run (shown in About).
+# - Every merge to main gets one too, labelled "main": the latest version, without a release. It can
+#   also be run by hand (Actions → Build → Run workflow). Building on main also keeps ffmpeg cached
+#   there, so pull requests always find it (a cache made on one PR's branch can't be used by another).
 # - A version tag (v1.2.0) also signs the installer for the updater and opens a draft release with it,
 #   to check and publish.
-# - Changes to ffmpeg's build scripts on main rebuild ffmpeg, so pull requests always find it cached
-#   (a cache made on one PR's branch can't be used by another).
 name: Build
 
 on:
@@ -11,9 +12,7 @@ on:
   push:
     tags: ['v*']
     branches: [main]
-    paths:
-      - tools/**
-      - .github/workflows/build.yml
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -73,11 +72,10 @@ jobs:
           retention-days: 7
 
   app:
-    if: github.event_name == 'pull_request' || github.ref_type == 'tag'
     runs-on: windows-latest
     env:
-      # what About shows: a release, or a PR's test build with its number, commit and run
-      RADCLIP_BUILD_KIND: ${{ github.ref_type == 'tag' && 'release' || 'pr' }}
+      # what About shows: a release, or a test build from a PR or main, with its commit and run
+      RADCLIP_BUILD_KIND: ${{ github.ref_type == 'tag' && 'release' || github.event_name == 'pull_request' && 'pr' || 'main' }}
       RADCLIP_PR: ${{ github.event.pull_request.number }}
       RADCLIP_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
       RADCLIP_RUN_NUMBER: ${{ github.run_number }}
@@ -108,7 +106,6 @@ jobs:
 
   package:
     needs: [ffmpeg, app]
-    if: github.event_name == 'pull_request' || github.ref_type == 'tag'
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -134,9 +131,11 @@ jobs:
           PR: ${{ github.event.pull_request.number }}
         run: |
           sudo apt-get update -q && sudo apt-get install -qy --no-install-recommends nsis
-          # a PR's installer says which PR and run it's from, in its file name and in Windows' app list
+          # a test build's installer says where and which run it's from, in its file name and in
+          # Windows' app list
           label=()
-          if [ -n "$PR" ]; then label=(-DSUFFIX="-pr$PR-build$GITHUB_RUN_NUMBER" -DLABEL="PR #$PR, build $GITHUB_RUN_NUMBER"); fi
+          if [ -n "$PR" ]; then label=(-DSUFFIX="-pr$PR-build$GITHUB_RUN_NUMBER" -DLABEL="PR #$PR, build $GITHUB_RUN_NUMBER")
+          elif [ "$GITHUB_REF_TYPE" != tag ]; then label=(-DSUFFIX="-main-build$GITHUB_RUN_NUMBER" -DLABEL="main, build $GITHUB_RUN_NUMBER"); fi
           cp artifacts/app/radclip.exe installer/RadClip.exe
           cp artifacts/ffmpeg/ffmpeg.exe installer/
           cp LICENSE installer/LICENSE.txt
@@ -163,7 +162,8 @@ jobs:
         with:
           name: installer
           path: release/
-          retention-days: 7
+          # main's is the latest version until the next merge, so it's kept longer
+          retention-days: ${{ github.event_name == 'pull_request' && 7 || 30 }}
       - name: Open a draft release
         if: github.ref_type == 'tag'
         run: gh release create "$GITHUB_REF_NAME" release/* --draft --verify-tag --generate-notes --title "RadClip ${{ steps.version.outputs.version }}"
