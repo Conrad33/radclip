@@ -2,6 +2,7 @@
 # Cross-compiles a trimmed static ffmpeg.exe for Windows x64.
 set -euo pipefail
 . "$(dirname "$(readlink -f "$0")")/ffmpeg-components.sh"
+. "$(dirname "$(readlink -f "$0")")/versions.sh"
 P=/opt/w64
 H=x86_64-w64-mingw32
 J=$(nproc)
@@ -16,7 +17,7 @@ clone() { # repo dir [branch]
 step() { echo; echo "=== $* ($(date +%T))"; }
 
 step nv-codec-headers
-clone FFmpeg/nv-codec-headers nvh n12.2.72.0
+clone FFmpeg/nv-codec-headers nvh "$NV_CODEC_HEADERS_VERSION"
 make -C nvh PREFIX="$P" install >/dev/null
 
 step AMF-headers
@@ -59,14 +60,14 @@ ninja -C x265/bw >/dev/null && ninja -C x265/bw install >/dev/null
 sed -i 's/^Libs.private:.*/Libs.private: -lstdc++ -lgcc -lpthread/' "$P/lib/pkgconfig/x265.pc" || true
 
 step SVT-AV1
-clone AOMediaCodec/SVT-AV1 svt v2.3.0  # 3.x changed its API; ffmpeg 7.1 needs 2.x
+clone AOMediaCodec/SVT-AV1 svt "$SVT_AV1_VERSION"
 cmake -S svt -B svt/bw -G Ninja -DCMAKE_TOOLCHAIN_FILE=/opt/src/toolchain.cmake \
   -DCMAKE_INSTALL_PREFIX="$P" -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF \
   -DBUILD_APPS=OFF -DBUILD_DEC=OFF -DBUILD_TESTING=OFF -DCMAKE_ASM_NASM_COMPILER=nasm >/dev/null
 ninja -C svt/bw >/dev/null && ninja -C svt/bw install >/dev/null
 
 step dav1d
-clone videolan/dav1d dav1d 1.5.1
+clone videolan/dav1d dav1d "$DAV1D_VERSION"
 cat > /opt/src/cross.txt <<EOF
 [binaries]
 c = '$H-gcc'
@@ -87,7 +88,7 @@ meson setup dav1d/bw dav1d --cross-file /opt/src/cross.txt --prefix="$P" --libdi
 ninja -C dav1d/bw >/dev/null && ninja -C dav1d/bw install >/dev/null
 
 step ffmpeg
-clone FFmpeg/FFmpeg ffmpeg n7.1.6
+clone FFmpeg/FFmpeg ffmpeg "$FFMPEG_VERSION"
 cd ffmpeg
 ./configure --prefix="$P/ff" --arch=x86_64 --target-os=mingw32 --cross-prefix=$H- \
   --pkg-config=pkg-config --pkg-config-flags=--static \

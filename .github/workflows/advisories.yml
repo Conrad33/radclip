@@ -1,0 +1,22 @@
+# Once a week, checks the crates in Cargo.lock against the RustSec advisory database. CI does this on
+# every pull request; this also catches an advisory published in a week when nothing changed. A
+# failure emails the repo owner, and Renovate's pull requests fix most of them.
+name: Advisories
+
+on:
+  schedule:
+    - cron: '0 6 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  advisories:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          manifest-path: Cargo.toml
+          command: check advisories
