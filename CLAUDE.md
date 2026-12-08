@@ -14,6 +14,7 @@ dist/js/ui/*.js            the page, one module per area (below)
 src-tauri/src/main.rs      the commands the page calls (thin wrappers around the modules)
 src-tauri/src/*.rs         one module per area; each starts with a //! comment saying what it does
 tools/page-server.mjs      the page in a normal browser with a fake backend (see Checking)
+tools/screenshots.mjs      makes the README screenshots in docs/ (npm run screenshots -- <folder>)
 test/*.test.js             node:test unit tests for dist/js/lib
 ```
 

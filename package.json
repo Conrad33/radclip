@@ -7,7 +7,8 @@
     "page": "node tools/page-server.mjs",
     "lint": "eslint .",
     "test": "node --test \"test/**/*.test.js\"",
-    "coverage": "node --test --experimental-test-coverage \"test/**/*.test.js\""
+    "coverage": "node --test --experimental-test-coverage \"test/**/*.test.js\"",
+    "screenshots": "node tools/screenshots.mjs"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
