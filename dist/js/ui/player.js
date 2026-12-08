@@ -45,7 +45,6 @@ export function ui() {
 }
 function setBtn(id, iconId, label) { const b = $(id); b.innerHTML = icon(iconId); b.dataset.tip = label; b.setAttribute('aria-label', label); tipRefresh() }
 export function btnState() {
-  P.classList.toggle('paused', v.paused);  // shows the frame buttons
   setBtn('#play', v.paused ? 'play' : 'pause', v.paused ? 'Play' : 'Pause');
   $in('#prev').disabled = prevIdx() < 0;
   $in('#next').disabled = nextDisabled({ idx: st.idx, count: st.files.length, shuffle: shuffling(), auto: st.auto, loopAll: st.loopAll });

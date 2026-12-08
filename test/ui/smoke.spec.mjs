@@ -90,12 +90,14 @@ test('hovering next video shows its card with the shortcut', async ({ page }) =>
   await expect(page.locator('#vcard')).toBeHidden();
 });
 
-test('the frame buttons show while paused and hide while playing', async ({ page }) => {
+test('the frame buttons show only while hovering the time', async ({ page }) => {
   const width = async () => (await page.locator('#ff').boundingBox())?.width ?? 0;
   await pause(page);
+  await page.mouse.move(5, 5);
+  await expect.poll(width).toBeLessThan(1);
+  await page.locator('#time').hover();
   await expect.poll(width).toBeGreaterThan(30);
   await page.mouse.move(5, 5);
-  await page.keyboard.press('k');
   await expect.poll(width).toBeLessThan(1);
 });
 
@@ -173,10 +175,11 @@ test('clip panel: set a range with [ and ], see the plan, close with Escape', as
   const box = page.locator('#clipbox');
   await expect(box).toBeVisible();
   await page.keyboard.press('Home');
-  await expect.poll(async () => (await vid(page)).t).toBeLessThan(0.05);
+  await expect.poll(() => shown(page)).toBeLessThan(0.05);
   await page.keyboard.press('[');
   await page.keyboard.press('5');
-  await expect.poll(async () => (await vid(page)).t).toBeGreaterThan(1);
+  // the end is the frame on screen, so wait for the new frame to show
+  await expect.poll(() => shown(page)).toBeGreaterThan(1);
   await page.keyboard.press(']');
   const { dur } = await vid(page);
   await expect(page.locator('#crng')).toContainText(`${(dur / 2).toFixed(1)} s`);
@@ -222,6 +225,7 @@ for (const s of SHORTCUTS) {
     await page.reload();
     await ready(page);
     done = await s.check(page);
+    if (s.id === 'ff') await page.locator('#time').hover();  // the frame buttons show on hover
     await page.locator('#' + s.id).click();
     await done();
   });

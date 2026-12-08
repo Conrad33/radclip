@@ -97,12 +97,12 @@ kbd{font:500 12px/1 Roboto,sans-serif;background:var(--card);border-radius:4px;p
 .vol input::-webkit-slider-runnable-track{height:4px;border-radius:2px;background:linear-gradient(to right,#fff var(--v,100%),rgba(255,255,255,.3) var(--v,100%))}
 .vol input::-webkit-slider-thumb{-webkit-appearance:none;appearance:none;width:12px;height:12px;border-radius:50%;background:#fff;margin-top:-4px;border:0}
 .vol input:focus{outline:none}
-/* play on its own; the frame buttons sit either side of the time, shown while paused, clipping, or on hover or focus */
+/* play on its own; the frame buttons sit either side of the time, shown on hover or keyboard focus */
 .grp.solo{padding:0}.grp.solo .b.big{width:48px;height:48px}
 .tpill .fr{width:0;padding:0;opacity:0;overflow:hidden;transition:width .2s,opacity .2s}
 .time{padding:0 12px;font-size:14px;font-weight:500;white-space:nowrap;font-variant-numeric:tabular-nums;transition:padding .2s}
-.tpill:hover .fr,.tpill:focus-within .fr,.player.paused .tpill .fr,.player.clipping .tpill .fr{width:40px;opacity:1}
-.tpill:hover .time,.tpill:focus-within .time,.player.paused .tpill .time,.player.clipping .tpill .time{padding:0 4px}
+.tpill:hover .fr,.tpill:focus-within .fr{width:40px;opacity:1}
+.tpill:hover .time,.tpill:focus-within .time{padding:0 4px}
 /* the autoplay switch: a play icon in the knob when on, pause when off */
 .b.aut{width:56px;border-radius:20px}
 .sw{position:relative;display:block;width:36px;height:14px;border-radius:7px;background:rgba(255,255,255,.3);transition:background .15s}
