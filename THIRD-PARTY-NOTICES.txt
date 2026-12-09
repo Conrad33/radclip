@@ -5,7 +5,7 @@ RadClip is MIT licensed (see LICENSE.txt). It includes or uses the software belo
 
 ffmpeg.exe
 ----------
-A build of FFmpeg 7.1 (https://ffmpeg.org) with x264, x265, SVT-AV1, dav1d and
+A build of FFmpeg 9.1 (https://ffmpeg.org) with x264, x265, SVT-AV1, dav1d and
 NVIDIA's nv-codec-headers. This build is licensed under the GNU General Public
 License version 3; the full text is in COPYING.GPLv3.txt. RadClip runs it as a
 separate program. The complete corresponding source code, with the exact build
@@ -14,7 +14,7 @@ https://github.com/Conrad33/radclip/releases
 
 radclip-av.dll
 --------------
-FFmpeg 7.1's decoding libraries (https://ffmpeg.org) with dav1d, licensed under the
+FFmpeg 9.1's decoding libraries (https://ffmpeg.org) with dav1d, licensed under the
 GNU Lesser General Public License version 2.1 or later; the full text is in
 COPYING.LGPLv2.1.txt. dav1d is BSD-2-Clause (Copyright VideoLAN and dav1d authors).
 RadClip loads it as a separate file, which you may replace with your own build. The

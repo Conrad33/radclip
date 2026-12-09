@@ -7,9 +7,9 @@
 FFMPEG_VERSION=n9.1
 # renovate: datasource=github-tags depName=videolan/dav1d
 DAV1D_VERSION=1.5.1
-# 3.x changed its API; ffmpeg 7.1 needs 2.x
+# its API changes between major versions; ffmpeg 9.1 builds with 4.x
 # renovate: datasource=github-tags depName=AOMediaCodec/SVT-AV1
 SVT_AV1_VERSION=v4.3.1
-# newer headers need a newer NVIDIA driver, so this stays where ffmpeg 7.1 put it
+# newer headers need a newer NVIDIA driver, so this only moves on purpose
 # renovate: datasource=github-tags depName=FFmpeg/nv-codec-headers versioning=regex:^n(?<major>\d+)\.(?<minor>\d+)\.(?<patch>\d+)\.(?<build>\d+)$
 NV_CODEC_HEADERS_VERSION=n12.2.72.0
