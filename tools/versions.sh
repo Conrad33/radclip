@@ -12,4 +12,4 @@ DAV1D_VERSION=1.5.5
 SVT_AV1_VERSION=v2.3.0
 # newer headers need a newer NVIDIA driver, so this stays where ffmpeg 7.1 put it
 # renovate: datasource=github-tags depName=FFmpeg/nv-codec-headers versioning=regex:^n(?<major>\d+)\.(?<minor>\d+)\.(?<patch>\d+)\.(?<build>\d+)$
-NV_CODEC_HEADERS_VERSION=n12.2.72.0
+NV_CODEC_HEADERS_VERSION=n13.1.15.0
