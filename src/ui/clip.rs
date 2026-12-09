@@ -11,7 +11,7 @@ use crate::probe::TrackInfo;
 use egui::{pos2, vec2, Id, Rect, Role, Sense, Ui, WidgetInfo};
 
 pub fn draw(ui: &mut Ui, app: &mut App) {
-    let (w, h) = app.size;
+    let (w, h) = app.win.size;
     let (pw, most) = (410f32.min(w - 28.0), (h - 140.0).max(120.0));
     let tracks = app.track_info();
     let (busy, done) = (app.clip.busy, app.clip.done && !app.clip.busy);

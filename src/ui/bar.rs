@@ -18,7 +18,7 @@ fn set(ui: &Ui, name: &str, v: bool) {
 pub fn draw(ui: &mut Ui, app: &mut App, shown: f32) {
     ui.scope(|ui| {
         ui.set_opacity(shown);
-        let (w, h) = app.size;
+        let (w, h) = app.win.size;
         shade(ui.painter(), rect(0.0, h - 90.0, w, 90.0), rgba(0x00000066));
         seek(ui, app, rect(16.0, h - 86.0, w - 32.0, 20.0));
         row(ui, app, w, h);
@@ -60,11 +60,11 @@ fn row(ui: &mut Ui, app: &mut App, w: f32, h: f32) {
     // row or reaches its right-hand buttons
     let at = ui.ctx().pointer_hover_pos();
     let on_row = at.is_some_and(|q| rect(0.0, y - 4.0, w, 64.0).contains(q));
-    let vol_open = get(ui, "vol") && (on_row || app.drag == Some(Drag::Volume));
+    let vol_open = get(ui, "vol") && (on_row || app.win.drag == Some(Drag::Volume));
     let k = ui.ctx().animate_bool_with_time(Id::unique("vol k"), vol_open && w >= 520.0, 0.2);
     let vw = 48.0 + 88.0 * k;
     pill(x, vw);
-    let silent = app.muted || app.volume == 0.0;
+    let silent = app.prefs.muted || app.prefs.volume == 0.0;
     let mute = button_at(
         ui,
         rect(x + 4.0, y + 4.0, 40.0, 40.0),
@@ -120,7 +120,7 @@ fn row(ui: &mut Ui, app: &mut App, w: f32, h: f32) {
     x += 4.0;
     autoplay(ui, app, rect(x, y + 4.0, 56.0, 40.0));
     x += 56.0;
-    let fs = if app.full { (icons::UNFULL, "Exit full screen") } else { (icons::FULL, "Full screen") };
+    let fs = if app.win.full { (icons::UNFULL, "Exit full screen") } else { (icons::FULL, "Full screen") };
     for (icon, open, tip_, key) in [
         (icons::GEAR, Some(Open::Settings), "Settings", ""),
         (icons::CUT, Some(Open::Clip), "Clip", "C"),
@@ -134,7 +134,7 @@ fn row(ui: &mut Ui, app: &mut App, w: f32, h: f32) {
         if button_at(ui, rect(x, y + 4.0, 40.0, 40.0), icon, 24.0, t, on, false).clicked() {
             match open {
                 Some(o) => app.flip(o),
-                None => app.fullscreen(!app.full),
+                None => app.fullscreen(!app.win.full),
             }
         }
         x += 40.0;
@@ -147,11 +147,11 @@ fn row(ui: &mut Ui, app: &mut App, w: f32, h: f32) {
             set(ui, "steps", true);
         } else if right.contains(q) || !on_row {
             set(ui, "steps", false);
-            if app.drag != Some(Drag::Volume) {
+            if app.win.drag != Some(Drag::Volume) {
                 set(ui, "vol", false);
             }
         }
-    } else if app.drag != Some(Drag::Volume) {
+    } else if app.win.drag != Some(Drag::Volume) {
         set(ui, "vol", false);
         set(ui, "steps", false);
     }
@@ -210,7 +210,7 @@ fn wheel_volume(ui: &mut Ui, app: &mut App) {
     ui.data_mut(|d| d.insert_temp(id, total - notches));
     if notches != 0.0 {
         // the slider shows the level, so no message like the arrow keys'
-        app.set_volume(app.volume + 0.05 * f64::from(notches), app.muted && notches < 0.0);
+        app.set_volume(app.prefs.volume + 0.05 * f64::from(notches), app.prefs.muted && notches < 0.0);
         app.dirty = true;
     }
 }
@@ -218,18 +218,18 @@ fn wheel_volume(ui: &mut Ui, app: &mut App) {
 fn volume(ui: &mut Ui, app: &mut App, t: Rect, y: f32, k: f32, silent: bool) {
     let hit = rect(t.min.x - 4.0, y + 8.0, t.width() + 12.0, 32.0);
     let resp = ui.interact(hit, Id::unique("volume"), Sense::CLICK | Sense::DRAG);
-    resp.widget_info(|| WidgetInfo::slider(true, app.volume, "Volume"));
+    resp.widget_info(|| WidgetInfo::slider(true, app.prefs.volume, "Volume"));
     if resp.is_pointer_button_down_on() {
-        app.drag = Some(Drag::Volume);
+        app.win.drag = Some(Drag::Volume);
     }
-    if let Some(q) = resp.interact_pointer_pos().filter(|_| app.drag == Some(Drag::Volume)) {
+    if let Some(q) = resp.interact_pointer_pos().filter(|_| app.win.drag == Some(Drag::Volume)) {
         let v = f64::from(((q.x - t.min.x) / t.width().max(1.0)).clamp(0.0, 1.0));
         app.set_volume(v, v == 0.0);
     }
-    if app.drag == Some(Drag::Volume) && !ui.input(|i| i.pointer.primary_down()) {
-        app.drag = None;
+    if app.win.drag == Some(Drag::Volume) && !ui.input(|i| i.pointer.primary_down()) {
+        app.win.drag = None;
     }
-    let v = if silent { 0.0 } else { app.volume as f32 };
+    let v = if silent { 0.0 } else { app.prefs.volume as f32 };
     let p = ui.painter();
     fill(p, t, 2.0, rgba(0xffffff4d));
     fill(p, rect(t.min.x, t.min.y, t.width() * v, 4.0), 2.0, WHITE);
@@ -238,27 +238,27 @@ fn volume(ui: &mut Ui, app: &mut App, t: Rect, y: f32, k: f32, silent: bool) {
 
 fn autoplay(ui: &mut Ui, app: &mut App, ab: Rect) {
     let resp = ui.interact(ab, Id::unique("autoplay"), Sense::click());
-    resp.widget_info(|| WidgetInfo::selected(Role::CheckBox, true, app.auto, "Autoplay"));
+    resp.widget_info(|| WidgetInfo::selected(Role::CheckBox, true, app.prefs.auto, "Autoplay"));
     let p = ui.painter();
     if resp.hovered() {
         fill(p, ab, 20.0, HOVER);
     }
-    let k = ui.ctx().animate_bool_with_time(Id::unique("auto k"), app.auto, 0.15);
+    let k = ui.ctx().animate_bool_with_time(Id::unique("auto k"), app.prefs.auto, 0.15);
     switch(p, ab.min.x + 10.0, ab.center().y, k);
-    let icon = if app.auto { icons::PLAY } else { icons::PAUSE };
+    let icon = if app.prefs.auto { icons::PLAY } else { icons::PAUSE };
     icons::paint(p, icon, rect(ab.min.x + 10.0 + 24.0 * k, ab.center().y - 6.0, 12.0, 12.0), DARK);
     focus_ring(p, &resp);
-    tip(&resp, (if app.auto { "Autoplay is on" } else { "Autoplay is off" }, ""));
+    tip(&resp, (if app.prefs.auto { "Autoplay is on" } else { "Autoplay is off" }, ""));
     if resp.clicked() {
-        app.set_auto(!app.auto);
+        app.set_auto(!app.prefs.auto);
     }
 }
 
 /// Hovering next or previous video shows that video's thumbnail and the shortcut.
 fn card(ui: &mut Ui, app: &mut App, b: Rect, next: bool) {
     let j = if next { app.peek_next() } else { app.prev_idx() };
-    let Some(path) = j.and_then(|j| app.files.get(j)).map(|f| f.path.clone()) else { return };
-    let (w, h) = app.size;
+    let Some(path) = j.and_then(|j| app.list.files.get(j)).map(|f| f.path.clone()) else { return };
+    let (w, h) = app.win.size;
     let r = rect(lp::centre_in(b.center().x, 138.0, w) - 130.0, h - 90.0 - 186.0, 260.0, 186.0);
     let p = ui.painter().clone();
     panel(&p, r, 12.0, rgba(0x1c1c1ceb));
@@ -273,9 +273,9 @@ fn card(ui: &mut Ui, app: &mut App, b: Rect, next: bool) {
 /// A video's thumbnail, asked for if it isn't there yet.
 pub fn thumb(p: &egui::Painter, app: &mut App, path: &str, r: Rect) {
     fill(p, r, 8.0, rgba(0x262626ff));
-    app.visible.push(path.into());
-    let tick = app.thumb_tick;
-    if let Some(t) = app.thumbs.get_mut(path) {
+    app.list.visible.push(path.into());
+    let tick = app.list.thumb_tick;
+    if let Some(t) = app.list.thumbs.get_mut(path) {
         t.used = tick;
         if let Some(i) = &t.img {
             cover(p, i, r, 8.0);
@@ -316,32 +316,32 @@ fn seek(ui: &mut Ui, app: &mut App, r: Rect) {
     let frac = |x: f32| f64::from(((x - r.min.x) / r.width().max(1.0)).clamp(0.0, 1.0));
     let (pressed, down) = ui.input(|i| (i.pointer.primary_pressed(), i.pointer.primary_down()));
     if let Some(q) = resp.interact_pointer_pos() {
-        if pressed && app.drag.is_none() && app.ready() {
+        if pressed && app.win.drag.is_none() && app.ready() {
             if let Some(w) = edge_at(app, r, q.x) {
                 if app.playing {
                     app.set_playing(false);
-                    app.flash = None;
+                    app.win.flash = None;
                 }
-                app.drag = Some(Drag::Edge(w));
+                app.win.drag = Some(Drag::Edge(w));
             } else {
-                app.drag = Some(Drag::Seek);
+                app.win.drag = Some(Drag::Seek);
             }
         }
-        match app.drag {
+        match app.win.drag {
             Some(Drag::Seek) => app.scrub_to(frac(q.x) * d),
             Some(Drag::Edge(w)) => app.drag_edge(w, frac(q.x) * d),
             _ => {}
         }
     }
-    if matches!(app.drag, Some(Drag::Seek | Drag::Edge(_))) && !down {
-        app.drag = None;
+    if matches!(app.win.drag, Some(Drag::Seek | Drag::Edge(_))) && !down {
+        app.win.drag = None;
     }
     let hover = resp.hover_pos();
-    if matches!(app.drag, Some(Drag::Edge(_))) || hover.is_some_and(|q| app.drag.is_none() && edge_at(app, r, q.x).is_some()) {
+    if matches!(app.win.drag, Some(Drag::Edge(_))) || hover.is_some_and(|q| app.win.drag.is_none() && edge_at(app, r, q.x).is_some()) {
         ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
     }
-    let dragging = matches!(app.drag, Some(Drag::Seek | Drag::Edge(_)));
-    let on = dragging || (resp.hovered() && app.drag.is_none());
+    let dragging = matches!(app.win.drag, Some(Drag::Seek | Drag::Edge(_)));
+    let on = dragging || (resp.hovered() && app.win.drag.is_none());
     let k = ui.ctx().animate_bool_with_time(Id::unique("seek k"), on, 0.12);
     let th = 4.0 + 2.0 * k;
     let rail = |a: f32, b: f32| rect(r.min.x + r.width() * a, r.center().y - th / 2.0, r.width() * (b - a).max(0.0), th);

@@ -191,6 +191,74 @@ struct Hold {
     next: Instant,
 }
 
+/// Up next: the folder's videos, their order, the search and the thumbnails.
+#[derive(Default)]
+pub struct List {
+    pub files: Vec<pl::VideoFile>,
+    pub idx: Option<usize>,
+    pub folder: String,
+    pub sort: pl::Sort,
+    /// places in `files` the list shows
+    pub shown: Vec<usize>,
+    /// the list scrolls to the open video, or to the top, at the next drawing
+    pub show_cur: bool,
+    pub to_top: bool,
+    hist: Vec<String>,
+    seen: HashSet<String>,
+    /// with shuffle on, the next video is picked ahead, so its preview is the one that plays
+    planned: Option<(String, String, Option<HashSet<String>>)>,
+    pub thumbs: HashMap<String, Thumb>,
+    pub visible: Vec<String>,
+    pub thumb_jobs: usize,
+    pub thumb_tick: u64,
+    pub search_on: bool,
+    pub search: String,
+    /// the search box takes the keyboard at the next drawing
+    pub focus_search: bool,
+}
+
+/// The playback options, kept between runs.
+pub struct Prefs {
+    pub rate: f64,
+    pub volume: f64,
+    pub muted: bool,
+    /// play the next video at the end
+    pub auto: bool,
+    pub loop_all: bool,
+    pub loop_one: bool,
+    /// the window stays above other windows
+    pub on_top: bool,
+    pub shuf: bool,
+}
+
+/// What the Video info panel shows: ffprobe's facts and the frame times.
+#[derive(Default)]
+pub struct Info {
+    pub probe: Option<Probe>,
+    pub probe_err: bool,
+    probing: bool,
+    pub times: Option<Vec<f64>>,
+    pub counting: bool,
+}
+
+/// The window's state, and what's shown over the video besides the controls.
+pub struct Win {
+    /// a right-click or other menu is open
+    pub menu: bool,
+    pub snack: Option<Snack>,
+    pub osd: Option<(String, Instant)>,
+    pub flash: Option<(bool, Instant)>,
+    pub full: bool,
+    pub maxed: bool,
+    /// a file is being dragged over the window
+    pub drop: bool,
+    /// when the controls hide; None keeps them
+    idle_at: Option<Instant>,
+    pub idle: bool,
+    pub size: (f32, f32),
+    pub drag: Option<Drag>,
+}
+
 pub struct App {
     pub engine: Engine,
     pub set: Settings,
@@ -201,29 +269,10 @@ pub struct App {
     /// something changed: draw again
     pub dirty: bool,
 
-    // the list
-    pub files: Vec<pl::VideoFile>,
-    pub idx: Option<usize>,
-    pub folder: String,
-    pub sort: pl::Sort,
-    /// places in `files` the list shows
-    pub shown: Vec<usize>,
-    /// the list scrolls to the open video, or to the top, at the next drawing
-    pub show_cur: bool,
-    pub list_top: bool,
-    hist: Vec<String>,
-    seen: HashSet<String>,
-    /// with shuffle on, the next video is picked ahead, so its preview is the one that plays
-    planned: Option<(String, String, Option<HashSet<String>>)>,
-    pub thumbs: HashMap<String, Thumb>,
-    pub visible: Vec<String>,
+    /// Up next: the folder, its order, search and thumbnails
+    pub list: List,
+    /// pictures that arrived and need putting on the graphics card
     pub fresh: Vec<(Fresh, Pixels)>,
-    pub thumb_jobs: usize,
-    pub thumb_tick: u64,
-    pub search_on: bool,
-    pub search: String,
-    /// the search box takes the keyboard at the next drawing
-    pub focus_search: bool,
 
     // playback
     pub media: Option<Media>,
@@ -240,22 +289,12 @@ pub struct App {
     pub error: bool,
     /// nothing has been shown yet, since this moment
     pub starting: Option<Instant>,
-    pub rate: f64,
-    pub volume: f64,
-    pub muted: bool,
-    pub auto: bool,
-    pub loop_all: bool,
-    pub loop_one: bool,
-    /// the window stays above other windows
-    pub on_top: bool,
-    pub shuf: bool,
+    /// the playback options kept between runs
+    pub prefs: Prefs,
     pub a_sel: Option<Vec<usize>>,
     pub a_n: usize,
-    pub probe: Option<Probe>,
-    pub probe_err: bool,
-    probing: bool,
-    pub times: Option<Vec<f64>>,
-    pub counting: bool,
+    /// the Video info panel's facts
+    pub info: Info,
     pub sheet: Option<Sheet>,
     sheet_at: Option<Instant>,
     noted: Instant,
@@ -272,19 +311,8 @@ pub struct App {
     upd_at: Option<Instant>,
     pub build: BuildInfo,
     pub consent: Consent,
-    /// a right-click or other menu is open
-    pub menu: bool,
-    pub snack: Option<Snack>,
-    pub osd: Option<(String, Instant)>,
-    pub flash: Option<(bool, Instant)>,
-    pub full: bool,
-    pub maxed: bool,
-    pub drop: bool,
-    /// when the controls hide; None keeps them
-    idle_at: Option<Instant>,
-    pub idle: bool,
-    pub size: (f32, f32),
-    pub drag: Option<Drag>,
+    /// the window's state and what's shown over the video
+    pub win: Win,
     /// the max size box's text
     pub mb: String,
     save_at: Option<Instant>,
@@ -305,24 +333,8 @@ impl App {
             wake,
             reqs: vec![],
             dirty: true,
-            files: vec![],
-            idx: None,
-            folder: String::new(),
-            sort: pl::Sort::parse(&set.get("sort", String::new())),
-            shown: vec![],
-            show_cur: false,
-            list_top: false,
-            hist: vec![],
-            seen: HashSet::new(),
-            planned: None,
-            thumbs: HashMap::new(),
-            visible: vec![],
             fresh: vec![],
-            thumb_jobs: 0,
-            thumb_tick: 0,
-            search_on: false,
-            search: String::new(),
-            focus_search: false,
+            list: List { sort: pl::Sort::parse(&set.get("sort", String::new())), ..List::default() },
             media: None,
             playing: false,
             t: 0.0,
@@ -336,21 +348,19 @@ impl App {
             loaded: false,
             error: false,
             starting: None,
-            rate: set.get("rate", 1.0f64).clamp(0.25, 2.0),
-            volume: set.get("vol", 1.0f64).clamp(0.0, 1.0),
-            muted: set.get("muted", false),
-            auto: set.get("auto", true),
-            loop_all: set.get("loopAll", false),
-            loop_one: set.get("loopOne", false),
-            on_top: set.get("onTop", false),
-            shuf: set.get("shuf", false),
+            prefs: Prefs {
+                rate: set.get("rate", 1.0f64).clamp(0.25, 2.0),
+                volume: set.get("vol", 1.0f64).clamp(0.0, 1.0),
+                muted: set.get("muted", false),
+                auto: set.get("auto", true),
+                loop_all: set.get("loopAll", false),
+                loop_one: set.get("loopOne", false),
+                on_top: set.get("onTop", false),
+                shuf: set.get("shuf", false),
+            },
             a_sel: None,
             a_n: 0,
-            probe: None,
-            probe_err: false,
-            probing: false,
-            times: None,
-            counting: false,
+            info: Info::default(),
             sheet: None,
             sheet_at: None,
             noted: now,
@@ -365,22 +375,24 @@ impl App {
             upd_at: None,
             build: BuildInfo::current(),
             consent: Consent::Ask,
-            menu: false,
-            snack: None,
-            osd: None,
-            flash: None,
-            full: false,
-            maxed: false,
-            drop: false,
-            idle_at: None,
-            idle: false,
-            size: (1280.0, 800.0),
-            drag: None,
+            win: Win {
+                menu: false,
+                snack: None,
+                osd: None,
+                flash: None,
+                full: false,
+                maxed: false,
+                drop: false,
+                idle_at: None,
+                idle: false,
+                size: (1280.0, 800.0),
+                drag: None,
+            },
             mb: if mb > 0.0 { mb.to_string() } else { String::new() },
             save_at: None,
             set,
         };
-        a.engine.audio().set_rate(a.rate);
+        a.engine.audio().set_rate(a.prefs.rate);
         a.apply_volume();
         let found: Option<UpdateInfo> = a.set.get("updFound", None);
         a.about.upd = found.filter(|u| lf::ver_newer(&u.version, a.build.version));
@@ -406,7 +418,7 @@ impl App {
             Cause::Crash => "RadClip restarted after a crash",
         };
         // the first crash asks about crash reports; after that it only offers the log
-        self.snack = Some(if self.consent == Consent::Ask {
+        self.win.snack = Some(if self.consent == Consent::Ask {
             let buttons = vec![("Send", SnackDo::Send), ("Don't send", SnackDo::DontSend)];
             Snack { text: format!("{what}. Send crash reports?"), buttons, until: None }
         } else {
@@ -436,7 +448,7 @@ impl App {
     }
 
     pub fn say(&mut self, s: impl Into<String>) {
-        self.osd = Some((s.into(), Instant::now() + Duration::from_millis(700)));
+        self.win.osd = Some((s.into(), Instant::now() + Duration::from_millis(700)));
         self.dirty = true;
     }
 
@@ -450,7 +462,7 @@ impl App {
     }
 
     pub fn cur(&self) -> Option<&pl::VideoFile> {
-        self.files.get(self.idx?)
+        self.list.files.get(self.list.idx?)
     }
     pub fn dur(&self) -> f64 {
         self.media.as_ref().map_or(0.0, |m| m.duration)
@@ -478,8 +490,8 @@ impl App {
         if meta.is_dir() {
             return self.spawn(move || Msg::Target(read_folder(&p, None), Opened::Fresh));
         }
-        self.files = vec![pl_file(folder::item(&p, &meta))];
-        self.folder.clear();
+        self.list.files = vec![pl_file(folder::item(&p, &meta))];
+        self.list.folder.clear();
         self.reset_list();
         self.load(0, true);
         self.spawn(move || {
@@ -489,26 +501,26 @@ impl App {
     }
 
     fn reset_list(&mut self) {
-        self.idx = None;
-        self.search.clear();
-        self.hist.clear();
-        self.seen.clear();
-        self.planned = None;
-        self.list_top = true;
+        self.list.idx = None;
+        self.list.search.clear();
+        self.list.hist.clear();
+        self.list.seen.clear();
+        self.list.planned = None;
+        self.list.to_top = true;
         self.relist();
     }
 
     /// Works out which rows the list shows.
     pub fn relist(&mut self) {
-        self.shown = pl::search(&self.files, &self.search);
+        self.list.shown = pl::search(&self.list.files, &self.list.search);
         self.dirty = true;
     }
 
     pub fn sort_files(&mut self) {
         let keep = self.cur().map(|f| f.path.clone());
-        pl::sort_files(&mut self.files, self.sort);
-        self.idx = keep.and_then(|k| self.files.iter().position(|f| f.path == k));
-        self.show_cur = true;
+        pl::sort_files(&mut self.list.files, self.list.sort);
+        self.list.idx = keep.and_then(|k| self.list.files.iter().position(|f| f.path == k));
+        self.list.show_cur = true;
         self.relist();
     }
 
@@ -529,8 +541,8 @@ impl App {
                     self.starting = None;
                     return self.say("No playable videos found there");
                 }
-                self.files = t.files;
-                self.folder = t.folder;
+                self.list.files = t.files;
+                self.list.folder = t.folder;
                 self.reset_list();
                 self.sort_files();
                 self.load(0, true);
@@ -541,14 +553,14 @@ impl App {
                 if t.start.as_deref().map(str::to_lowercase) != Some(cur.path.to_lowercase()) {
                     return;
                 }
-                self.files = t.files;
-                self.folder = t.folder;
+                self.list.files = t.files;
+                self.list.folder = t.folder;
                 // keep the path as it was opened, whatever its case in the folder
-                match self.files.iter_mut().find(|f| f.path.to_lowercase() == cur.path.to_lowercase()) {
+                match self.list.files.iter_mut().find(|f| f.path.to_lowercase() == cur.path.to_lowercase()) {
                     Some(f) => f.path.clone_from(&cur.path),
-                    None => self.files.push(cur.clone()),
+                    None => self.list.files.push(cur.clone()),
                 }
-                self.idx = self.files.iter().position(|f| f.path == cur.path);
+                self.list.idx = self.list.files.iter().position(|f| f.path == cur.path);
                 self.sort_files();
             }
         }
@@ -560,10 +572,10 @@ impl App {
     }
 
     pub fn load(&mut self, i: usize, play: bool) {
-        let Some(f) = self.files.get(i).cloned() else { return };
-        self.idx = Some(i);
-        pl::visit(&mut self.hist, &f.path);
-        self.seen.insert(f.path.clone());
+        let Some(f) = self.list.files.get(i).cloned() else { return };
+        self.list.idx = Some(i);
+        pl::visit(&mut self.list.hist, &f.path);
+        self.list.seen.insert(f.path.clone());
         let r = self.resume.take().filter(|r| r.path == f.path);
         let at = r.as_ref().map_or(0.0, |r| r.at);
         self.playing = play && r.as_ref().is_none_or(|r| r.playing);
@@ -571,10 +583,10 @@ impl App {
         self.engine.play(self.playing, None);
         (self.media, self.loaded, self.error, self.stepped, self.step_q) = (None, false, false, false, 0);
         (self.scrub, self.scrub_next, self.pos, self.t) = (None, None, Some(at), at);
-        (self.probe, self.probe_err, self.probing) = (None, false, false);
-        (self.times, self.counting) = (None, true);
+        (self.info.probe, self.info.probe_err, self.info.probing) = (None, false, false);
+        (self.info.times, self.info.counting) = (None, true);
         (self.sheet, self.sheet_at) = (None, None);
-        self.drag = None;
+        self.win.drag = None;
         report::note_video(&f.path);
         self.reqs.push(Req::Title(f.name.clone()));
         let p = f.path.clone();
@@ -588,7 +600,7 @@ impl App {
         if !self.clip.busy {
             self.clip.file.clear();
         }
-        self.show_cur = true;
+        self.list.show_cur = true;
         self.idle_kick();
         self.dirty = true;
     }
@@ -624,11 +636,11 @@ impl App {
     }
 
     pub fn load_probe(&mut self) {
-        if self.probing || self.probe.is_some() || self.probe_err {
+        if self.info.probing || self.info.probe.is_some() || self.info.probe_err {
             return;
         }
         let Some(p) = self.cur().map(|f| f.path.clone()) else { return };
-        self.probing = true;
+        self.info.probing = true;
         self.spawn(move || {
             let r = probe::probe(&p);
             Msg::Probe(p, r)
@@ -638,7 +650,7 @@ impl App {
     // ---------- transport ----------
 
     pub fn toggle(&mut self) {
-        if self.idx.is_none() || self.error {
+        if self.list.idx.is_none() || self.error {
             return;
         }
         self.set_playing(!self.playing);
@@ -660,10 +672,10 @@ impl App {
             self.engine.play(true, from);
         } else {
             self.engine.play(false, None);
-            self.idle = false;
+            self.win.idle = false;
         }
         if on != self.playing {
-            self.flash = Some((on, Instant::now()));
+            self.win.flash = Some((on, Instant::now()));
         }
         self.playing = on;
         self.note(true);
@@ -680,7 +692,7 @@ impl App {
         if !self.ready() {
             return;
         }
-        let free = matches!(self.drag, Some(Drag::Edge(_)));
+        let free = matches!(self.win.drag, Some(Drag::Edge(_)));
         let t = lp::seek_limit(t, self.dur(), self.clip_range().filter(|_| !free));
         self.pos = Some(t);
         self.stepped = false;
@@ -694,7 +706,7 @@ impl App {
         if !self.ready() {
             return;
         }
-        let free = matches!(self.drag, Some(Drag::Edge(_)));
+        let free = matches!(self.win.drag, Some(Drag::Edge(_)));
         let t = lp::seek_limit(t, self.dur(), self.clip_range().filter(|_| !free));
         self.scrub = Some(t);
         if self.engine.seeking() {
@@ -716,7 +728,7 @@ impl App {
         }
         if self.playing {
             self.set_playing(false);
-            self.flash = None;
+            self.win.flash = None;
         }
         self.step_q = (self.step_q + n).clamp(-3, 3);
         self.run_steps();
@@ -757,36 +769,36 @@ impl App {
     }
 
     pub fn set_rate(&mut self, r: f64) {
-        self.rate = r;
+        self.prefs.rate = r;
         self.engine.audio().set_rate(r);
         self.keep("rate", r);
         self.say(format!("{r}×"));
     }
 
     fn apply_volume(&self) {
-        self.engine.audio().set_volume(if self.muted { 0.0 } else { self.volume as f32 });
+        self.engine.audio().set_volume(if self.prefs.muted { 0.0 } else { self.prefs.volume as f32 });
     }
     pub fn set_volume(&mut self, v: f64, muted: bool) {
-        self.volume = (v.clamp(0.0, 1.0) * 100.0).round() / 100.0;
-        self.muted = muted;
+        self.prefs.volume = (v.clamp(0.0, 1.0) * 100.0).round() / 100.0;
+        self.prefs.muted = muted;
         self.apply_volume();
-        self.keep("vol", self.volume);
+        self.keep("vol", self.prefs.volume);
         self.keep("muted", muted);
     }
     pub fn mute(&mut self) {
-        let v = if self.muted && self.volume == 0.0 { 0.5 } else { self.volume };
-        self.set_volume(v, !self.muted);
+        let v = if self.prefs.muted && self.prefs.volume == 0.0 { 0.5 } else { self.prefs.volume };
+        self.set_volume(v, !self.prefs.muted);
     }
 
     pub fn fullscreen(&mut self, on: bool) {
-        self.full = on;
+        self.win.full = on;
         self.reqs.push(Req::Fullscreen(on));
         self.dirty = true;
     }
 
     /// Keeps the window above other windows; saved between runs.
     pub fn set_on_top(&mut self, on: bool) {
-        self.on_top = on;
+        self.prefs.on_top = on;
         self.keep("onTop", on);
         self.reqs.push(Req::OnTop(on));
         self.say(if on { "Always on top" } else { "Always on top off" });
@@ -794,66 +806,66 @@ impl App {
 
     /// Shows the controls, and hides them again after 2.5 s of no movement while playing.
     pub fn idle_kick(&mut self) {
-        self.dirty |= self.idle;
-        self.idle = false;
-        self.idle_at = Some(Instant::now() + Duration::from_millis(2500));
+        self.dirty |= self.win.idle;
+        self.win.idle = false;
+        self.win.idle_at = Some(Instant::now() + Duration::from_millis(2500));
     }
     fn may_idle(&self) -> bool {
         self.playing
-            && self.drag.is_none()
+            && self.win.drag.is_none()
             && !matches!(self.open, Open::Settings | Open::Clip | Open::Info)
-            && !self.menu
+            && !self.win.menu
             && !self.about.open
     }
 
     // ---------- next and previous ----------
 
     pub fn shuffling(&self) -> bool {
-        self.auto && self.shuf
+        self.prefs.auto && self.prefs.shuf
     }
     fn next_opts(&self, manual: bool) -> pl::NextOpts {
-        pl::NextOpts { shuffle: self.shuffling(), auto: self.auto, loop_all: self.loop_all, manual }
+        pl::NextOpts { shuffle: self.shuffling(), auto: self.prefs.auto, loop_all: self.prefs.loop_all, manual }
     }
 
     fn next_idx(&mut self, manual: bool) -> Option<usize> {
-        let i = self.idx?;
-        if let Some((from, path, fresh)) = self.planned.take() {
-            if self.shuffling() && from == self.files[i].path && (manual || fresh.is_none() || self.loop_all) {
-                if let Some(j) = self.files.iter().position(|f| f.path == path) {
+        let i = self.list.idx?;
+        if let Some((from, path, fresh)) = self.list.planned.take() {
+            if self.shuffling() && from == self.list.files[i].path && (manual || fresh.is_none() || self.prefs.loop_all) {
+                if let Some(j) = self.list.files.iter().position(|f| f.path == path) {
                     if let Some(s) = fresh {
-                        self.seen = s;
+                        self.list.seen = s;
                     }
                     return Some(j);
                 }
             }
         }
-        let (n, fresh) = pl::next_index(&self.files, i, self.next_opts(manual), &self.seen, random);
+        let (n, fresh) = pl::next_index(&self.list.files, i, self.next_opts(manual), &self.list.seen, random);
         if let Some(s) = fresh {
-            self.seen = s;
+            self.list.seen = s;
         }
         n
     }
 
     /// The video next would play, without moving on.
     pub fn peek_next(&mut self) -> Option<usize> {
-        let i = self.idx?;
+        let i = self.list.idx?;
         if !self.shuffling() {
-            return pl::next_index(&self.files, i, self.next_opts(true), &self.seen, random).0;
+            return pl::next_index(&self.list.files, i, self.next_opts(true), &self.list.seen, random).0;
         }
-        let here = self.files[i].path.clone();
+        let here = self.list.files[i].path.clone();
         let find = |files: &[pl::VideoFile], p: &str| files.iter().position(|f| f.path == p);
-        if let Some(j) = self.planned.as_ref().filter(|p| p.0 == here).and_then(|p| find(&self.files, &p.1)) {
+        if let Some(j) = self.list.planned.as_ref().filter(|p| p.0 == here).and_then(|p| find(&self.list.files, &p.1)) {
             return Some(j);
         }
-        let (n, fresh) = pl::next_index(&self.files, i, self.next_opts(true), &self.seen, random);
-        self.planned = n.map(|n| (here, self.files[n].path.clone(), fresh));
+        let (n, fresh) = pl::next_index(&self.list.files, i, self.next_opts(true), &self.list.seen, random);
+        self.list.planned = n.map(|n| (here, self.list.files[n].path.clone(), fresh));
         n
     }
     pub fn prev_idx(&self) -> Option<usize> {
-        pl::prev_index(&self.files, self.idx, self.shuffling(), &self.hist)
+        pl::prev_index(&self.list.files, self.list.idx, self.shuffling(), &self.list.hist)
     }
     pub fn next_off(&self) -> bool {
-        lp::next_disabled(self.idx, self.files.len(), self.shuffling(), self.auto, self.loop_all)
+        lp::next_disabled(self.list.idx, self.list.files.len(), self.shuffling(), self.prefs.auto, self.prefs.loop_all)
     }
     pub fn go(&mut self, d: i32) {
         let j = if d > 0 { self.next_idx(true) } else { self.prev_idx() };
@@ -863,24 +875,24 @@ impl App {
     }
 
     pub fn looping_one(&self) -> bool {
-        !self.auto && self.loop_one
+        !self.prefs.auto && self.prefs.loop_one
     }
     pub fn modes(&mut self, auto: bool, loop_one: bool, loop_all: bool, shuf: bool) {
-        if shuf != self.shuf {
-            self.seen = self.cur().map(|f| f.path.clone()).into_iter().collect();
+        if shuf != self.prefs.shuf {
+            self.list.seen = self.cur().map(|f| f.path.clone()).into_iter().collect();
         }
-        (self.auto, self.loop_one, self.loop_all, self.shuf) = (auto, loop_one, loop_all, shuf);
-        self.planned = None;
+        (self.prefs.auto, self.prefs.loop_one, self.prefs.loop_all, self.prefs.shuf) = (auto, loop_one, loop_all, shuf);
+        self.list.planned = None;
         for (k, v) in [("auto", auto), ("loopOne", loop_one), ("loopAll", loop_all), ("shuf", shuf)] {
             self.keep(k, v);
         }
     }
     /// Autoplay and looping the one video turn each other off.
     pub fn set_auto(&mut self, on: bool) {
-        self.modes(on, self.loop_one && !on, self.loop_all, self.shuf);
+        self.modes(on, self.prefs.loop_one && !on, self.prefs.loop_all, self.prefs.shuf);
     }
     pub fn set_loop_one(&mut self, on: bool) {
-        self.modes(self.auto && !on, on, self.loop_all, self.shuf);
+        self.modes(self.prefs.auto && !on, on, self.prefs.loop_all, self.prefs.shuf);
     }
 
     // ---------- sound ----------
@@ -890,7 +902,7 @@ impl App {
     }
     /// The file's details of each audio track.
     pub fn track_info(&self) -> Vec<TrackInfo> {
-        let mut v: Vec<TrackInfo> = self.probe.iter().flat_map(|p| &p.tracks).filter(|t| t.kind == "Audio").cloned().collect();
+        let mut v: Vec<TrackInfo> = self.info.probe.iter().flat_map(|p| &p.tracks).filter(|t| t.kind == "Audio").cloned().collect();
         if v.len() != self.n_tracks() {
             v = (0..self.n_tracks()).map(|_| TrackInfo::default()).collect();
         }
@@ -932,7 +944,7 @@ impl App {
         if self.clip.busy && what != Open::Clip {
             return;
         }
-        if what == Open::Clip && self.idx.is_none() {
+        if what == Open::Clip && self.list.idx.is_none() {
             return;
         }
         self.open = what;
@@ -946,7 +958,7 @@ impl App {
                 self.load_probe();
                 self.load_encoders();
             }
-            Open::Side => self.show_cur = true,
+            Open::Side => self.list.show_cur = true,
             _ => {}
         }
         self.audio_apply();
@@ -984,7 +996,7 @@ impl App {
     }
 
     pub fn source(&self) -> lc::Source {
-        let v = self.probe.iter().flat_map(|p| &p.tracks).find(|t| t.kind == "Video");
+        let v = self.info.probe.iter().flat_map(|p| &p.tracks).find(|t| t.kind == "Video");
         let m = self.media.as_ref();
         let (w, h) = m.map_or((0, 0), |m| m.size);
         let pick = |a: u32, b: Option<u64>, c| if a > 0 { a } else { b.filter(|x| *x > 0).map_or(c, |x| x as u32) };
@@ -992,7 +1004,7 @@ impl App {
         lc::Source {
             w: pick(w, v.and_then(|v| v.width), 1920),
             h: pick(h, v.and_then(|v| v.height), 1080),
-            fps: lfr::src_rate(self.times.as_deref(), fps),
+            fps: lfr::src_rate(self.info.times.as_deref(), fps),
             codec: v.map_or_else(String::new, |v| v.codec.clone()),
         }
     }
@@ -1203,7 +1215,7 @@ impl App {
 
     /// The graphics device is gone, and every picture on it.
     pub fn lost_pictures(&mut self) {
-        for t in self.thumbs.values_mut() {
+        for t in self.list.thumbs.values_mut() {
             t.img = None;
         }
         (self.sheet, self.clip.still) = (None, None);
@@ -1211,7 +1223,7 @@ impl App {
 
     /// Opens the same video again where it was.
     pub fn reopen(&mut self) {
-        if let Some((i, path)) = self.idx.zip(self.cur().map(|f| f.path.clone())) {
+        if let Some((i, path)) = self.list.idx.zip(self.cur().map(|f| f.path.clone())) {
             let (at, playing) = (self.shown_t(), self.playing);
             self.resume = Some(Resume { path, at, playing });
             self.load(i, true);
@@ -1237,7 +1249,7 @@ impl App {
         }
         let now = Instant::now();
         let due = |t: Option<Instant>| t.is_some_and(|t| t <= now);
-        if !self.loaded && self.idx.is_some() {
+        if !self.loaded && self.list.idx.is_some() {
             if let Some(m) = self.engine.media().filter(|m| m.size.0 > 0) {
                 self.media = Some(m);
                 self.on_loaded();
@@ -1261,7 +1273,7 @@ impl App {
                 self.seek_to(t);
             } else if self.loaded {
                 self.pos = None;
-                if !matches!(self.drag, Some(Drag::Seek | Drag::Edge(_))) {
+                if !matches!(self.win.drag, Some(Drag::Seek | Drag::Edge(_))) {
                     self.scrub = None;
                 }
             }
@@ -1279,7 +1291,7 @@ impl App {
                 self.step(d);
             }
         }
-        if self.playing && !self.engine.seeking() && self.drag.is_none() {
+        if self.playing && !self.engine.seeking() && self.win.drag.is_none() {
             if let Some((_, e)) = self.clip_range().filter(|r| n.t >= r.1 - 0.0005 && r.1 < self.dur() - 0.0005) {
                 self.set_playing(false);
                 self.seek_to(e);
@@ -1292,19 +1304,19 @@ impl App {
         if self.playing {
             self.note(false);
         }
-        if due(self.idle_at) {
-            self.idle_at = None;
+        if due(self.win.idle_at) {
+            self.win.idle_at = None;
             if self.may_idle() {
-                self.idle = true;
+                self.win.idle = true;
                 self.dirty = true;
             }
         }
-        if self.osd.as_ref().is_some_and(|o| o.1 <= now) {
-            self.osd = None;
+        if self.win.osd.as_ref().is_some_and(|o| o.1 <= now) {
+            self.win.osd = None;
             self.dirty = true;
         }
-        if self.snack.as_ref().is_some_and(|s| due(s.until)) {
-            self.snack = None;
+        if self.win.snack.as_ref().is_some_and(|s| due(s.until)) {
+            self.win.snack = None;
             self.dirty = true;
         }
         for c in [&mut self.clip.copied, &mut self.about.copied] {
@@ -1329,9 +1341,9 @@ impl App {
         }
         self.run_thumbs();
         let soon = [
-            self.idle_at,
-            self.osd.as_ref().map(|o| o.1),
-            self.snack.as_ref().and_then(|s| s.until),
+            self.win.idle_at,
+            self.win.osd.as_ref().map(|o| o.1),
+            self.win.snack.as_ref().and_then(|s| s.until),
             self.clip.copied,
             self.about.copied,
             self.save_at,
@@ -1341,7 +1353,7 @@ impl App {
             self.hold.as_ref().map(|h| h.next),
             (self.step_q != 0 || self.scrub_next.is_some()).then(|| now + Duration::from_millis(5)),
             self.starting.map(|_| now + Duration::from_millis(50)),
-            n.next.map(|s| now + Duration::from_secs_f64((s / self.rate).clamp(0.0005, 0.25))),
+            n.next.map(|s| now + Duration::from_secs_f64((s / self.prefs.rate).clamp(0.0005, 0.25))),
         ];
         let wait = soon.into_iter().flatten().map(|t| t.saturating_duration_since(now)).min().unwrap_or(NEVER);
         (n, wait)
@@ -1354,12 +1366,12 @@ impl App {
             self.pos = Some(t);
             return;
         }
-        let next = if self.auto && self.open != Open::Clip { self.next_idx(false) } else { None };
+        let next = if self.prefs.auto && self.open != Open::Clip { self.next_idx(false) } else { None };
         if let Some(j) = next {
             return self.load(j, true);
         }
         self.playing = false;
-        self.idle = false;
+        self.win.idle = false;
         self.note(true);
         self.dirty = true;
     }
@@ -1369,18 +1381,18 @@ impl App {
         let here = |a: &App, p: &str| a.cur().is_some_and(|f| f.path == p);
         match m {
             Msg::Target(r, how) => self.opened(r, how),
-            Msg::Times(p, t) if here(self, &p) => (self.times, self.counting) = (t, false),
+            Msg::Times(p, t) if here(self, &p) => (self.info.times, self.info.counting) = (t, false),
             Msg::Probe(p, r) if here(self, &p) => {
-                self.probing = false;
+                self.info.probing = false;
                 match r {
-                    Ok(x) => self.probe = Some(x),
-                    Err(_) => self.probe_err = true,
+                    Ok(x) => self.info.probe = Some(x),
+                    Err(_) => self.info.probe_err = true,
                 }
                 self.audio_apply();
             }
             Msg::Thumb(p, t, px) => {
-                self.thumb_jobs -= 1;
-                let x = self.thumbs.entry(p.clone()).or_default();
+                self.list.thumb_jobs -= 1;
+                let x = self.list.thumbs.entry(p.clone()).or_default();
                 (x.path, x.dur, x.loading, x.known) = (t.thumb, t.dur, false, true);
                 // an image that couldn't be read isn't tried again
                 x.bad = px.is_none() && x.wanted;

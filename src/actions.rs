@@ -120,16 +120,16 @@ impl App {
     // ---------- Up next ----------
 
     pub fn show_search(&mut self, on: bool) {
-        self.search_on = on;
-        self.focus_search = on;
-        if !on && !self.search.is_empty() {
-            self.search.clear();
+        self.list.search_on = on;
+        self.list.focus_search = on;
+        if !on && !self.list.search.is_empty() {
+            self.list.search.clear();
             self.relist();
         }
     }
 
     pub fn set_sort(&mut self, s: pl::Sort) {
-        self.sort = s;
+        self.list.sort = s;
         self.keep("sort", s.key());
         self.sort_files();
     }
@@ -156,7 +156,7 @@ impl App {
 
     /// A button on the snackbar.
     pub fn snack_do(&mut self, i: usize) {
-        let Some((_, d)) = self.snack.take().and_then(|s| s.buttons.get(i).copied()) else { return };
+        let Some((_, d)) = self.win.snack.take().and_then(|s| s.buttons.get(i).copied()) else { return };
         match d {
             SnackDo::Send => self.set_reports(true),
             SnackDo::DontSend => self.set_reports(false),
@@ -176,18 +176,18 @@ impl App {
                 self.say(lp::seek_text(s));
             }
             Action::Volume(d) => {
-                self.set_volume(self.volume + d, self.muted && d < 0.0);
-                self.say(format!("{:.0}%", self.volume * 100.0));
+                self.set_volume(self.prefs.volume + d, self.prefs.muted && d < 0.0);
+                self.say(format!("{:.0}%", self.prefs.volume * 100.0));
             }
             Action::Step(d) => {
                 if !repeat {
                     self.hold_start(d);
                 }
             }
-            Action::Rate(d) => self.set_rate(lp::step_rate(self.rate, d)),
+            Action::Rate(d) => self.set_rate(lp::step_rate(self.prefs.rate, d)),
             Action::Go(d) => self.go(d),
-            Action::Fullscreen if !repeat => self.fullscreen(!self.full),
-            Action::OnTop if !repeat => self.set_on_top(!self.on_top),
+            Action::Fullscreen if !repeat => self.fullscreen(!self.win.full),
+            Action::OnTop if !repeat => self.set_on_top(!self.prefs.on_top),
             Action::Mute if !repeat => self.mute(),
             Action::SeekFrac(f) => self.seek_to(self.dur() * f),
             Action::Info if !repeat => self.flip(Open::Info),
@@ -205,7 +205,7 @@ impl App {
             self.show_about(false);
         } else if self.open != Open::None {
             self.show(Open::None);
-        } else if self.full {
+        } else if self.win.full {
             self.fullscreen(false);
         }
     }
@@ -226,25 +226,25 @@ impl App {
     /// Starts thumbnails: rows on screen first, else the video nearest the open one, one at a time.
     pub fn run_thumbs(&mut self) {
         // an export gets the CPU to itself, and so does opening a video
-        if self.clip.busy || self.files.is_empty() || !self.ready() {
+        if self.clip.busy || self.list.files.is_empty() || !self.ready() {
             return;
         }
         let side = self.open == Open::Side;
         let most = if side { std::thread::available_parallelism().map_or(2, |n| (n.get() / 2).clamp(2, 6)) } else { 1 };
-        while self.thumb_jobs < most {
-            let t = &self.thumbs;
+        while self.list.thumb_jobs < most {
+            let t = &self.list.thumbs;
             let no_picture =
                 |p: &&String| t.get(*p).is_none_or(|x| !x.loading && !x.bad && x.img.is_none() && (!x.known || x.path.is_some()));
-            let picked = self.visible.iter().find(no_picture).cloned().map(|p| (p, true)).or_else(|| {
-                let near = pl::nearest_first(self.idx.unwrap_or(0), self.files.len().min(4000));
-                near.filter_map(|i| self.files.get(i))
+            let picked = self.list.visible.iter().find(no_picture).cloned().map(|p| (p, true)).or_else(|| {
+                let near = pl::nearest_first(self.list.idx.unwrap_or(0), self.list.files.len().min(4000));
+                near.filter_map(|i| self.list.files.get(i))
                     .find(|f| t.get(&f.path).is_none_or(|x| !x.known && !x.loading))
                     .map(|f| (f.path.clone(), false))
             });
             let Some((p, picture)) = picked else { return };
-            let x = self.thumbs.entry(p.clone()).or_default();
+            let x = self.list.thumbs.entry(p.clone()).or_default();
             (x.loading, x.wanted) = (true, picture);
-            self.thumb_jobs += 1;
+            self.list.thumb_jobs += 1;
             self.spawn(move || {
                 let t = thumbs::list_thumb(&p).unwrap_or(thumbs::ListThumb { thumb: None, dur: None });
                 let px = t.thumb.as_deref().filter(|_| picture).and_then(|j| load_image(j).ok());
@@ -255,9 +255,9 @@ impl App {
 
     /// Lets go of list pictures that haven't been on screen for a while.
     pub fn prune_pictures(&mut self) {
-        let tick = self.thumb_tick;
-        if self.thumbs.values().filter(|t| t.img.is_some()).count() > 250 {
-            for t in self.thumbs.values_mut() {
+        let tick = self.list.thumb_tick;
+        if self.list.thumbs.values().filter(|t| t.img.is_some()).count() > 250 {
+            for t in self.list.thumbs.values_mut() {
                 if tick.saturating_sub(t.used) > 2 {
                     t.img = None;
                 }

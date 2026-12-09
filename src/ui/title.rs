@@ -13,12 +13,12 @@ pub fn draw(ui: &mut Ui, app: &mut App, alpha: f32) -> Chrome {
     let mut chrome = Chrome::default();
     ui.scope(|ui| {
         ui.set_opacity(alpha);
-        let w = app.size.0;
+        let w = app.win.size.0;
         let p = ui.painter().clone();
         let mut x = w;
-        if !app.full {
+        if !app.win.full {
             chrome.title = Some(rect(0.0, 0.0, w, 40.0));
-            for (i, name) in [(2, "Close"), (1, if app.maxed { "Restore" } else { "Maximize" }), (0, "Minimize")] {
+            for (i, name) in [(2, "Close"), (1, if app.win.maxed { "Restore" } else { "Maximize" }), (0, "Minimize")] {
                 x -= 46.0;
                 let r = rect(x, 0.0, 46.0, 40.0);
                 let resp = ui.interact(r, Id::unique(("window", i)), Sense::click());
@@ -35,7 +35,7 @@ pub fn draw(ui: &mut Ui, app: &mut App, alpha: f32) -> Chrome {
                         0 => {
                             p.line_segment([pos2(l + 1.0, t + 5.5), pos2(l + 10.0, t + 5.5)], s);
                         }
-                        1 if app.maxed => {
+                        1 if app.win.maxed => {
                             p.rect_stroke(rect(l + 0.5, t + 2.5, 8.0, 8.0), 1.5, s, egui::StrokeKind::Middle);
                             p.line_segment([pos2(l + 3.5, t + 0.8), pos2(l + 10.2, t + 0.8)], s);
                             p.line_segment([pos2(l + 10.2, t + 0.8), pos2(l + 10.2, t + 7.5)], s);
@@ -60,7 +60,7 @@ pub fn draw(ui: &mut Ui, app: &mut App, alpha: f32) -> Chrome {
                 }
             }
         }
-        if app.on_top && !app.full {
+        if app.prefs.on_top && !app.win.full {
             // shown only while on, so a click here turns it off
             x -= 46.0;
             let r = rect(x, 0.0, 46.0, 40.0);

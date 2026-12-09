@@ -59,8 +59,8 @@ fn file(ui: &mut Ui, app: &mut App, path: &str) {
 }
 
 fn on_top(ui: &mut Ui, app: &mut App) {
-    if entry(ui, "Always on top", "T", Some(app.on_top), false) {
-        app.set_on_top(!app.on_top);
+    if entry(ui, "Always on top", "T", Some(app.prefs.on_top), false) {
+        app.set_on_top(!app.prefs.on_top);
     }
 }
 
@@ -105,7 +105,7 @@ pub fn video(resp: &Response, app: &mut App) {
 /// The menu for a row of Up next.
 pub fn item(resp: &Response, app: &mut App, i: usize) {
     resp.context_menu(|ui| {
-        let Some(f) = app.files.get(i).cloned() else { return };
+        let Some(f) = app.list.files.get(i).cloned() else { return };
         if entry(ui, "Play", "", None, false) {
             app.load(i, true);
         }

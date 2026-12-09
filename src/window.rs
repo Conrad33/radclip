@@ -171,7 +171,7 @@ pub fn run(start: impl FnOnce(&mut App)) -> Result<()> {
             ..Default::default()
         };
         RegisterClassExW(&raw const wc);
-        let top = if app.on_top { WS_EX_TOPMOST } else { WINDOW_EX_STYLE(0) };
+        let top = if app.prefs.on_top { WS_EX_TOPMOST } else { WINDOW_EX_STYLE(0) };
         let hwnd = CreateWindowExW(
             WS_EX_APPWINDOW | top,
             CLASS,
@@ -343,8 +343,8 @@ impl Host {
         if r.size != size {
             r.resize(size)?;
         }
-        self.app.size = (size.0 as f32 / self.scale, size.1 as f32 / self.scale);
-        let f = frame.as_deref().filter(|_| self.app.idx.is_some() && !self.app.error);
+        self.app.win.size = (size.0 as f32 / self.scale, size.1 as f32 / self.scale);
+        let f = frame.as_deref().filter(|_| self.app.list.idx.is_some() && !self.app.error);
         let at = f.map_or((0, 0, size.0, size.1), |f| fit_box(f64::from(f.shown.0.max(1)), f64::from(f.shown.1.max(1)), size.0, size.1));
         // SAFETY: the wait object belongs to the swap chain; the rest are COM calls on live objects.
         unsafe {
@@ -358,7 +358,7 @@ impl Host {
                 self.ui = Some(Ui::new(&r.gpu.dev, self.prepared.take())?);
             }
             // the glass panels' blurred copy of the picture, only when something could show it
-            let panels = ui && (!self.app.idle || self.app.open != crate::app::Open::None || self.app.menu || self.app.about.open);
+            let panels = ui && (!self.app.win.idle || self.app.open != crate::app::Open::None || self.app.win.menu || self.app.about.open);
             if panels {
                 r.blurred(f, at)?;
             }
@@ -464,8 +464,8 @@ impl Host {
         if let Some(u) = &mut self.ui {
             u.pointer_gone();
         }
-        if self.app.playing && self.app.drag.is_none() {
-            self.app.idle = true;
+        if self.app.playing && self.app.win.drag.is_none() {
+            self.app.win.idle = true;
         }
         self.app.dirty = true;
     }
@@ -512,8 +512,8 @@ impl Host {
     /// What's under a point, as Windows names window parts.
     fn part(&self, l: LPARAM) -> u32 {
         let (x, y) = self.at_screen(l);
-        let (w, h) = self.app.size;
-        if !self.app.full && !self.app.maxed {
+        let (w, h) = self.app.win.size;
+        if !self.app.win.full && !self.app.win.maxed {
             let (e, c) = (6.0, 14.0);
             let (left, right, top, bottom) = (x < e, x >= w - e, y < e, y >= h - e);
             let (nl, nr, nt, nb) = (x < c, x >= w - c, y < c, y >= h - c);
@@ -536,7 +536,7 @@ impl Host {
                 return HTRIGHT;
             }
         }
-        let Some(u) = self.ui.as_ref().filter(|u| self.app.drag.is_none() && !u.menu_open()) else { return HTCLIENT };
+        let Some(u) = self.ui.as_ref().filter(|u| self.app.win.drag.is_none() && !u.menu_open()) else { return HTCLIENT };
         let p = egui::pos2(x, y);
         let c = &u.chrome;
         if c.max.is_some_and(|r| r.contains(p)) {
@@ -692,7 +692,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
         }
         WM_SIZE => {
             with(|h| {
-                h.app.maxed = w.0 as u32 == SIZE_MAXIMIZED;
+                h.app.win.maxed = w.0 as u32 == SIZE_MAXIMIZED;
                 if let Some(u) = &mut h.ui {
                     u.close_menu();
                 }
@@ -825,7 +825,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
         }
         WM_KILLFOCUS | WM_CAPTURECHANGED if msg == WM_KILLFOCUS => {
             with(|h| {
-                h.app.drag = None;
+                h.app.win.drag = None;
                 h.app.hold_end();
                 if let Some(u) = &mut h.ui {
                     u.focus(false);
@@ -889,7 +889,7 @@ unsafe fn set_cursor(c: Option<egui::CursorIcon>) {
 
 impl Host {
     fn cursor(&self) -> Option<egui::CursorIcon> {
-        if self.app.idle && self.app.drag.is_none() {
+        if self.app.win.idle && self.app.win.drag.is_none() {
             return None;
         }
         Some(self.ui.as_ref().map_or(egui::CursorIcon::Default, |u| u.cursor))
@@ -1207,7 +1207,7 @@ unsafe fn dropped(d: Ref<IDataObject>) -> Option<String> {
 }
 
 fn hover(on: bool) {
-    with(|h| (h.app.drop, h.app.dirty) = (on, true));
+    with(|h| (h.app.win.drop, h.app.dirty) = (on, true));
 }
 
 impl IDropTarget_Impl for Drop_Impl {
@@ -1221,7 +1221,7 @@ impl IDropTarget_Impl for Drop_Impl {
         Ok(())
     }
     fn DragOver(&self, _: MODIFIERKEYS_FLAGS, _: &POINTL, e: *mut DROPEFFECT) -> Result<()> {
-        let on = with(|h| h.app.drop).unwrap_or(false);
+        let on = with(|h| h.app.win.drop).unwrap_or(false);
         // SAFETY: as above.
         unsafe { *e = if on { DROPEFFECT_COPY } else { DROPEFFECT_NONE } };
         Ok(())
@@ -1418,7 +1418,7 @@ mod tests {
         app.set_volume(0.0, true);
         app.open_path(&format!("{}/test/media/alpha.mp4", env!("CARGO_MANIFEST_DIR")));
         until(&mut app, "the video", |a| a.engine.now().frame.is_some() && a.ready());
-        app.idle = false;
+        app.win.idle = false;
         set(&mut app);
         let mut u = Ui::new(&r.gpu.dev, None).unwrap();
         r.blurred(Some(&f), at).unwrap();
@@ -1513,10 +1513,10 @@ mod tests {
         app.seek_to(t);
         until(app, "the seek", |a| !a.engine.seeking() && a.engine.now().frame.is_some_and(|f| (f.pts - t).abs() < 0.5));
         let (w, h) = r.size;
-        app.size = (w as f32, h as f32);
+        app.win.size = (w as f32, h as f32);
         // the controls show, as when the pointer is over the window, without the messages and the
         // play/pause flash the steps here left
-        (app.idle, app.osd, app.flash) = (false, None, None);
+        (app.win.idle, app.win.osd, app.win.flash) = (false, None, None);
         // pictures are ready from the second frame
         for _ in 0..3 {
             let (now, _) = app.tick();
