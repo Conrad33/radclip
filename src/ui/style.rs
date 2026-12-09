@@ -95,7 +95,7 @@ pub fn setup(ctx: &Context) {
     ctx.set_theme(egui::Theme::Dark);
     ctx.style_mut_of(egui::Theme::Dark, |s| {
         s.interaction.selectable_labels = false;
-        s.interaction.tooltip_delay = 0.35;
+        s.interaction.tooltip_delay = 0.0;
         s.interaction.show_tooltips_only_when_still = false;
         s.visuals.override_text_color = Some(INK);
         s.visuals.panel_fill = Color32::TRANSPARENT;

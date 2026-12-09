@@ -156,3 +156,15 @@ fn the_wheel_over_the_volume_control_changes_it() {
     wheel(&mut h, 1.5);
     assert!((h.state().volume - 0.5).abs() < 1e-9, "{}", h.state().volume);
 }
+
+#[test]
+fn tooltips_show_as_soon_as_the_pointer_is_over_a_button() {
+    let mut h = opened("alpha.mp4");
+    // the button names itself "Clip"; its tooltip is a second "Clip"
+    assert_eq!(h.query_all_by_label("Clip").count(), 1);
+    let at = h.get_by_label("Clip").rect().center();
+    h.event(egui::Event::PointerMoved(at));
+    // the frame that sees the pointer, then the one that draws the tooltip; no wait after that
+    h.run_steps(2);
+    assert_eq!(h.query_all_by_label("Clip").count(), 2, "the tooltip waited");
+}
