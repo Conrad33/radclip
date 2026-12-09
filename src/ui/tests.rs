@@ -146,6 +146,8 @@ fn the_wheel_over_the_volume_control_changes_it() {
     // one notch up, then two down
     wheel(&mut h, 3.0);
     assert!((h.state().volume - 0.55).abs() < 1e-9, "{}", h.state().volume);
+    // the slider shows it; no "55%" message
+    assert!(h.state().osd.is_none());
     wheel(&mut h, -6.0);
     assert!((h.state().volume - 0.45).abs() < 1e-9, "{}", h.state().volume);
     // half a notch does nothing until the other half comes
