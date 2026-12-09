@@ -167,7 +167,21 @@ pub fn run(start: impl FnOnce(&mut App)) -> Result<()> {
         // keeps the window's shadow with no title bar
         let _ = DwmExtendFrameIntoClientArea(hwnd, &MARGINS { cyTopHeight: 1, ..Default::default() });
         timing::mark("window");
-        let gpu = gpu.recv().map_err(|_| Error::empty())??;
+        // the first frame may be decoded before the graphics device is ready: paint it meanwhile
+        let mut painted = false;
+        let gpu = loop {
+            match gpu.recv_timeout(Duration::from_millis(1)) {
+                Ok(g) => break g?,
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => return Err(Error::empty()),
+            }
+            if !painted {
+                if let Some((p, shown)) = app.engine.take_early() {
+                    paint_early(hwnd, &p, shown);
+                    painted = true;
+                }
+            }
+        };
         app.engine.set_gpu(gpu.clone());
         let rend = Renderer::new(gpu, hwnd, client(hwnd))?;
         timing::mark("swap chain");
@@ -232,6 +246,54 @@ unsafe fn first_size(hwnd: HWND, scale: f32) {
     let (w, h) = (((1280.0 * scale) as i32).min(a.right - a.left), ((800.0 * scale) as i32).min(a.bottom - a.top));
     let (x, y) = (r.left.min(a.right - w).max(a.left), r.top.min(a.bottom - h).max(a.top));
     let _ = SetWindowPos(hwnd, None, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+}
+
+/// Shows the window with the first frame painted by Windows itself, before the graphics device is
+/// ready; Direct3D draws over it from its first frame on. Black around it, as Direct3D draws.
+unsafe fn paint_early(hwnd: HWND, p: &Pixels, shown: (u32, u32)) {
+    let _ = ShowWindow(hwnd, SW_SHOWNORMAL);
+    let _ = SetForegroundWindow(hwnd);
+    let (w, h) = client(hwnd);
+    let (x, y, bw, bh) = fit_box(f64::from(shown.0.max(1)), f64::from(shown.1.max(1)), w, h);
+    let dc = GetDC(Some(hwnd));
+    let black = HBRUSH(GetStockObject(BLACK_BRUSH).0);
+    for r in
+        [(0, 0, w as i32, y), (0, y + bh as i32, w as i32, h as i32), (0, y, x, y + bh as i32), (x + bw as i32, y, w as i32, y + bh as i32)]
+    {
+        FillRect(dc, &RECT { left: r.0, top: r.1, right: r.2, bottom: r.3 }, black);
+    }
+    SetStretchBltMode(dc, HALFTONE);
+    let bi = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: p.w as i32,
+            // rows top down
+            biHeight: -(p.h as i32),
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB.0,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    StretchDIBits(
+        dc,
+        x,
+        y,
+        bw as i32,
+        bh as i32,
+        0,
+        0,
+        p.w as i32,
+        p.h as i32,
+        Some(p.data.as_ptr().cast()),
+        &raw const bi,
+        DIB_RGB_COLORS,
+        SRCCOPY,
+    );
+    ReleaseDC(Some(hwnd), dc);
+    let _ = DwmFlush();
+    timing::first_frame_shown();
 }
 
 /// Does what's due and draws if something changed. Returns how long to sleep, in ms.
@@ -1192,6 +1254,20 @@ mod tests {
         }
         assert_eq!(f.shown, (320, 180));
         check(&r.capture(&f, 320, 180).unwrap(), 320, &BARS);
+    }
+
+    /// The picture painted before the graphics device is ready has the colours Direct3D draws, so
+    /// nothing changes when it takes over.
+    #[test]
+    fn the_early_picture_matches_direct3d() {
+        let (r, f, e) = stage("steps.mp4");
+        let (p, shown) = e.take_early().expect("no early picture");
+        assert_eq!((p.w, p.h, shown), (320, 180, (320, 180)));
+        check(&p.data, 320, &BARS);
+        // and pixel for pixel, the same as Direct3D's within rounding
+        let d3d = r.capture(&f, 320, 180).unwrap();
+        let worst = p.data.iter().zip(&d3d).enumerate().filter(|(i, _)| i % 4 != 3).map(|(_, (a, b))| a.abs_diff(*b)).max().unwrap();
+        assert!(worst <= 3, "differs by up to {worst}");
     }
 
     #[test]

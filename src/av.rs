@@ -450,6 +450,61 @@ impl AvFrame {
         }
     }
 
+    /// The frame as BGRA, to paint before the graphics card is ready, with `sar` its pixel shape;
+    /// and the size it shows at. Only 8-bit 4:2:0 SDR, which is most videos; the colours are worked
+    /// out as the shader does, so the picture doesn't change when the card takes over. Videos wider
+    /// than 1920 skip pixels: it's on screen for a tenth of a second.
+    pub fn early_picture(&self, sar: f64) -> Option<(crate::picture::Pixels, (u32, u32))> {
+        let c = self.colour();
+        // SAFETY: the frame is valid and its planes are as big as its size says.
+        unsafe {
+            let f = &*self.0;
+            let ok = matches!(f.format, AV_PIX_FMT_YUV420P | AV_PIX_FMT_YUVJ420P) && f.linesize[..3].iter().all(|l| *l > 0);
+            if !ok || self.on_card() || c.transfer != 0 || c.wide || !matches!(c.matrix, 601 | 709) {
+                return None;
+            }
+            let (cl, ct) = (f.crop_left, f.crop_top);
+            let (fw, fh) = (f.width as usize - cl - f.crop_right, f.height as usize - ct - f.crop_bottom);
+            let step = fw.div_ceil(1920).max(1);
+            let (w, h) = (fw / step, fh / step);
+            let (kr, kb) = if c.matrix == 709 { (0.2126f32, 0.0722f32) } else { (0.299, 0.114) };
+            let kg = 1.0 - kr - kb;
+            let (ys, yo, cs) = if c.full_range { (1.0 / 255.0, 0.0, 1.0 / 255.0) } else { (1.0 / 219.0, 16.0, 1.0 / 224.0) };
+            let (rv, gu, gv, bu) = (2.0 * (1.0 - kr), 2.0 * kb * (1.0 - kb) / kg, 2.0 * kr * (1.0 - kr) / kg, 2.0 * (1.0 - kb));
+            let to = |v: f32| (v * 255.0 + 0.5).clamp(0.0, 255.0) as u8;
+            // chroma is read between its samples as the shader's sampler does: sited on the left
+            // luma column of each pair, and between the two rows
+            let (uw, uh) = ((f.width as usize).div_ceil(2), (f.height as usize).div_ceil(2));
+            let near = |c: f32, n: usize| {
+                let c = c.clamp(0.0, (n - 1) as f32);
+                let i = c.floor() as usize;
+                (i, (i + 1).min(n - 1), c - i as f32)
+            };
+            let cols: Vec<_> = (0..w).map(|x| near((cl + x * step) as f32 / 2.0, uw)).collect();
+            let mut data = vec![0u8; w * h * 4];
+            for (y, row) in data.chunks_exact_mut(w * 4).enumerate() {
+                let sy = ct + y * step;
+                let yl = f.data[0].add(sy * f.linesize[0] as usize);
+                let (r0, r1, fy) = near(sy as f32 / 2.0 - 0.25, uh);
+                let line = |i: usize, r: usize| f.data[i].add(r * f.linesize[i] as usize);
+                let (u0, u1, v0, v1) = (line(1, r0), line(1, r1), line(2, r0), line(2, r1));
+                let at = |a: *const u8, b: *const u8, (c0, c1, fx): (usize, usize, f32)| {
+                    let top = f32::from(*a.add(c0)) * (1.0 - fx) + f32::from(*a.add(c1)) * fx;
+                    let bottom = f32::from(*b.add(c0)) * (1.0 - fx) + f32::from(*b.add(c1)) * fx;
+                    top * (1.0 - fy) + bottom * fy
+                };
+                for (x, px) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                    let yy = (f32::from(*yl.add(cl + x * step)) - yo) * ys;
+                    let u = (at(u0, u1, cols[x]) - 128.0) * cs;
+                    let v = (at(v0, v1, cols[x]) - 128.0) * cs;
+                    px.copy_from_slice(&[to(yy + bu * u), to(yy - gu * u - gv * v), to(yy + rv * v), 255]);
+                }
+            }
+            let shown = ((fw as f64 * sar).round() as u32, fh as u32);
+            Some((crate::picture::Pixels { w: w as u32, h: h as u32, data }, shown))
+        }
+    }
+
     /// The frame as 4:4:4, for formats the shader doesn't read.
     fn converted(&self) -> Result<AvFrame, String> {
         // SAFETY: the new frame's planes are allocated here to the size the scaler writes, and kept

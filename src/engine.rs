@@ -73,6 +73,10 @@ struct Shared {
     audio: Audio,
     wake: Box<dyn Fn() + Send + Sync>,
     gpu: Mutex<Option<Gpu>>,
+    /// the first video's first frame, for the window to paint while the graphics card gets ready
+    early: Mutex<Option<(crate::picture::Pixels, (u32, u32))>>,
+    /// only the first video makes one
+    want_early: std::sync::atomic::AtomicBool,
 }
 
 impl Shared {
@@ -104,10 +108,17 @@ impl Engine {
             audio: Audio::start(),
             wake: Box::new(wake),
             gpu: Mutex::default(),
+            early: Mutex::default(),
+            want_early: std::sync::atomic::AtomicBool::new(true),
         });
         let s2 = sh.clone();
         let _ = std::thread::Builder::new().name("decode".into()).spawn(move || Worker::new(s2).run());
         Engine { sh }
+    }
+
+    /// The first video's first frame as a picture, if it made one, and the size it shows at.
+    pub fn take_early(&self) -> Option<(crate::picture::Pixels, (u32, u32))> {
+        self.sh.early.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take()
     }
 
     /// The graphics device is ready, or a new one replaces one that was lost.
@@ -414,6 +425,13 @@ impl Worker {
             d.receive()
         });
         crate::timing::mark("first frame decoded");
+        if self.sh.want_early.swap(false, std::sync::atomic::Ordering::Relaxed) {
+            if let Some(p) = early.as_ref().filter(|_| turns == 0).and_then(|f| f.early_picture(sar)) {
+                *self.sh.early.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(p);
+                crate::timing::mark("early picture");
+                (self.sh.wake)();
+            }
+        }
         let up = self.uploader().ok_or("closing")?;
         let fps = input.fps();
         let fd = if fps > 0.0 { 1.0 / fps } else { 1.0 / 30.0 };
