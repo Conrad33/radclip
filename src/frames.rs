@@ -3,8 +3,8 @@
 
 use crate::{probe, process};
 use std::process::{Child, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 // only one count runs at a time: starting a new one (the user switched videos) stops the last
 static COUNTING: Mutex<Option<Child>> = Mutex::new(None);
@@ -17,7 +17,7 @@ fn counting() -> std::sync::MutexGuard<'static, Option<Child>> {
 /// Stops the running count, if any, and puts `next` in its place; returns this count's number.
 fn take_count_slot(next: Option<Child>) -> u64 {
     // numbering and hand-over happen under one lock, so the newest count always has the highest number
-    let (gen, old) = {
+    let (epoch, old) = {
         let mut g = counting();
         let old = std::mem::replace(&mut *g, next);
         (COUNT_GEN.fetch_add(1, Ordering::SeqCst) + 1, old)
@@ -26,7 +26,7 @@ fn take_count_slot(next: Option<Child>) -> u64 {
         let _ = old.kill();
         let _ = old.wait();
     }
-    gen
+    epoch
 }
 
 /// Frame times in seconds from the first frame. MP4/MOV: read from the sample index in
@@ -45,7 +45,7 @@ pub fn frame_times(path: &str) -> Result<Vec<f64>, String> {
         .map_err(|e| e.to_string())?;
     process::track(&child);
     let mut stdout = child.stdout.take().ok_or("no output")?;
-    let gen = take_count_slot(Some(child));
+    let epoch = take_count_slot(Some(child));
     let mut raw = Vec::new();
     let _ = std::io::Read::read_to_end(&mut stdout, &mut raw);
     // reap our process if it is still the current one (a newer count may have replaced and killed it)
@@ -55,7 +55,7 @@ pub fn frame_times(path: &str) -> Result<Vec<f64>, String> {
             *g = None;
         }
     }
-    if COUNT_GEN.load(Ordering::SeqCst) != gen {
+    if COUNT_GEN.load(Ordering::SeqCst) != epoch {
         return Err("cancelled".into()); // a newer count stopped this one partway
     }
     parse_framecrc(&String::from_utf8_lossy(&raw)).ok_or_else(|| "no frames".into())

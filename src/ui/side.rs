@@ -8,7 +8,7 @@ use super::style::*;
 use super::widgets::*;
 use crate::app::{App, Open};
 use crate::logic::{format as lf, playlist as pl};
-use egui::{pos2, vec2, Id, Rect, Role, Sense, Ui, WidgetInfo};
+use egui::{Id, Rect, Role, Sense, Ui, WidgetInfo, pos2, vec2};
 
 const ROW: f32 = 80.0;
 

@@ -5,7 +5,7 @@ use super::style::*;
 use super::widgets::*;
 use crate::app::{App, Drag, Edge, Open};
 use crate::logic::{format as lf, player as lp, range as lr};
-use egui::{pos2, vec2, CursorIcon, Id, Rect, Role, Sense, Ui, WidgetInfo};
+use egui::{CursorIcon, Id, Rect, Role, Sense, Ui, WidgetInfo, pos2, vec2};
 
 /// Remembers something about the bar between frames.
 fn get(ui: &Ui, name: &str) -> bool {

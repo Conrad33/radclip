@@ -33,10 +33,10 @@ pub fn videos(dir: &Path) -> Result<Vec<Item>, String> {
     let mut files = Vec::new();
     for e in std::fs::read_dir(dir).map_err(|e| e.to_string())?.flatten() {
         let p = e.path();
-        if is_video(&p) {
-            if let Some(m) = e.metadata().ok().filter(std::fs::Metadata::is_file) {
-                files.push(item(&p, &m));
-            }
+        if is_video(&p)
+            && let Some(m) = e.metadata().ok().filter(std::fs::Metadata::is_file)
+        {
+            files.push(item(&p, &m));
         }
     }
     Ok(files)

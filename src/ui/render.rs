@@ -4,12 +4,12 @@ use crate::gpu::shader;
 use egui::epaint::{ImageDelta, Primitive, TextureId, Vertex};
 use egui::{ClippedPrimitive, ImageData, TextureFilter, TexturesDelta};
 use std::collections::HashMap;
-use windows::core::Result;
 use windows::Win32::Foundation::RECT;
-use windows::Win32::Graphics::Direct3D::D3D11_SRV_DIMENSION_TEXTURE2D;
 use windows::Win32::Graphics::Direct3D::D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
+use windows::Win32::Graphics::Direct3D::D3D11_SRV_DIMENSION_TEXTURE2D;
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
+use windows::core::Result;
 
 const SRC: &[u8] = include_bytes!("ui.hlsl");
 

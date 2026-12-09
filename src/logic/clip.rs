@@ -23,11 +23,7 @@ pub fn res_choices(src_h: u32) -> Vec<u32> {
 /// source's own rate (or the source's own, rounded, when it's below all of them).
 pub fn gif_rates(sf: f64) -> Vec<f64> {
     let l: Vec<f64> = [50., 25., 20., 15., 10.].into_iter().filter(|x| *x <= sf + 0.5).collect();
-    if l.is_empty() {
-        vec![sf.round()]
-    } else {
-        l
-    }
+    if l.is_empty() { vec![sf.round()] } else { l }
 }
 
 /* Lowest H.264 bitrate (kbps, at 30 fps) at which each resolution is used. From Apple's HLS Authoring
@@ -258,11 +254,7 @@ pub fn nearest(opts: &[f64], val: f64) -> usize {
 
 /// A clip's length: tenths of a second under a minute (9.6 s), else 1:05.3.
 pub fn len_text(len: f64) -> String {
-    if len < 60.0 {
-        format!("{len:.1} s")
-    } else {
-        fmt3(len)
-    }
+    if len < 60.0 { format!("{len:.1} s") } else { fmt3(len) }
 }
 
 /// The resolution setting after switching format: a picked size doesn't carry over between GIF and

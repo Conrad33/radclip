@@ -5,11 +5,7 @@
 pub const RATES: [f64; 8] = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0];
 
 pub fn rate_label(r: f64) -> String {
-    if r == 1.0 {
-        "Normal".into()
-    } else {
-        format!("{r}×")
-    }
+    if r == 1.0 { "Normal".into() } else { format!("{r}×") }
 }
 
 /// The speed d steps faster or slower than r, within the list; from Normal when r isn't in it.

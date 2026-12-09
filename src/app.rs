@@ -16,7 +16,7 @@ use crate::thumbs::{CacheInfo, Thumbs};
 use crate::update::UpdateInfo;
 use crate::{clip, folder, frames, probe, recover, report, shell, thumbs, update};
 use std::collections::{HashMap, HashSet};
-use std::sync::{mpsc, Arc};
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 pub use lr::Edge;
@@ -737,11 +737,11 @@ impl App {
     fn run_steps(&mut self) {
         while self.step_q != 0 && !self.engine.seeking() {
             let dir = self.step_q.signum();
-            if let Some((s, e)) = self.clip_range() {
-                if (dir < 0 && self.t <= s + 0.0005) || (dir > 0 && self.t + self.fd() > e + 0.0005) {
-                    self.step_q = 0;
-                    return;
-                }
+            if let Some((s, e)) = self.clip_range()
+                && ((dir < 0 && self.t <= s + 0.0005) || (dir > 0 && self.t + self.fd() > e + 0.0005))
+            {
+                self.step_q = 0;
+                return;
             }
             if !self.engine.step(dir) {
                 // at either end there's nowhere to go; otherwise the decoder needs a moment
@@ -829,15 +829,16 @@ impl App {
 
     fn next_idx(&mut self, manual: bool) -> Option<usize> {
         let i = self.list.idx?;
-        if let Some((from, path, fresh)) = self.list.planned.take() {
-            if self.shuffling() && from == self.list.files[i].path && (manual || fresh.is_none() || self.prefs.loop_all) {
-                if let Some(j) = self.list.files.iter().position(|f| f.path == path) {
-                    if let Some(s) = fresh {
-                        self.list.seen = s;
-                    }
-                    return Some(j);
-                }
+        if let Some((from, path, fresh)) = self.list.planned.take()
+            && self.shuffling()
+            && from == self.list.files[i].path
+            && (manual || fresh.is_none() || self.prefs.loop_all)
+            && let Some(j) = self.list.files.iter().position(|f| f.path == path)
+        {
+            if let Some(s) = fresh {
+                self.list.seen = s;
             }
+            return Some(j);
         }
         let (n, fresh) = pl::next_index(&self.list.files, i, self.next_opts(manual), &self.list.seen, random);
         if let Some(s) = fresh {
@@ -926,11 +927,7 @@ impl App {
     }
     /// The tracks ticked for the clip.
     pub fn clip_tracks(&self) -> Vec<usize> {
-        if self.fmt() == Format::Gif {
-            vec![]
-        } else {
-            self.clip.tracks.clone().unwrap_or_else(|| self.play_tracks())
-        }
+        if self.fmt() == Format::Gif { vec![] } else { self.clip.tracks.clone().unwrap_or_else(|| self.play_tracks()) }
     }
     /// Plays the tracks that should be heard now: the clip's while its panel is open.
     pub fn audio_apply(&self) {
@@ -1291,11 +1288,13 @@ impl App {
                 self.step(d);
             }
         }
-        if self.playing && !self.engine.seeking() && self.win.drag.is_none() {
-            if let Some((_, e)) = self.clip_range().filter(|r| n.t >= r.1 - 0.0005 && r.1 < self.dur() - 0.0005) {
-                self.set_playing(false);
-                self.seek_to(e);
-            }
+        if self.playing
+            && !self.engine.seeking()
+            && self.win.drag.is_none()
+            && let Some((_, e)) = self.clip_range().filter(|r| n.t >= r.1 - 0.0005 && r.1 < self.dur() - 0.0005)
+        {
+            self.set_playing(false);
+            self.seek_to(e);
         }
         if n.ended && self.playing {
             self.ended();
@@ -1434,11 +1433,11 @@ fn random(n: usize) -> usize {
 fn read_folder(dir: &std::path::Path, start: Option<&std::path::Path>) -> Result<Target, String> {
     let mut files = folder::videos(dir)?;
     let start = start.map(|s| s.to_string_lossy().into_owned());
-    if let Some(s) = &start {
-        if folder::find(&files, s).is_none() {
-            let p = std::path::Path::new(s);
-            files.push(folder::item(p, &std::fs::metadata(p).map_err(|e| e.to_string())?));
-        }
+    if let Some(s) = &start
+        && folder::find(&files, s).is_none()
+    {
+        let p = std::path::Path::new(s);
+        files.push(folder::item(p, &std::fs::metadata(p).map_err(|e| e.to_string())?));
     }
     let folder = dir.file_name().map_or_else(|| dir.to_string_lossy().into_owned(), |s| s.to_string_lossy().into_owned());
     Ok(Target { folder, files: files.into_iter().map(pl_file).collect(), start })

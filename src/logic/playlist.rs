@@ -107,10 +107,11 @@ pub fn next_index(
 
 /// The video to go back to: the previously played file when shuffling, else the one above.
 pub fn prev_index(files: &[VideoFile], idx: Option<usize>, shuffle: bool, hist: &[String]) -> Option<usize> {
-    if shuffle && hist.len() > 1 {
-        if let Some(j) = files.iter().position(|f| f.path == hist[hist.len() - 2]) {
-            return Some(j);
-        }
+    if shuffle
+        && hist.len() > 1
+        && let Some(j) = files.iter().position(|f| f.path == hist[hist.len() - 2])
+    {
+        return Some(j);
     }
     idx?.checked_sub(1)
 }
@@ -150,11 +151,7 @@ pub fn count_text(total: usize, idx: Option<usize>, q: &str, shown: usize) -> (S
 }
 
 pub fn search_hint(total: usize) -> String {
-    if total == 0 {
-        "Search videos".into()
-    } else {
-        format!("Search {}", videos(total))
-    }
+    if total == 0 { "Search videos".into() } else { format!("Search {}", videos(total)) }
 }
 
 /// The list positions from c outwards (after, then before): the order thumbnails are made in.

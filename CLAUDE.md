@@ -46,6 +46,9 @@ icons, `soft.rs` the interface drawn on the CPU before there's a graphics device
 
 ## Rules
 
+- Every `unsafe` block has a `// SAFETY:` comment saying why it's sound. A function is `unsafe fn` only if
+  its caller has something to guarantee (a raw pointer, say), written under `# Safety`; Windows calls
+  that just fail on a bad handle go in a safe function.
 - Nothing new before the first frame. It's decoded on the CPU while the graphics device is made, and
   shown with the interface, drawn on the CPU (`ui/soft.rs`) until the device is ready. `timing::mark`
   shows what costs what, up to the interface showing (`startup.txt`).

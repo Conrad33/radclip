@@ -371,11 +371,7 @@ fn is_info_noise(line: &str) -> bool {
 fn error_tail(stderr: &str) -> String {
     let lines: Vec<&str> = stderr.lines().filter(|l| !l.trim().is_empty()).collect();
     let tail = lines[lines.len().saturating_sub(3)..].join(" ");
-    if tail.is_empty() {
-        "ffmpeg failed".into()
-    } else {
-        tail
-    }
+    if tail.is_empty() { "ffmpeg failed".into() } else { tail }
 }
 
 // ---------- ffmpeg arguments ----------

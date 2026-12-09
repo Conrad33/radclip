@@ -20,10 +20,10 @@ mod widgets;
 
 use crate::app::{App, Fresh, Open, Sheet};
 use crate::picture::Pixels;
-use egui::{pos2, vec2, Context, CursorIcon, Event, Id, Key, Modifiers, PointerButton, Rect, TextureHandle, TextureOptions};
+use egui::{Context, CursorIcon, Event, Id, Key, Modifiers, PointerButton, Rect, TextureHandle, TextureOptions, pos2, vec2};
 use std::time::{Duration, Instant};
-use windows::core::Result;
 use windows::Win32::Graphics::Direct3D11::{ID3D11Device, ID3D11DeviceContext, ID3D11RenderTargetView, ID3D11ShaderResourceView};
+use windows::core::Result;
 
 /// Where the last frame put the title bar's parts, for Windows' hit testing.
 #[derive(Clone, Default)]

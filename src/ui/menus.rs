@@ -3,7 +3,7 @@
 use super::icons;
 use super::style::*;
 use crate::app::{App, Req};
-use egui::{pos2, vec2, Context, Event, Id, Rect, Response, Role, Sense, Ui, WidgetInfo};
+use egui::{Context, Event, Id, Rect, Response, Role, Sense, Ui, WidgetInfo, pos2, vec2};
 
 /// Events for the next frame, from a menu acting on a text box.
 pub const INJECT: &str = "inject";

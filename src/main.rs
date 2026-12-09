@@ -46,10 +46,10 @@ fn main() {
     let mut relaunch = recover::Relaunch::parse(&args);
     let mut path = path_arg(&args).map(|p| std::path::absolute(&p).map_or(p, |a| a.to_string_lossy().into_owned()));
     // started by the installer after an update: pick up where the old version was
-    if let (None, None) = (&path, relaunch.at) {
-        if let Some(r) = recover::take_after_update() {
-            (relaunch.at, relaunch.playing, path) = (Some(r.at), r.playing, Some(r.path));
-        }
+    if let (None, None) = (&path, relaunch.at)
+        && let Some(r) = recover::take_after_update()
+    {
+        (relaunch.at, relaunch.playing, path) = (Some(r.at), r.playing, Some(r.path));
     }
     // restarted after a failure: let the old copy finish exiting first
     if let Some(pid) = relaunch.wait_pid {

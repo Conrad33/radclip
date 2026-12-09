@@ -243,11 +243,7 @@ pub fn upload_dump(dump: &Path, fields: &[(String, String)]) -> Result<(), Strin
         .arg(url)
         .output()
         .map_err(|e| e.to_string())?;
-    if out.status.success() {
-        Ok(())
-    } else {
-        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
-    }
+    if out.status.success() { Ok(()) } else { Err(String::from_utf8_lossy(&out.stderr).trim().to_string()) }
 }
 
 #[cfg(test)]

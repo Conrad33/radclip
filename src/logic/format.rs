@@ -4,11 +4,7 @@
 pub fn fmt(t: f64) -> String {
     let t = if t.is_finite() { t.max(0.0) as u64 } else { 0 };
     let (h, m, s) = (t / 3600, t / 60 % 60, t % 60);
-    if h > 0 {
-        format!("{h}:{m:02}:{s:02}")
-    } else {
-        format!("{m}:{s:02}")
-    }
+    if h > 0 { format!("{h}:{m:02}:{s:02}") } else { format!("{m}:{s:02}") }
 }
 
 /// Clip time to a tenth of a second: 1:05.3.
@@ -28,11 +24,7 @@ pub fn dur_str(d: f64) -> String {
 pub fn stamp(t: f64) -> String {
     let ms = (t.max(0.0) * 1000.0).round() as u64;
     let (h, m, s, r) = (ms / 3_600_000, ms / 60_000 % 60, ms / 1000 % 60, ms % 1000);
-    if h > 0 {
-        format!("{h}-{m:02}-{s:02}.{r:03}")
-    } else {
-        format!("{m}-{s:02}.{r:03}")
-    }
+    if h > 0 { format!("{h}-{m:02}-{s:02}.{r:03}") } else { format!("{m}-{s:02}.{r:03}") }
 }
 
 /// File size: 12.3 MB, 456 MB, 1.23 GB.

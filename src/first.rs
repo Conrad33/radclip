@@ -15,11 +15,11 @@ use crate::timing;
 use crate::ui::{Prepared, Ui};
 use crate::window::{client, startup_news};
 use std::thread::JoinHandle;
-use windows::core::BOOL;
 use windows::Win32::Foundation::{HWND, RECT};
-use windows::Win32::Graphics::Dwm::{DwmFlush, DwmSetWindowAttribute, DWMWA_CLOAK};
+use windows::Win32::Graphics::Dwm::{DWMWA_CLOAK, DwmFlush, DwmSetWindowAttribute};
 use windows::Win32::Graphics::Gdi::*;
-use windows::Win32::UI::WindowsAndMessaging::{SetForegroundWindow, ShowWindow, SW_SHOWNORMAL};
+use windows::Win32::UI::WindowsAndMessaging::{SW_SHOWNORMAL, SetForegroundWindow, ShowWindow};
+use windows::core::BOOL;
 
 pub struct First {
     fonts: Option<JoinHandle<Prepared>>,
@@ -48,23 +48,20 @@ impl First {
             let Some((p, shown)) = app.engine.take_early() else { return };
             self.take_fonts();
             let size = client(hwnd);
-            // SAFETY: window calls on the window's own thread.
-            unsafe {
-                cloak(hwnd, true);
-                self.drawn = if let Some(u) = self.prepared.as_mut() {
-                    // showing the window takes a while: the interface is drawn meanwhile
-                    let px = std::thread::scope(|sc| {
-                        let t = sc.spawn(|| with_interface(app, u, &p, shown, size, scale));
-                        show(hwnd, &p, shown, size);
-                        t.join().ok().flatten()
-                    });
-                    px.is_some_and(|px| paint(hwnd, &px, size))
-                } else {
+            cloak(hwnd, true);
+            self.drawn = if let Some(u) = self.prepared.as_mut() {
+                // showing the window takes a while: the interface is drawn meanwhile
+                let px = std::thread::scope(|sc| {
+                    let t = sc.spawn(|| with_interface(app, u, &p, shown, size, scale));
                     show(hwnd, &p, shown, size);
-                    false
-                };
-                cloak(hwnd, false);
-            }
+                    t.join().ok().flatten()
+                });
+                px.is_some_and(|px| paint(hwnd, &px, size))
+            } else {
+                show(hwnd, &p, shown, size);
+                false
+            };
+            cloak(hwnd, false);
             on_screen(true, self.drawn);
             self.early = Some((p, shown));
         } else if !self.drawn {
@@ -73,8 +70,7 @@ impl First {
                 self.drawn = true;
                 let size = client(hwnd);
                 if let Some(px) = with_interface(app, u, p, *shown, size, scale) {
-                    // SAFETY: as above.
-                    unsafe { paint(hwnd, &px, size) };
+                    paint(hwnd, &px, size);
                     on_screen(false, true);
                 }
             }
@@ -95,18 +91,24 @@ impl First {
 }
 
 /// Shows the window and paints the frame into it, fitted, black around it as Direct3D draws.
-unsafe fn show(hwnd: HWND, p: &Pixels, shown: (u32, u32), size: (u32, u32)) {
-    let _ = ShowWindow(hwnd, SW_SHOWNORMAL);
-    let _ = SetForegroundWindow(hwnd);
-    let dc = GetDC(Some(hwnd));
-    frame_on(dc, p, shown, size);
-    ReleaseDC(Some(hwnd), dc);
+fn show(hwnd: HWND, p: &Pixels, shown: (u32, u32), size: (u32, u32)) {
+    // SAFETY: window and GDI calls on the window's thread.
+    unsafe {
+        let _ = ShowWindow(hwnd, SW_SHOWNORMAL);
+        let _ = SetForegroundWindow(hwnd);
+        let dc = GetDC(Some(hwnd));
+        frame_on(dc, p, shown, size);
+        ReleaseDC(Some(hwnd), dc);
+    }
 }
 
 /// Keeps the window off the screen while it's painted, or shows it.
-unsafe fn cloak(hwnd: HWND, on: bool) {
-    let v = BOOL::from(on);
-    let _ = DwmSetWindowAttribute(hwnd, DWMWA_CLOAK, (&raw const v).cast(), size_of::<BOOL>() as u32);
+fn cloak(hwnd: HWND, on: bool) {
+    // SAFETY: v lives through the call, and its size is passed with it.
+    unsafe {
+        let v = BOOL::from(on);
+        let _ = DwmSetWindowAttribute(hwnd, DWMWA_CLOAK, (&raw const v).cast(), size_of::<BOOL>() as u32);
+    }
 }
 
 /// Notes for startup.txt when what was just painted is on screen: once the compositor has shown it,
@@ -125,30 +127,39 @@ fn on_screen(frame: bool, interface: bool) {
 }
 
 /// The frame fitted into `size` on `dc`, black around it, stretched by GDI.
-unsafe fn frame_on(dc: HDC, p: &Pixels, shown: (u32, u32), (w, h): (u32, u32)) {
-    let (x, y, bw, bh) = fit_box(f64::from(shown.0.max(1)), f64::from(shown.1.max(1)), w, h);
-    let black = HBRUSH(GetStockObject(BLACK_BRUSH).0);
-    for r in
-        [(0, 0, w as i32, y), (0, y + bh as i32, w as i32, h as i32), (0, y, x, y + bh as i32), (x + bw as i32, y, w as i32, y + bh as i32)]
-    {
-        FillRect(dc, &RECT { left: r.0, top: r.1, right: r.2, bottom: r.3 }, black);
+fn frame_on(dc: HDC, p: &Pixels, shown: (u32, u32), (w, h): (u32, u32)) {
+    if p.data.len() < p.w as usize * p.h as usize * 4 {
+        return;
     }
-    SetStretchBltMode(dc, HALFTONE);
-    StretchDIBits(
-        dc,
-        x,
-        y,
-        bw as i32,
-        bh as i32,
-        0,
-        0,
-        p.w as i32,
-        p.h as i32,
-        Some(p.data.as_ptr().cast()),
-        &bitmap_info((p.w, p.h)),
-        DIB_RGB_COLORS,
-        SRCCOPY,
-    );
+    // SAFETY: GDI calls; the pixels are checked above to be as many as their size says.
+    unsafe {
+        let (x, y, bw, bh) = fit_box(f64::from(shown.0.max(1)), f64::from(shown.1.max(1)), w, h);
+        let black = HBRUSH(GetStockObject(BLACK_BRUSH).0);
+        for r in [
+            (0, 0, w as i32, y),
+            (0, y + bh as i32, w as i32, h as i32),
+            (0, y, x, y + bh as i32),
+            (x + bw as i32, y, w as i32, y + bh as i32),
+        ] {
+            FillRect(dc, &RECT { left: r.0, top: r.1, right: r.2, bottom: r.3 }, black);
+        }
+        SetStretchBltMode(dc, HALFTONE);
+        StretchDIBits(
+            dc,
+            x,
+            y,
+            bw as i32,
+            bh as i32,
+            0,
+            0,
+            p.w as i32,
+            p.h as i32,
+            Some(p.data.as_ptr().cast()),
+            &bitmap_info((p.w, p.h)),
+            DIB_RGB_COLORS,
+            SRCCOPY,
+        );
+    }
 }
 
 /// The frame as `frame_on` paints it, with the interface drawn over it: `size` pixels, BGRA.
@@ -192,9 +203,15 @@ pub fn bitmap_info((w, h): (u32, u32)) -> BITMAPINFO {
 }
 
 /// Paints a whole-window picture into the window.
-unsafe fn paint(hwnd: HWND, bgra: &[u8], size: (u32, u32)) -> bool {
-    let dc = GetDC(Some(hwnd));
-    let n = SetDIBitsToDevice(dc, 0, 0, size.0, size.1, 0, 0, 0, size.1, bgra.as_ptr().cast(), &bitmap_info(size), DIB_RGB_COLORS);
-    ReleaseDC(Some(hwnd), dc);
-    n > 0
+fn paint(hwnd: HWND, bgra: &[u8], size: (u32, u32)) -> bool {
+    if bgra.len() < size.0 as usize * size.1 as usize * 4 {
+        return false;
+    }
+    // SAFETY: GDI calls; bgra is checked above to hold the whole picture.
+    unsafe {
+        let dc = GetDC(Some(hwnd));
+        let n = SetDIBitsToDevice(dc, 0, 0, size.0, size.1, 0, 0, 0, size.1, bgra.as_ptr().cast(), &bitmap_info(size), DIB_RGB_COLORS);
+        ReleaseDC(Some(hwnd), dc);
+        n > 0
+    }
 }

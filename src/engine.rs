@@ -438,15 +438,16 @@ impl Worker {
         crate::timing::mark("first frame decoded");
         // only worth making while the graphics device isn't ready: once it is, Direct3D shows the frame
         let no_gpu = self.sh.gpu.lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_none();
-        if self.sh.want_early.swap(false, std::sync::atomic::Ordering::Relaxed) && no_gpu {
-            if let Some(p) = early.as_ref().and_then(|f| f.early_picture(turns, sar)) {
-                let fps = input.fps();
-                *self.sh.early_media.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
-                    Some(Media { duration: input.duration, size: p.1, fps, audio_tracks: input.audio.len(), first: 0.0, on_card: false });
-                *self.sh.early.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(p);
-                crate::timing::mark("early picture");
-                (self.sh.wake)();
-            }
+        if self.sh.want_early.swap(false, std::sync::atomic::Ordering::Relaxed)
+            && no_gpu
+            && let Some(p) = early.as_ref().and_then(|f| f.early_picture(turns, sar))
+        {
+            let fps = input.fps();
+            *self.sh.early_media.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
+                Some(Media { duration: input.duration, size: p.1, fps, audio_tracks: input.audio.len(), first: 0.0, on_card: false });
+            *self.sh.early.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(p);
+            crate::timing::mark("early picture");
+            (self.sh.wake)();
         }
         let up = self.uploader().ok_or("closing")?;
         let fps = input.fps();
@@ -699,12 +700,12 @@ impl Worker {
                     if let Goal::Before(_) = goal {
                         let keep = (BACK_BYTES / av.bytes().max(1)).clamp(4, 24);
                         // only the frames that will be kept are worth copying
-                        if t >= aim - (keep as f64 + 2.0) * f.fd * 1.5 {
-                            if let Some(x) = put(&av, t, dur) {
-                                f.ring.push_back(x);
-                                if f.ring.len() > keep {
-                                    f.ring.pop_front();
-                                }
+                        if t >= aim - (keep as f64 + 2.0) * f.fd * 1.5
+                            && let Some(x) = put(&av, t, dur)
+                        {
+                            f.ring.push_back(x);
+                            if f.ring.len() > keep {
+                                f.ring.pop_front();
                             }
                         }
                     }
@@ -720,10 +721,10 @@ impl Worker {
                     return;
                 }
                 let mut frames = std::mem::take(&mut f.ring);
-                if frames.is_empty() {
-                    if let Some((h, ht, hd)) = f.held.take() {
-                        frames.extend(put(&h, ht, hd));
-                    }
+                if frames.is_empty()
+                    && let Some((h, ht, hd)) = f.held.take()
+                {
+                    frames.extend(put(&h, ht, hd));
                 }
                 let cur = frames.len().saturating_sub(1);
                 frames.extend(put(&av, t, dur));
@@ -768,10 +769,10 @@ impl Worker {
         f.decoded_all = true;
         if let Some(goal) = f.goal {
             let mut frames = std::mem::take(&mut f.ring);
-            if frames.is_empty() {
-                if let Some((h, t, d)) = f.held.take() {
-                    frames.extend(h.upload(&up, t, d, f.turns, f.sar).ok().map(Arc::new));
-                }
+            if frames.is_empty()
+                && let Some((h, t, d)) = f.held.take()
+            {
+                frames.extend(h.upload(&up, t, d, f.turns, f.sar).ok().map(Arc::new));
             }
             if frames.is_empty() {
                 // nothing at all came out from there: go back further, or give up on the file
@@ -805,10 +806,10 @@ impl Worker {
         }
         let mut st = self.sh.lock();
         st.eof = true;
-        if let Some(x) = st.frames.back().map(|x| x.pts + x.dur) {
-            if let Some(m) = st.media.as_mut().filter(|m| m.duration <= 0.0) {
-                m.duration = x;
-            }
+        if let Some(x) = st.frames.back().map(|x| x.pts + x.dur)
+            && let Some(m) = st.media.as_mut().filter(|m| m.duration <= 0.0)
+        {
+            m.duration = x;
         }
         drop(st);
         (self.sh.wake)();

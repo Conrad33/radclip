@@ -152,11 +152,7 @@ fn child<'a>(b: &'a [u8], ty: &[u8; 4]) -> Option<&'a [u8]> {
 
 /// (timescale, duration) from mvhd/mdhd.
 fn time_box(b: &[u8]) -> Option<(u64, u64)> {
-    if b.first() == Some(&1) {
-        Some((be32(b, 20)?, be64(b, 24)?))
-    } else {
-        Some((be32(b, 12)?, be32(b, 16)?))
-    }
+    if b.first() == Some(&1) { Some((be32(b, 20)?, be64(b, 24)?)) } else { Some((be32(b, 12)?, be32(b, 16)?)) }
 }
 
 /// hdlr names that muxers write for every track, so they say nothing about it. Any name containing
@@ -224,10 +220,10 @@ fn mp4(path: &str) -> Result<Probe, String> {
     let (moov, brand) = read_moov(path)?;
     let qt = brand.as_deref() == Some(b"qt  ");
     let mut p = Probe { container: if qt { "QuickTime (MOV)".into() } else { "MP4".into() }, ..Default::default() };
-    if let Some((ts, d)) = child(&moov, b"mvhd").and_then(time_box) {
-        if ts > 0 {
-            p.duration = Some(d as f64 / ts as f64);
-        }
+    if let Some((ts, d)) = child(&moov, b"mvhd").and_then(time_box)
+        && ts > 0
+    {
+        p.duration = Some(d as f64 / ts as f64);
     }
     for (t, trak) in boxes(&moov) {
         if &t != b"trak" {

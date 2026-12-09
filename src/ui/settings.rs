@@ -5,7 +5,7 @@ use super::style::*;
 use super::widgets::*;
 use crate::app::{App, Open, Page};
 use crate::logic::{audio as la, player as lp};
-use egui::{pos2, Id, Rect, Role, Sense, Ui, WidgetInfo};
+use egui::{Id, Rect, Role, Sense, Ui, WidgetInfo, pos2};
 
 enum Row {
     Go(Page),

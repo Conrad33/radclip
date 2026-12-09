@@ -10,12 +10,12 @@ use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
 use std::sync::{Condvar, Mutex, OnceLock};
 use std::time::{Duration, SystemTime};
-use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HANDLE, HMODULE, HWND, LPARAM, WPARAM};
 use windows::Win32::System::Diagnostics::Debug::*;
 use windows::Win32::System::LibraryLoader::*;
 use windows::Win32::System::Threading::{GetCurrentProcess, GetCurrentThreadId, TerminateProcess};
 use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::core::{PCWSTR, w};
 
 /// Where the app was: the video, the time in it, and whether it was playing.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -216,11 +216,7 @@ pub fn entry(when: &str, r: &Report, action: &str, video: Option<&Resume>, dump:
 fn clock(t: f64) -> String {
     let s = t as u64;
     let (h, m, s) = (s / 3600, s / 60 % 60, s % 60);
-    if h > 0 {
-        format!("{h}:{m:02}:{s:02}")
-    } else {
-        format!("{m}:{s:02}")
-    }
+    if h > 0 { format!("{h}:{m:02}:{s:02}") } else { format!("{m}:{s:02}") }
 }
 
 /// The folder with the crash log and the crash dumps.
@@ -311,7 +307,7 @@ pub fn wait_for(pid: u32) {
     #[cfg(windows)]
     {
         use windows_sys::Win32::Foundation::CloseHandle;
-        use windows_sys::Win32::System::Threading::{OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE};
+        use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject};
         // SAFETY: plain Win32 calls; the handle is closed before returning.
         unsafe {
             let h = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid);
@@ -348,11 +344,11 @@ static SIGNAL: Condvar = Condvar::new();
 fn fail(report: Report, cause: Cause, info: usize) -> ! {
     // SAFETY: a plain call.
     let thread = unsafe { GetCurrentThreadId() };
-    if let Ok(mut f) = FAILED.try_lock() {
-        if f.is_none() {
-            *f = Some(Failure { report, cause, thread, info });
-            SIGNAL.notify_all();
-        }
+    if let Ok(mut f) = FAILED.try_lock()
+        && f.is_none()
+    {
+        *f = Some(Failure { report, cause, thread, info });
+        SIGNAL.notify_all();
     }
     loop {
         std::thread::sleep(Duration::from_mins(1));
@@ -360,20 +356,26 @@ fn fail(report: Report, cause: Cause, info: usize) -> ! {
 }
 
 /// The module a crash happened in, e.g. a driver's DLL.
-unsafe fn module_at(addr: *const c_void) -> Option<String> {
-    let mut m = HMODULE::default();
-    let flags = GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT;
-    GetModuleHandleExW(flags, PCWSTR(addr.cast()), &raw mut m).ok()?;
-    let mut b = [0u16; 512];
-    let n = GetModuleFileNameW(Some(m), &mut b) as usize;
-    Some(String::from_utf16_lossy(&b[..n]))
+fn module_at(addr: *const c_void) -> Option<String> {
+    // SAFETY: the address is only looked up, never read; b is a live buffer.
+    unsafe {
+        let mut m = HMODULE::default();
+        let flags = GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT;
+        GetModuleHandleExW(flags, PCWSTR(addr.cast()), &raw mut m).ok()?;
+        let mut b = [0u16; 512];
+        let n = GetModuleFileNameW(Some(m), &mut b) as usize;
+        Some(String::from_utf16_lossy(&b[..n]))
+    }
 }
 
 /// Runs on the crashed thread, which may have crashed inside the heap: it allocates nothing, and the
 /// module is looked up by the thread that handles it.
 unsafe extern "system" fn on_exception(p: *const EXCEPTION_POINTERS) -> i32 {
-    let code = (*(*p).ExceptionRecord).ExceptionCode.0;
-    fail(Report { kind: "CRASH", reason: None, exit_code: Some(code), module: None }, Cause::Crash, p as usize)
+    // SAFETY: Windows passes the crash's exception pointers, live while this runs.
+    unsafe {
+        let code = (*(*p).ExceptionRecord).ExceptionCode.0;
+        fail(Report { kind: "CRASH", reason: None, exit_code: Some(code), module: None }, Cause::Crash, p as usize)
+    }
 }
 
 /// Starts watching for crashes and panics. Call first thing.
@@ -437,12 +439,17 @@ pub fn watch(hwnd: isize) {
 }
 
 /// Writes a crash dump of this process.
+/// # Safety
+/// `info` is 0, or points to the `EXCEPTION_POINTERS` of a crash on this process's `thread`.
 unsafe fn write_dump(path: &Path, thread: u32, info: usize) -> bool {
-    let Ok(file) = std::fs::File::create(path) else { return false };
-    let x = MINIDUMP_EXCEPTION_INFORMATION { ThreadId: thread, ExceptionPointers: info as _, ClientPointers: false.into() };
-    let x = (info != 0).then_some(&raw const x);
-    let kind = MiniDumpWithUnloadedModules | MiniDumpWithThreadInfo;
-    MiniDumpWriteDump(GetCurrentProcess(), std::process::id(), HANDLE(file.as_raw_handle()), kind, x, None, None).is_ok()
+    // SAFETY: info is 0 or the crash's exception pointers, as the caller guarantees; the file lives through the call.
+    unsafe {
+        let Ok(file) = std::fs::File::create(path) else { return false };
+        let x = MINIDUMP_EXCEPTION_INFORMATION { ThreadId: thread, ExceptionPointers: info as _, ClientPointers: false.into() };
+        let x = (info != 0).then_some(&raw const x);
+        let kind = MiniDumpWithUnloadedModules | MiniDumpWithThreadInfo;
+        MiniDumpWriteDump(GetCurrentProcess(), std::process::id(), HANDLE(file.as_raw_handle()), kind, x, None, None).is_ok()
+    }
 }
 
 /// Logs a failure, then starts the app again at the last position, or gives up, and ends this copy.

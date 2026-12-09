@@ -3,10 +3,10 @@
 use crate::avsys::*;
 use crate::gpu::{Colour, Frame, Gpu, Look, PlaneData, Uploader};
 use crate::stretch::Sample;
-use std::ffi::{c_int, c_void, CStr, CString};
+use std::ffi::{CStr, CString, c_int, c_void};
 use std::ptr::{null, null_mut};
-use windows::core::Interface;
 use windows::Win32::Graphics::Direct3D11::{ID3D11Texture2D, ID3D11VideoDevice};
+use windows::core::Interface;
 
 pub const NOPTS: i64 = i64::MIN;
 const EAGAIN: c_int = -11;
@@ -21,11 +21,7 @@ fn err(code: c_int) -> String {
 }
 
 fn q(r: AVRational) -> f64 {
-    if r.den == 0 {
-        0.0
-    } else {
-        f64::from(r.num) / f64::from(r.den)
-    }
+    if r.den == 0 { 0.0 } else { f64::from(r.num) / f64::from(r.den) }
 }
 
 macro_rules! owned {
@@ -116,11 +112,7 @@ impl Input {
         // SAFETY: the context holds nb_streams pointers.
         unsafe {
             let n = (*self.ctx).nb_streams as usize;
-            if n == 0 {
-                &[]
-            } else {
-                std::slice::from_raw_parts((*self.ctx).streams, n)
-            }
+            if n == 0 { &[] } else { std::slice::from_raw_parts((*self.ctx).streams, n) }
         }
     }
 
@@ -141,11 +133,7 @@ impl Input {
         unsafe {
             let s = &*self.streams()[self.video];
             let f = q(s.avg_frame_rate);
-            if f > 0.0 {
-                f
-            } else {
-                q(s.r_frame_rate)
-            }
+            if f > 0.0 { f } else { q(s.r_frame_rate) }
         }
     }
 
@@ -160,11 +148,7 @@ impl Input {
                 0
             } else {
                 let a = av_display_rotation_get((*sd).data.cast());
-                if a.is_finite() {
-                    ((-a / 90.0).round() as i32).rem_euclid(4) as u32
-                } else {
-                    0
-                }
+                if a.is_finite() { ((-a / 90.0).round() as i32).rem_euclid(4) as u32 } else { 0 }
             };
             let sar = q(av_guess_sample_aspect_ratio(self.ctx, s, null_mut()));
             (turns, if sar > 0.0 { sar } else { 1.0 })
@@ -199,17 +183,22 @@ impl Input {
 }
 
 /// Whether a stream's header is enough to decode it.
+/// # Safety
+/// `s` must be a live stream of an open format context.
 unsafe fn complete(s: *mut AVStream) -> bool {
-    let p = &*(*s).codecpar;
-    match p.codec_type {
-        AVMEDIA_TYPE_VIDEO => {
-            p.codec_id != AV_CODEC_ID_NONE
-                && p.width > 0
-                && p.height > 0
-                && (p.extradata_size > 0 || !matches!(p.codec_id, AV_CODEC_ID_H264 | AV_CODEC_ID_HEVC))
+    // SAFETY: s is a live stream, as the caller guarantees, and its codecpar is always set.
+    unsafe {
+        let p = &*(*s).codecpar;
+        match p.codec_type {
+            AVMEDIA_TYPE_VIDEO => {
+                p.codec_id != AV_CODEC_ID_NONE
+                    && p.width > 0
+                    && p.height > 0
+                    && (p.extradata_size > 0 || !matches!(p.codec_id, AV_CODEC_ID_H264 | AV_CODEC_ID_HEVC))
+            }
+            AVMEDIA_TYPE_AUDIO => p.codec_id != AV_CODEC_ID_NONE && p.sample_rate > 0 && p.ch_layout.nb_channels > 0,
+            _ => true,
         }
-        AVMEDIA_TYPE_AUDIO => p.codec_id != AV_CODEC_ID_NONE && p.sample_rate > 0 && p.ch_layout.nb_channels > 0,
-        _ => true,
     }
 }
 
@@ -260,18 +249,26 @@ impl Drop for Decoder {
 /// Picks the graphics card's format when it's offered, else the first one in memory. Only 4:2:0 in 8
 /// or 10 bits stays on the card: `Uploader::decoded` reads NV12 and P010, and nothing else.
 unsafe extern "C" fn pick_card(c: *mut AVCodecContext, mut f: *const AVPixelFormat) -> AVPixelFormat {
-    let fits = matches!((*c).sw_pix_fmt, AV_PIX_FMT_YUV420P | AV_PIX_FMT_YUVJ420P | AV_PIX_FMT_YUV420P10LE);
-    let mut memory = AV_PIX_FMT_NONE;
-    while *f != AV_PIX_FMT_NONE {
-        match *f {
-            AV_PIX_FMT_D3D11 if fits => return AV_PIX_FMT_D3D11,
-            AV_PIX_FMT_D3D11 | AV_PIX_FMT_D3D11VA_VLD | AV_PIX_FMT_DXVA2_VLD | AV_PIX_FMT_D3D12 | AV_PIX_FMT_VULKAN | AV_PIX_FMT_CUDA => {}
-            x if memory == AV_PIX_FMT_NONE => memory = x,
-            _ => {}
+    // SAFETY: FFmpeg passes its own live context and a list of formats that ends with AV_PIX_FMT_NONE.
+    unsafe {
+        let fits = matches!((*c).sw_pix_fmt, AV_PIX_FMT_YUV420P | AV_PIX_FMT_YUVJ420P | AV_PIX_FMT_YUV420P10LE);
+        let mut memory = AV_PIX_FMT_NONE;
+        while *f != AV_PIX_FMT_NONE {
+            match *f {
+                AV_PIX_FMT_D3D11 if fits => return AV_PIX_FMT_D3D11,
+                AV_PIX_FMT_D3D11
+                | AV_PIX_FMT_D3D11VA_VLD
+                | AV_PIX_FMT_DXVA2_VLD
+                | AV_PIX_FMT_D3D12
+                | AV_PIX_FMT_VULKAN
+                | AV_PIX_FMT_CUDA => {}
+                x if memory == AV_PIX_FMT_NONE => memory = x,
+                _ => {}
+            }
+            f = f.add(1);
         }
-        f = f.add(1);
+        memory
     }
-    memory
 }
 
 /// The start of FFmpeg's `AVD3D11VADeviceContext`.
@@ -586,11 +583,7 @@ impl AvFrame {
                 sws_scale(sws, f.data.as_ptr().cast(), f.linesize.as_ptr(), 0, f.height, o.data.as_ptr(), o.linesize.as_ptr());
             }
             sws_freeContext(sws);
-            if r < 0 {
-                Err(err(r))
-            } else {
-                Ok(out)
-            }
+            if r < 0 { Err(err(r)) } else { Ok(out) }
         }
     }
 }
