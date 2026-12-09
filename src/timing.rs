@@ -1,15 +1,27 @@
-//! How long starting takes, from Windows creating the process to the first frame on screen. Kept in
-//! startup.txt in the RadClip folder (the last 50 starts), for measuring; Build checks it too.
+//! How long starting takes, from Windows creating the process to the first frame on screen, and what
+//! happened when up to the interface showing too. Kept in startup.txt in the RadClip folder (the last
+//! 50 starts), for measuring; Build checks it too.
 
 use std::io::Write;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use windows::Win32::Foundation::FILETIME;
 use windows::Win32::System::SystemInformation::GetSystemTimePreciseAsFileTime;
 use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
 
-static MARKS: Mutex<Vec<(&'static str, f64)>> = Mutex::new(Vec::new());
-static DONE: AtomicBool = AtomicBool::new(false);
+/// The marks so far, and which of the first frame and the interface are on screen; one lock, as they
+/// come from several threads.
+struct Log {
+    marks: Vec<(&'static str, f64)>,
+    shown: bool,
+    interface: bool,
+    done: bool,
+}
+
+static LOG: Mutex<Log> = Mutex::new(Log { marks: Vec::new(), shown: false, interface: false, done: false });
+
+fn log() -> std::sync::MutexGuard<'static, Log> {
+    LOG.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
 
 /// Milliseconds since Windows created this process.
 pub fn since_start() -> f64 {
@@ -23,11 +35,12 @@ pub fn since_start() -> f64 {
     }
 }
 
-/// Notes when something at startup happened. Does nothing once the first frame is up.
+/// Notes when something at startup happened. Does nothing once the line is written.
 pub fn mark(what: &'static str) {
-    if !DONE.load(Ordering::Relaxed) {
-        let t = since_start();
-        MARKS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push((what, t));
+    let t = since_start();
+    let mut l = log();
+    if !l.done {
+        l.marks.push((what, t));
     }
 }
 
@@ -35,15 +48,36 @@ fn path() -> std::path::PathBuf {
     crate::settings::dir().join("startup.txt")
 }
 
-/// The first frame is on screen: writes the log line, off the main thread.
+/// The first frame is on screen.
 pub fn first_frame_shown() {
-    mark("shown");
-    if DONE.swap(true, Ordering::Relaxed) {
+    shown(true);
+}
+
+/// The interface is on screen, which may be with the first frame of video or after it.
+pub fn interface_shown() {
+    shown(false);
+}
+
+/// Once both are on screen, writes the log line, off the main thread. It starts with the time to the
+/// first frame, which is what Build checks.
+fn shown(frame: bool) {
+    let t = since_start();
+    let mut l = log();
+    let l = &mut *l;
+    let seen = if frame { &mut l.shown } else { &mut l.interface };
+    if *seen || l.done {
         return;
     }
-    let marks = std::mem::take(&mut *MARKS.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
+    *seen = true;
+    l.marks.push((if frame { "shown" } else { "interface" }, t));
+    if !(l.shown && l.interface) {
+        return;
+    }
+    l.done = true;
+    let mut marks = std::mem::take(&mut l.marks);
+    marks.sort_by(|a, b| a.1.total_cmp(&b.1));
     std::thread::spawn(move || {
-        let total = marks.last().map_or(0.0, |m| m.1);
+        let total = marks.iter().find(|m| m.0 == "shown").map_or(0.0, |m| m.1);
         let parts: Vec<String> = marks.iter().map(|(k, t)| format!("{k} {t:.0}")).collect();
         let line = format!("{total:.0} ms  ({})", parts.join(", "));
         let old = std::fs::read_to_string(path()).unwrap_or_default();

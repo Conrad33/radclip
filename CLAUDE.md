@@ -12,6 +12,7 @@ Each module starts with a `//!` comment saying what it does.
 | --- | --- |
 | `main.rs` | arguments, the single running copy, crash recovery, then `window::run` |
 | `window.rs` | the window, startup order, when to draw, input messages, dialogs, clipboard, drag and drop |
+| `first.rs` | what shows before the graphics device is ready: the first frame and the interface, painted with GDI |
 | `app.rs` | all state, and what everything does (`App`) |
 | `actions.rs` | what buttons, menus and keys do, the thumbnails queue (`impl App`) |
 | `ui/` | the interface in egui, one module per area (below) |
@@ -32,7 +33,7 @@ Each module starts with a `//!` comment saying what it does.
 `side.rs` Up next, `settings.rs`, `clip.rs`, `info.rs` and `about.rs` the panels, `menus.rs` the
 right-click menus, `notes.rs` what's over the video (empty window, snackbar, messages, spinner),
 `widgets.rs` shared pieces (glass, buttons, tooltips), `style.rs` colours and fonts, `icons.rs` the
-icons.
+icons, `soft.rs` the interface drawn on the CPU before there's a graphics device.
 
 - Areas are placed by hand with `rect(x, y, w, h)` in logical pixels, not egui layouts, so they look
   as designed. A clickable area that isn't a control uses `Sense::CLICK`, so Tab skips it.
@@ -45,7 +46,11 @@ icons.
 ## Rules
 
 - Nothing new before the first frame. It's decoded on the CPU while the graphics device is made, and
-  shown before the interface exists. `timing::mark` shows what costs what.
+  shown with the interface, drawn on the CPU (`ui/soft.rs`) until the device is ready. `timing::mark`
+  shows what costs what, up to the interface showing (`startup.txt`).
+- `ui/soft.rs` draws what `render.rs` and `ui.hlsl` do. If the interface starts drawing something new
+  (a texture, a blend, a shader), the `the_interface_on_the_cpu_matches_direct3d` tests fail until
+  `soft.rs` does the same.
 - The main thread never waits on files, ffmpeg or the decoder: use `App::spawn` and a `Msg`.
 - Windows calls back into the window from dialogs and window changes, so `App` asks for those through
   `Req`, and `window.rs` runs them outside `with`.

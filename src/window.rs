@@ -2,8 +2,8 @@
 //!
 //! Startup is ordered for the first frame: the video opens and the graphics device is made on their own
 //! threads while this one makes the window, which shows with the video already in it. The device
-//! takes longest, so the first frame is painted with GDI from the CPU's copy while it gets ready, and
-//! Direct3D draws over it from then on. The interface comes with Direct3D's second frame.
+//! takes longest, so the first frame and the interface are painted on the CPU while it gets ready
+//! (first.rs), and Direct3D draws over them from then on.
 
 use crate::actions::copied_until;
 use crate::app::{App, Fresh, Msg, Req};
@@ -47,7 +47,7 @@ static WINDOW: AtomicIsize = AtomicIsize::new(0);
 /// would sleep to the system timer's next tick, up to 15.6 ms.
 static STARTUP: AtomicIsize = AtomicIsize::new(0);
 
-fn startup_news() {
+pub fn startup_news() {
     let e = STARTUP.load(Ordering::Relaxed);
     if e != 0 {
         // SAFETY: the event lives as long as the process.
@@ -61,8 +61,11 @@ struct Host {
     hwnd: HWND,
     app: App,
     rend: Option<Renderer>,
-    /// the interface; made with the second frame
+    /// the interface; made with the first frame from what first.rs prepared, or with the second if there was none
     ui: Option<Ui>,
+    prepared: Option<crate::ui::Prepared>,
+    /// the interface has been on screen
+    ui_shown: bool,
     /// where the pointer last was, to tell real moves from Windows repeating one
     mouse: Option<(f32, f32)>,
     /// the frame last drawn
@@ -129,6 +132,8 @@ pub fn run(start: impl FnOnce(&mut App)) -> Result<()> {
     if let Ok(e) = unsafe { CreateEventW(None, false, false, None) } {
         STARTUP.store(e.0 as isize, Ordering::Relaxed);
     }
+    // the interface's fonts are read from now, so it can come with the first frame
+    let mut first = crate::first::First::start();
     let (tx, gpu) = mpsc::channel();
     std::thread::spawn(move || {
         // for CI's startup check: a graphics device as slow to start as a real driver's, in ms
@@ -192,21 +197,15 @@ pub fn run(start: impl FnOnce(&mut App)) -> Result<()> {
         let _ = DwmExtendFrameIntoClientArea(hwnd, &MARGINS { cyTopHeight: 1, ..Default::default() });
         timing::mark("window");
         // the first frame may be decoded before the graphics device is ready: paint it meanwhile
-        let mut painted = false;
         let gpu = loop {
             match gpu.try_recv() {
                 Ok(g) => break g?,
                 Err(mpsc::TryRecvError::Empty) => {}
                 Err(mpsc::TryRecvError::Disconnected) => return Err(Error::empty()),
             }
-            if !painted {
-                if let Some((p, shown)) = app.engine.take_early() {
-                    paint_early(hwnd, &p, shown);
-                    painted = true;
-                    continue;
-                }
-            }
-            // woken the moment either is ready; the timeout is only a safety net
+            first.step(hwnd, &mut app, scale);
+            // woken the moment there's news (the device, the early picture, the fonts); the timeout is
+            // only a safety net
             let e = STARTUP.load(Ordering::Relaxed);
             if e == 0 {
                 std::thread::sleep(Duration::from_millis(1));
@@ -214,6 +213,7 @@ pub fn run(start: impl FnOnce(&mut App)) -> Result<()> {
                 WaitForSingleObject(HANDLE(e as _), 50);
             }
         };
+        let prepared = first.finish();
         app.engine.set_gpu(gpu.clone());
         let rend = Renderer::new(gpu, hwnd, client(hwnd))?;
         timing::mark("swap chain");
@@ -222,6 +222,8 @@ pub fn run(start: impl FnOnce(&mut App)) -> Result<()> {
             app,
             rend: Some(rend),
             ui: None,
+            prepared,
+            ui_shown: false,
             mouse: None,
             shown: None,
             scale,
@@ -258,9 +260,10 @@ pub fn run(start: impl FnOnce(&mut App)) -> Result<()> {
 
 type Error = windows::core::Error;
 
-unsafe fn client(hwnd: HWND) -> (u32, u32) {
+pub fn client(hwnd: HWND) -> (u32, u32) {
     let mut r = RECT::default();
-    let _ = GetClientRect(hwnd, &raw mut r);
+    // SAFETY: r is a live local.
+    let _ = unsafe { GetClientRect(hwnd, &raw mut r) };
     (r.right.max(0) as u32, r.bottom.max(0) as u32)
 }
 
@@ -278,59 +281,6 @@ unsafe fn first_size(hwnd: HWND, scale: f32) {
     let (w, h) = (((1280.0 * scale) as i32).min(a.right - a.left), ((800.0 * scale) as i32).min(a.bottom - a.top));
     let (x, y) = (r.left.min(a.right - w).max(a.left), r.top.min(a.bottom - h).max(a.top));
     let _ = SetWindowPos(hwnd, None, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
-}
-
-/// Shows the window with the first frame painted by Windows itself, before the graphics device is
-/// ready; Direct3D draws over it from its first frame on. Black around it, as Direct3D draws.
-unsafe fn paint_early(hwnd: HWND, p: &Pixels, shown: (u32, u32)) {
-    let _ = ShowWindow(hwnd, SW_SHOWNORMAL);
-    let _ = SetForegroundWindow(hwnd);
-    let (w, h) = client(hwnd);
-    let (x, y, bw, bh) = fit_box(f64::from(shown.0.max(1)), f64::from(shown.1.max(1)), w, h);
-    let dc = GetDC(Some(hwnd));
-    let black = HBRUSH(GetStockObject(BLACK_BRUSH).0);
-    for r in
-        [(0, 0, w as i32, y), (0, y + bh as i32, w as i32, h as i32), (0, y, x, y + bh as i32), (x + bw as i32, y, w as i32, y + bh as i32)]
-    {
-        FillRect(dc, &RECT { left: r.0, top: r.1, right: r.2, bottom: r.3 }, black);
-    }
-    SetStretchBltMode(dc, HALFTONE);
-    let bi = BITMAPINFO {
-        bmiHeader: BITMAPINFOHEADER {
-            biSize: size_of::<BITMAPINFOHEADER>() as u32,
-            biWidth: p.w as i32,
-            // rows top down
-            biHeight: -(p.h as i32),
-            biPlanes: 1,
-            biBitCount: 32,
-            biCompression: BI_RGB.0,
-            ..Default::default()
-        },
-        ..Default::default()
-    };
-    StretchDIBits(
-        dc,
-        x,
-        y,
-        bw as i32,
-        bh as i32,
-        0,
-        0,
-        p.w as i32,
-        p.h as i32,
-        Some(p.data.as_ptr().cast()),
-        &raw const bi,
-        DIB_RGB_COLORS,
-        SRCCOPY,
-    );
-    ReleaseDC(Some(hwnd), dc);
-    // it's on screen once the compositor has shown it; waited for aside, so this thread can take the
-    // graphics device the moment it's ready
-    std::thread::spawn(|| {
-        // SAFETY: a plain DWM call.
-        let _ = unsafe { DwmFlush() };
-        timing::first_frame_shown();
-    });
 }
 
 /// Does what's due and draws if something changed. Returns how long to sleep, in ms.
@@ -401,10 +351,11 @@ impl Host {
             if let Some(w) = r.wait.filter(|_| self.visible) {
                 WaitForSingleObject(w, 100);
             }
-            // the interface comes with the second frame, so the first doesn't wait for it
-            let ui = self.visible || f.is_none();
+            // the interface comes with the first frame if first.rs prepared it, or else with the second,
+            // so the first doesn't wait for its fonts
+            let ui = self.visible || f.is_none() || self.prepared.is_some();
             if ui && self.ui.is_none() {
-                self.ui = Some(Ui::new(&r.gpu.dev)?);
+                self.ui = Some(Ui::new(&r.gpu.dev, self.prepared.take())?);
             }
             // the glass panels' blurred copy of the picture, only when something could show it
             let panels = ui && (!self.app.idle || self.app.open != crate::app::Open::None || self.app.menu || self.app.about.open);
@@ -416,7 +367,16 @@ impl Host {
                 let blur = if panels { r.blur_view() } else { None };
                 u.frame(&mut self.app, &r.gpu.ctx, rtv, size, self.scale, blur)?;
             }
-            r.swap.Present(1, DXGI_PRESENT(0)).ok()
+            r.swap.Present(1, DXGI_PRESENT(0)).ok()?;
+            if ui && !self.ui_shown {
+                self.ui_shown = true;
+                // once it's on screen, for startup.txt
+                std::thread::spawn(|| {
+                    let _ = DwmFlush();
+                    timing::interface_shown();
+                });
+            }
+            Ok(())
         }
     }
 
@@ -457,8 +417,7 @@ impl Host {
         self.app.engine.drop_frames();
         self.app.lost_pictures();
         self.rend = None;
-        // SAFETY: a plain window call.
-        let size = unsafe { client(self.hwnd) };
+        let size = client(self.hwnd);
         if let Ok(g) = Gpu::new() {
             self.app.engine.set_gpu(g.clone());
             self.rend = Renderer::new(g, self.hwnd, size).ok();
@@ -1092,18 +1051,7 @@ static DRAGGING_OUT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBo
 
 /// A top-down 32-bit bitmap of `p`, for the drag picture.
 unsafe fn bitmap(p: &Pixels) -> Option<HBITMAP> {
-    let bi = BITMAPINFO {
-        bmiHeader: BITMAPINFOHEADER {
-            biSize: size_of::<BITMAPINFOHEADER>() as u32,
-            biWidth: p.w as i32,
-            biHeight: -(p.h as i32),
-            biPlanes: 1,
-            biBitCount: 32,
-            biCompression: BI_RGB.0,
-            ..Default::default()
-        },
-        ..Default::default()
-    };
+    let bi = crate::first::bitmap_info((p.w, p.h));
     let mut bits = std::ptr::null_mut();
     let bmp = CreateDIBSection(None, &raw const bi, DIB_RGB_COLORS, &raw mut bits, None, 0).ok()?;
     std::ptr::copy_nonoverlapping(p.data.as_ptr(), bits.cast::<u8>(), p.data.len());
@@ -1458,6 +1406,71 @@ mod tests {
         check(&r.capture(&f, 180, 320).unwrap(), 180, &TURNED);
     }
 
+    /// The interface drawn by Direct3D and on the CPU (first.rs) over the same picture, `size` pixels at
+    /// `scale`, with `set` done to the app first: how far apart they are, as the mean difference per
+    /// colour value and the share of values more than 24 apart.
+    fn cpu_and_direct3d(size: (u32, u32), scale: f32, set: impl Fn(&mut App)) -> (f64, f64) {
+        let (mut r, f, _) = stage("steps.mp4");
+        r.resize(size).unwrap();
+        let at = (0, 0, size.0, size.1);
+        let mut app = App::new(Engine::new(|| {}), Arc::new(|| {}));
+        app.engine.set_gpu(r.gpu.clone());
+        app.set_volume(0.0, true);
+        app.open_path(&format!("{}/test/media/alpha.mp4", env!("CARGO_MANIFEST_DIR")));
+        until(&mut app, "the video", |a| a.engine.now().frame.is_some() && a.ready());
+        app.idle = false;
+        set(&mut app);
+        let mut u = Ui::new(&r.gpu.dev, None).unwrap();
+        r.blurred(Some(&f), at).unwrap();
+        r.draw(Some(&f), at).unwrap();
+        u.frame(&mut app, &r.gpu.ctx, r.target().unwrap(), size, scale, r.blur_view()).unwrap();
+        // SAFETY: a plain COM call.
+        let back: ID3D11Texture2D = unsafe { r.swap.GetBuffer(0).unwrap() };
+        let gpu = r.read(&back, size.0, size.1).unwrap();
+        let mut cpu = r.capture(&f, size.0, size.1).unwrap();
+        Ui::prepare().soft_frame(&mut app, &mut cpu, size, scale);
+        let diff: Vec<u8> = gpu.iter().zip(&cpu).map(|(a, b)| a.abs_diff(*b)).collect();
+        let mean = diff.iter().map(|d| f64::from(*d)).sum::<f64>() / diff.len() as f64;
+        let far = diff.iter().filter(|d| **d > 24).count() as f64 / diff.len() as f64;
+        (mean, far)
+    }
+
+    /// The two may differ by a rounding here and there, and along edges; a feature the CPU doesn't draw
+    /// the way Direct3D does (a new kind of texture or blending, say) shows as much more.
+    fn close((mean, far): (f64, f64)) {
+        assert!(mean < 0.5 && far < 0.005, "mean difference {mean:.3}, {:.3}% of values far apart", far * 100.0);
+    }
+
+    #[test]
+    fn the_interface_on_the_cpu_matches_direct3d() {
+        close(cpu_and_direct3d((1280, 800), 1.0, |_| {}));
+    }
+
+    #[test]
+    fn the_interface_on_the_cpu_matches_direct3d_with_a_menu_open() {
+        close(cpu_and_direct3d((1280, 800), 1.0, |a| a.open = crate::app::Open::Settings));
+    }
+
+    #[test]
+    fn the_interface_on_the_cpu_matches_direct3d_at_150_percent() {
+        close(cpu_and_direct3d((1920, 1200), 1.5, |_| {}));
+    }
+
+    #[test]
+    fn the_controls_show_over_the_early_picture() {
+        // no graphics device, as at startup: the video opens on the CPU and makes an early picture
+        let mut app = App::new(Engine::new(|| {}), Arc::new(|| {}));
+        app.set_volume(0.0, true);
+        app.start(None, None, Some(format!("{}/test/media/alpha.mp4", env!("CARGO_MANIFEST_DIR"))));
+        until(&mut app, "the early picture", |a| a.engine.early_media().is_some());
+        app.tick();
+        assert!(app.starting.is_some() && !app.ready(), "it only loads once its frame is on the graphics card");
+        // drawn as loaded, with its length, so the controls show
+        assert!(app.as_loaded(|a| a.starting.is_none() && a.dur() > 1.0));
+        // and still opening after
+        assert!(app.starting.is_some() && app.media.is_none());
+    }
+
     #[test]
     fn the_interface_draws_over_the_video() {
         let (mut r, f, _) = stage("steps.mp4");
@@ -1466,11 +1479,9 @@ mod tests {
         r.draw(Some(&f), at).unwrap();
         // with nothing open, the interface is the "Drop a video or folder here" screen
         let mut app = App::new(Engine::new(|| {}), Arc::new(|| {}));
-        let mut u = Ui::new(&r.gpu.dev).unwrap();
-        for _ in 0..2 {
-            // fonts are ready from the second frame
-            u.frame(&mut app, &r.gpu.ctx, r.target().unwrap(), (640, 360), 1.0, r.blur_view()).unwrap();
-        }
+        // the fonts are ready from the first frame
+        let mut u = Ui::new(&r.gpu.dev, None).unwrap();
+        u.frame(&mut app, &r.gpu.ctx, r.target().unwrap(), (640, 360), 1.0, r.blur_view()).unwrap();
         // SAFETY: a plain COM call.
         let back: ID3D11Texture2D = unsafe { r.swap.GetBuffer(0).unwrap() };
         let px = r.read(&back, 640, 360).unwrap();
@@ -1506,7 +1517,7 @@ mod tests {
         // the controls show, as when the pointer is over the window, without the messages and the
         // play/pause flash the steps here left
         (app.idle, app.osd, app.flash) = (false, None, None);
-        // fonts and pictures are ready from the second frame
+        // pictures are ready from the second frame
         for _ in 0..3 {
             let (now, _) = app.tick();
             let f = now.frame.as_deref();
@@ -1558,7 +1569,7 @@ mod tests {
         app.set_playing(false);
         app.set_volume(1.0, false);
         let mut r = Renderer::new(gpu, hwnd, (w, h)).unwrap();
-        let mut u = Ui::new(&r.gpu.dev).unwrap();
+        let mut u = Ui::new(&r.gpu.dev, None).unwrap();
         let at = num("RADCLIP_SHOTS_AT").unwrap_or(app.dur() / 3.0);
         shot(&mut app, &mut r, &mut u, at, "player.png");
 
@@ -1597,6 +1608,8 @@ mod tests {
             app,
             rend: Some(Renderer::new(gpu, hwnd, (w as u32, h as u32)).unwrap()),
             ui: None,
+            prepared: None,
+            ui_shown: false,
             mouse: None,
             shown: None,
             scale: 1.0,
