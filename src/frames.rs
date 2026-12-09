@@ -100,6 +100,17 @@ fn parse_framecrc(text: &str) -> Option<Vec<f64>> {
 mod tests {
     use super::*;
 
+    /// Every frame's time, in each format: from the container for MP4 and MOV, else from ffmpeg.exe.
+    /// One at a time, as a new count stops the one before.
+    #[test]
+    #[ignore = "runs ffmpeg.exe"]
+    fn ffmpeg_lists_the_frames_of_every_format() {
+        for f in crate::thumbs::format_clips() {
+            let t = frame_times(&f).unwrap_or_else(|e| panic!("{f}: {e}"));
+            assert!((58..=62).contains(&t.len()), "{f}: {} frames", t.len());
+        }
+    }
+
     #[test]
     fn framecrc_in_display_order_from_zero() {
         let text = "#software: Lavf61\n#tb 0: 1/1000\n#media_type 0: video\n\

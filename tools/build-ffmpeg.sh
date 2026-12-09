@@ -1,7 +1,9 @@
 #!/bin/bash
 # Cross-compiles a trimmed static ffmpeg.exe for Windows x64.
 set -euo pipefail
+# shellcheck source=tools/ffmpeg-components.sh
 . "$(dirname "$(readlink -f "$0")")/ffmpeg-components.sh"
+# shellcheck source=tools/versions.sh
 . "$(dirname "$(readlink -f "$0")")/versions.sh"
 P=/opt/w64
 H=x86_64-w64-mingw32
@@ -32,7 +34,7 @@ step x264
 clone mirror/x264 x264 stable
 cd x264
 ./configure --host=$H --cross-prefix=$H- --prefix="$P" --enable-static --disable-cli --enable-pic --disable-opencl >/dev/null
-make -j$J >/dev/null && make install >/dev/null
+make -j"$J" >/dev/null && make install >/dev/null
 cd ..
 
 cat > /opt/src/toolchain.cmake <<EOF
@@ -50,6 +52,7 @@ EOF
 step x265
 clone videolan/x265 x265 master
 # a shallow clone has no tags, so give x265 a version string for its .rc file
+# shellcheck disable=SC2016  # the ${...} is CMake's, not the shell's
 grep -q 'set(X265_LATEST_TAG "4.1")' x265/source/CMakeLists.txt || \
   sed -i 's|^    string(REGEX MATCHALL "(\[0-9\]+)" VERSION_LIST "\${X265_LATEST_TAG}")|    if(NOT X265_LATEST_TAG MATCHES "^[0-9]+\\\\.[0-9]+")\n        set(X265_LATEST_TAG "4.1")\n    endif()\n&|' x265/source/CMakeLists.txt
 cmake -S x265/source -B x265/bw -G Ninja -DCMAKE_TOOLCHAIN_FILE=/opt/src/toolchain.cmake \
@@ -95,7 +98,7 @@ cd ffmpeg
   "${FF_COMPONENTS[@]}" --enable-w32threads \
   --extra-cflags="-I$P/include" --extra-ldflags="-L$P/lib -static" \
   --extra-libs="-lstdc++ -lpthread" >/tmp/ff-configure.log
-make -j$J >/dev/null && make install >/dev/null
+make -j"$J" >/dev/null && make install >/dev/null
 $H-strip "$P/ff/bin/ffmpeg.exe"
 ls -la "$P/ff/bin/ffmpeg.exe"
 echo BUILD-OK

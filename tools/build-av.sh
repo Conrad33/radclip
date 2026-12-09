@@ -4,6 +4,7 @@
 # can be replaced. (Exports use ffmpeg.exe, built by build-ffmpeg.sh, which is GPL and runs on its own.)
 set -euo pipefail
 here="$(dirname "$(readlink -f "$0")")"
+# shellcheck source=tools/versions.sh
 . "$here/versions.sh"
 P=/opt/av64
 H=x86_64-w64-mingw32

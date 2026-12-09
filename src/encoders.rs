@@ -188,6 +188,22 @@ pub fn detect() -> Encoders {
 mod tests {
     use super::*;
 
+    /// The ffmpeg.exe RadClip ships has every encoder it uses: the CPU ones encode a frame, and the
+    /// graphics cards' are built in (they need the card to run).
+    #[test]
+    #[ignore = "runs ffmpeg.exe"]
+    fn ffmpeg_has_every_encoder_radclip_uses() {
+        for e in ["libx264", "libx265", "libsvtav1"] {
+            let t = try_encoder(e, "CPU");
+            assert_eq!(t.status, Status::Ok, "{e}: {:?}", t.error);
+        }
+        let o = process::ffmpeg_output(&["-hide_banner", "-encoders"]).expect("ffmpeg.exe runs");
+        let list = String::from_utf8_lossy(&o.stdout);
+        for (name, _) in HW_ENCODERS {
+            assert!(list.lines().any(|l| l.split_whitespace().nth(1) == Some(name)), "{name} isn't built in");
+        }
+    }
+
     fn test(name: &str, vendor: &str, status: Status) -> EncTest {
         EncTest { name: name.into(), vendor: vendor.into(), status, error: (status == Status::Failed).then(|| "boom".into()) }
     }

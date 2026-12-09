@@ -35,22 +35,18 @@ jobs:
         uses: actions/cache@v6
         with:
           path: out
-          key: ffmpeg-${{ hashFiles('tools/build-ffmpeg.sh', 'tools/check-ffmpeg.sh', 'tools/ffmpeg-components.sh', 'tools/versions.sh') }}
+          key: ffmpeg-${{ hashFiles('tools/build-ffmpeg.sh', 'tools/ffmpeg-components.sh', 'tools/versions.sh') }}
       - name: Install build tools
         if: steps.cache.outputs.cache-hit != 'true'
         run: |
           sudo apt-get update -q
-          # ffmpeg: Ubuntu's full build, which check-ffmpeg.sh uses to make its test videos
-          sudo apt-get install -qy --no-install-recommends mingw-w64 cmake ninja-build meson nasm pkg-config git make build-essential xz-utils ffmpeg
+          sudo apt-get install -qy --no-install-recommends mingw-w64 cmake ninja-build meson nasm pkg-config git make build-essential xz-utils
           # the C++ encoders (x265, SVT-AV1) need the threads-capable MinGW runtime
           sudo update-alternatives --set x86_64-w64-mingw32-gcc /usr/bin/x86_64-w64-mingw32-gcc-posix
           sudo update-alternatives --set x86_64-w64-mingw32-g++ /usr/bin/x86_64-w64-mingw32-g++-posix
       - name: Build ffmpeg.exe
         if: steps.cache.outputs.cache-hit != 'true'
         run: sudo -E bash tools/build-ffmpeg.sh
-      - name: Check every command RadClip uses
-        if: steps.cache.outputs.cache-hit != 'true'
-        run: sudo -E bash tools/check-ffmpeg.sh
       - name: Pack ffmpeg and its sources (the GPL requires publishing them)
         if: steps.cache.outputs.cache-hit != 'true'
         run: |
@@ -202,8 +198,9 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-  # real exports in every format, through the app's own code, with the ffmpeg.exe built above (on the
-  # CPU encoders: this machine has no graphics card)
+  # everything RadClip runs ffmpeg.exe for, through the app's own code, with the ffmpeg.exe built above:
+  # real exports in every format (on the CPU encoders: this machine has no graphics card), thumbnails,
+  # previews and frame times of a clip in each container and codec, and the encoders it uses
   exports:
     needs: [ffmpeg, av]
     runs-on: windows-latest
@@ -224,7 +221,7 @@ jobs:
           name: av
           path: bin
       - run: Add-Content $env:GITHUB_PATH "$pwd\bin"
-      - run: cargo test --locked -- --ignored export_
+      - run: cargo test --locked -- --ignored export_ ffmpeg_
 
   package:
     needs: [ffmpeg, av, app]
