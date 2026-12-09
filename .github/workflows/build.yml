@@ -4,7 +4,9 @@
 #   also be run by hand (Actions → Build → Run workflow). Building on main also keeps ffmpeg cached
 #   there, so pull requests always find it (a cache made on one PR's branch can't be used by another).
 # - A version tag (v1.2.0) also signs the installer for the updater and opens a draft release with it,
-#   to check and publish.
+#   to check and publish. Every other build goes through the same release steps (the ffmpeg source
+#   archive, signing with a throwaway key) without keeping their results, so a change that breaks a
+#   release fails on its pull request instead of on release day.
 name: Build
 
 on:
@@ -204,30 +206,48 @@ jobs:
           MSYS2_ARG_CONV_EXCL='*' "$iscc" /Q /DVERSION=${{ steps.version.outputs.version }} "${label[@]}" installer/radclip.iss
           mkdir -p release
           mv installer/RadClip-Setup-*.exe release/
-          # the sources only go in releases; for a PR they'd just make the download bigger
-          # named to sort last, just above GitHub's own "Source code" archives on the release page
-          if [ "$GITHUB_REF_TYPE" = tag ]; then
-            # not "src": that's the app's own code
-            mkdir sources
-            tar -xJf artifacts/ffmpeg/radclip-ffmpeg-sources.tar.xz -C sources
-            tar -xJf artifacts/av/radclip-av-sources.tar.xz -C sources
-            tar -cJf release/RadClip-Source-ffmpeg.tar.xz -C sources .
-            # grep reads the whole list: -q would stop early and fail tar, which pipefail counts
-            tar -tJf release/RadClip-Source-ffmpeg.tar.xz | grep '/configure$' >/dev/null || { echo "::error::The source archive has no ffmpeg source"; exit 1; }
-          fi
-          ls -la release
+          # the ffmpeg source archive, made on every build but only kept for releases: for a PR it
+          # would just make the download bigger. Named to sort last, just above GitHub's own "Source
+          # code" archives on the release page
+          # (relative: tar takes the colon after a Windows drive letter for a remote machine's name)
+          out=$([ "$GITHUB_REF_TYPE" = tag ] && echo release || echo source-check)
+          mkdir -p "$out"
+          # not "src": that's the app's own code
+          mkdir sources
+          tar -xJf artifacts/ffmpeg/radclip-ffmpeg-sources.tar.xz -C sources
+          tar -xJf artifacts/av/radclip-av-sources.tar.xz -C sources
+          XZ_OPT=-T0 tar -cJf "$out/RadClip-Source-ffmpeg.tar.xz" -C sources .
+          # grep reads the whole list: -q would stop early and fail tar, which pipefail counts
+          tar -tJf "$out/RadClip-Source-ffmpeg.tar.xz" | grep '/configure$' >/dev/null || { echo "::error::The source archive has no ffmpeg source"; exit 1; }
+          ls -la release "$out/RadClip-Source-ffmpeg.tar.xz"
       - name: Sign the installer for the updater
-        if: github.ref_type == 'tag'
         env:
-          KEY: ${{ secrets.RADCLIP_UPDATE_KEY }}
+          # only a release gets the real key
+          KEY: ${{ github.ref_type == 'tag' && secrets.RADCLIP_UPDATE_KEY || '' }}
         run: |
           umask 077
-          printf '%s\n' "$KEY" > "$RUNNER_TEMP/key.pem"
+          key="$RUNNER_TEMP/key.pem"
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            printf '%s\n' "$KEY" > "$key"
+          else
+            # not a release: a throwaway key, so these steps are tried on every build
+            openssl genpkey -algorithm ed25519 -out "$key"
+          fi
+          openssl pkey -in "$key" -pubout -out "$RUNNER_TEMP/public.pem"
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            # the key must be the one the app checks with, PUBKEY in src/update.rs
+            have=$(openssl pkey -pubin -in "$RUNNER_TEMP/public.pem" -outform DER | tail -c 32 | od -An -tx1 | tr -d ' \n')
+            want=$(sed -n '/^const PUBKEY/,/];/p' src/update.rs | grep -o '0x[0-9a-f][0-9a-f]' | sed 's/0x//' | tr -d '\n')
+            [ ${#want} = 64 ] && [ "$have" = "$want" ] || { echo "::error::RADCLIP_UPDATE_KEY isn't the key the app checks updates with"; exit 1; }
+          fi
           for f in release/RadClip-Setup-*.exe; do
-            openssl pkeyutl -sign -inkey "$RUNNER_TEMP/key.pem" -rawin -in "$f" -out "$f.sig"
+            openssl pkeyutl -sign -inkey "$key" -rawin -in "$f" -out "$f.sig"
             test "$(stat -c %s "$f.sig")" = 64
+            openssl pkeyutl -verify -pubin -inkey "$RUNNER_TEMP/public.pem" -rawin -in "$f" -sigfile "$f.sig"
           done
-          rm -f "$RUNNER_TEMP/key.pem"
+          rm -f "$key"
+          # a throwaway signature would only confuse: just releases ship one
+          if [ "$GITHUB_REF_TYPE" != tag ]; then rm release/*.sig; fi
       - uses: actions/upload-artifact@v7
         with:
           name: installer
