@@ -7,6 +7,8 @@
 #
 # The graphics-card encoders need the card to run, so for those it only checks they're built in.
 # The commands mirror src/clip.rs; keep them in step when that file changes.
+# the argument strings (V, G, B, ...) are split into words on purpose, and ${prefix} is pkg-config's
+# shellcheck disable=SC2086,SC2016
 set -uo pipefail
 HERE="$(dirname "$(readlink -f "$0")")"
 # shellcheck source=tools/ffmpeg-components.sh

@@ -1,4 +1,4 @@
-# shellcheck shell=bash
+# shellcheck shell=bash disable=SC2034,SC2054  # read by the scripts that source it; the commas are ffmpeg lists
 # The ffmpeg components RadClip uses. Shared by build-ffmpeg.sh (the Windows build that ships) and
 # check-ffmpeg.sh (a Linux build with the same components that runs every command RadClip uses), so
 # the two can't drift apart. Platform flags (target, threads) stay in each script.

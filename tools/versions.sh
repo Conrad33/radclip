@@ -1,4 +1,4 @@
-# shellcheck shell=bash
+# shellcheck shell=bash disable=SC2034  # read by the scripts that source it
 # The versions of what build-av.sh, build-ffmpeg.sh and check-ffmpeg.sh build, in one place. Renovate
 # reads the comment above each line and opens a pull request when a newer version comes out (see
 # renovate.json). x264 and x265 follow their stable branches, and AMF_COMMIT is in ffmpeg-components.sh.
