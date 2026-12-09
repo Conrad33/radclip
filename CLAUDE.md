@@ -88,6 +88,12 @@ The README screenshots (`docs/`) come from `window::tests::readme_screenshots`, 
 draws the app on a hidden window: set `RADCLIP_SHOTS_VIDEO` and run it with `--ignored`. Make them
 again when the player or clip panel looks different.
 
+Startup time is checked on every PR: Build's `app` job starts the PR's exe and main's in turn and fails
+if the PR is clearly slower (`tools/startup-check.ps1`), and checks the first frame is painted before
+a graphics device made slow with `RADCLIP_SLOW_GPU_MS`. CI has no graphics card, so for changes to how
+the device is made, measure on a real one with `tools/measure-startup.ps1`, which watches the screen
+for the magenta test clip.
+
 ## Workflow
 
 - Branch from `main`, one change per branch, open a PR. PRs are squash-merged; don't commit to
