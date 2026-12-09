@@ -592,7 +592,12 @@ impl Worker {
                     _ => false,
                 };
                 f.video.skip_nonref(far || f.late > 2);
-                f.video.send(Some(&p));
+                // the card refused it: FFmpeg's AV1 decoder only drives cards, so it fails where the
+                // others go on in memory
+                if !f.video.send(Some(&p)) && f.video.mode == Mode::Card {
+                    let t = f.done_to.max(0.0);
+                    self.go_to_cpu(t);
+                }
                 return true;
             }
             if f.read_all {
@@ -648,34 +653,45 @@ impl Worker {
         f.drain_sound(i, &self.sh.audio);
     }
 
+    /// Decodes on the CPU from t on, when the card can't decode the video after all; false if the CPU
+    /// decoder can't be opened either.
+    fn go_to_cpu(&mut self, t: f64) -> bool {
+        let Some(f) = &mut self.f else { return false };
+        let Ok(d) = Decoder::open(f.input.params(f.input.video), f.base, Mode::Cpu, None) else { return false };
+        f.video = d;
+        let (goal, done) = (f.goal.unwrap_or(Goal::At(t)), f.done_to);
+        let aim = match goal {
+            Goal::At(x) => x,
+            Goal::Before(x) => x - EPS,
+        };
+        f.input.seek(aim.max(0.0));
+        let had_goal = f.goal.is_some();
+        f.restart(goal);
+        if !had_goal {
+            f.goal = None;
+            f.done_to = done;
+        }
+        self.sh.audio.seek(aim.max(0.0), f.tracks.len());
+        if !had_goal {
+            self.sh.audio.hold(false);
+        }
+        true
+    }
+
     /// Takes a decoded frame.
     fn frame(&mut self, av: AvFrame) {
         let Some(up) = self.uploader() else { return };
-        let Some(f) = &mut self.f else { return };
-        if f.video.mode == Mode::Card && !av.on_card() {
+        if let Some(f) = &self.f
+            && f.video.mode == Mode::Card
+            && !av.on_card()
+        {
             // the card can't decode this after all, and FFmpeg fell back to one CPU thread: use them all
             let t = av.pts().map_or(0.0, |p| p as f64 * f.base - f.input.origin);
-            if let Ok(d) = Decoder::open(f.input.params(f.input.video), f.base, Mode::Cpu, None) {
-                f.video = d;
-                let (goal, done) = (f.goal.unwrap_or(Goal::At(t)), f.done_to);
-                let aim = match goal {
-                    Goal::At(x) => x,
-                    Goal::Before(x) => x - EPS,
-                };
-                f.input.seek(aim.max(0.0));
-                let had_goal = f.goal.is_some();
-                f.restart(goal);
-                if !had_goal {
-                    f.goal = None;
-                    f.done_to = done;
-                }
-                self.sh.audio.seek(aim.max(0.0), f.tracks.len());
-                if !had_goal {
-                    self.sh.audio.hold(false);
-                }
+            if self.go_to_cpu(t) {
                 return;
             }
         }
+        let Some(f) = &mut self.f else { return };
         let t = av.pts().map_or(f.done_to.max(0.0) + f.fd, |p| p as f64 * f.base - f.input.origin);
         let dur = if av.duration() > 0 { av.duration() as f64 * f.base } else { f.fd };
         if t <= f.done_to + EPS {
@@ -899,6 +915,19 @@ mod tests {
     }
     fn near(a: f64, b: f64) {
         assert!((a - b).abs() < 0.002, "{a} is not {b}");
+    }
+
+    /// A card that can't decode an AV1 video (this one is too small for any) makes FFmpeg's AV1
+    /// decoder fail rather than hand back frames in memory, so playback has to notice and go to dav1d.
+    /// On a PC without a graphics card it plays on the CPU from the start.
+    #[test]
+    fn av1_the_card_refuses_plays_on_the_cpu() {
+        let e = open("formats/av1.mkv");
+        near(settle(&e), 0.0);
+        for t in [1.0, 0.5, 1.9] {
+            e.seek(t);
+            near(settle(&e), (t * 30.0 + 0.01).floor() / 30.0);
+        }
     }
 
     #[test]
