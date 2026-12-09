@@ -5,8 +5,8 @@
 #   -New exe -Old exe    starts the two in turn and fails if New is clearly slower than Old: its median
 #                        over -Runs starts is more than 15 ms and more than 15% above Old's
 #   -New exe -Before ms  fails unless every start shows the early picture (the one painted before the
-#                        graphics device is ready) within that many ms; set RADCLIP_SLOW_GPU_MS to
-#                        make the device slower than that
+#                        graphics device is ready) and the interface over it within that many ms; set
+#                        RADCLIP_SLOW_GPU_MS to make the device slower than that
 param(
     [Parameter(Mandatory)] [string]$New,
     [string]$Old,
@@ -62,6 +62,8 @@ if ($Old) {
         "$i`: $line"
         if ($line -notmatch 'early picture') { throw "The early picture wasn't made" }
         if ((Get-Ms $line) -ge $Before) { throw "The first frame took $(Get-Ms $line) ms, not under $Before" }
+        # the interface is drawn on the CPU over the early picture (first.rs), so it comes before the device too
+        if ($line -notmatch 'interface (\d+)' -or [int]$matches[1] -ge $Before) { throw "The interface didn't show before the graphics device was ready" }
     }
 } else {
     throw 'Give -Old to compare with, or -Before'
