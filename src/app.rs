@@ -64,6 +64,8 @@ pub enum Req {
     CopyFrame,
     CopyText(String, bool),
     CopyFile(String),
+    /// drag the finished clip out to a folder or another app, as a copy
+    DragClip(String),
     PasteInto,
     /// a small still of the frame on screen, for the finished clip
     Still,
@@ -99,6 +101,8 @@ pub struct ClipUi {
     /// height, rate, format, length and size limit of the last export
     pub meta: Option<(u32, f64, Format, f64, f64)>,
     pub still: Option<Image>,
+    /// the same still's pixels, for the picture under the pointer while it's dragged out
+    pub still_px: Option<Pixels>,
     pub copied: Option<Instant>,
     /// resolution and rate picks; None for Auto
     pub res: Option<u32>,
@@ -953,8 +957,8 @@ impl App {
     /// for one video rarely suits the next. Format and max size are kept.
     fn clip_new_file(&mut self) {
         let file = self.cur().map_or_else(String::new, |f| f.path.clone());
-        let still = self.clip.still.take();
-        self.clip = ClipUi { e: self.dur(), file, still, ..ClipUi::default() };
+        let (still, still_px) = (self.clip.still.take(), self.clip.still_px.take());
+        self.clip = ClipUi { e: self.dur(), file, still, still_px, ..ClipUi::default() };
         self.dirty = true;
     }
 

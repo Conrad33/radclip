@@ -241,9 +241,12 @@ fn exporting(ui: &mut Ui, app: &mut App, r: Rect) {
         let k = k * k * (3.0 - 2.0 * k);
         let bar = rect(r.min.x - r.width() * 0.3 + k * r.width() * 1.3, r.min.y, r.width() * 0.3, 6.0).intersect(r);
         fill(&p, bar, 3.0, INK);
+        // the bar below starts from empty, not from where the last export's ended
+        ui.ctx().animate_value_with_time(Id::unique("export"), 0.0, 0.0);
         ui.ctx().request_repaint();
     } else {
-        let v = ui.ctx().animate_value_with_time(Id::unique("export"), app.clip.pct as f32, 1.5);
+        // ffmpeg reports every quarter second: glide between reports at about that pace
+        let v = ui.ctx().animate_value_with_time(Id::unique("export"), app.clip.pct as f32, 0.3);
         fill(&p, rect(r.min.x, r.min.y, r.width() * v, 6.0), 3.0, INK);
     }
     let s = if pct > 0.0 { format!("Exporting · {pct:.0}%") } else { "Exporting".into() };
@@ -275,6 +278,16 @@ fn finished(ui: &mut Ui, app: &mut App, x: f32, mut y: f32, iw: f32, over: f64) 
     fill(&p, pic, 7.0, rgba(0x000000ff));
     if let Some(i) = &app.clip.still {
         cover(&p, i, pic, 7.0);
+    }
+    // dragged out, it drops a copy of the clip in a folder or another app
+    let grab = ui.interact(pic, Id::unique("drag clip"), Sense::drag());
+    grab.widget_info(|| WidgetInfo::labeled(Role::Image, true, "Finished clip"));
+    if grab.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    tip(&grab, ("Click and drag to copy", ""));
+    if grab.drag_started() {
+        app.drag_clip();
     }
     let (Some(last), Some((h, f, _, len, _))) = (app.clip.last.clone(), app.clip.meta) else { return };
     let (name, sub) = match &app.clip.saved {

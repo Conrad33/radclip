@@ -28,6 +28,34 @@ pub enum Format {
 pub struct ClipState {
     child: Mutex<Option<Child>>,
     cancelled: AtomicBool,
+    bar: Mutex<Bar>,
+}
+
+/// The progress bar over a whole export, which only moves forward: a smaller retry after a try came
+/// out over the size limit carries on from where the bar is instead of starting again at 0.
+#[derive(Default)]
+struct Bar {
+    shown: f64,
+    /// where this try starts, and the share of the rest it fills
+    from: f64,
+    room: f64,
+}
+
+impl Bar {
+    /// A new try. One that may be retried fills only 90% of what's left, so a retry still has room.
+    fn next_try(&mut self, may_retry: bool) {
+        self.from = self.shown;
+        self.room = if may_retry { 0.9 } else { 1.0 };
+    }
+
+    /// The bar for `p` (0 to 1) through the current try, if it moved on enough to show.
+    fn at(&mut self, p: f64) -> Option<f64> {
+        let v = self.from + (1.0 - self.from) * self.room * p.clamp(0.0, 1.0);
+        (v > self.shown + 0.004).then(|| {
+            self.shown = v;
+            v
+        })
+    }
 }
 
 #[derive(Deserialize, Clone, Debug)]
@@ -136,24 +164,16 @@ impl ClipState {
         if self.cancelled.load(Ordering::SeqCst) {
             return Err("cancelled".into());
         }
-        // start every pass from the beginning of its part of the bar
-        app(span.0);
         if gif {
             // showinfo writes its per-frame lines at the info level
             if let Some(i) = args.iter().position(|a| a == "error") {
                 args[i] = "info".into();
             }
         }
-        let best = Arc::new(Mutex::new(0.0f64));
-        let report = {
-            let app = app.clone();
-            move |pct: f64| {
-                let pct = span.0 + (span.1 - span.0) * pct;
-                let mut b = best.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                if pct > *b + 0.004 {
-                    *b = pct;
-                    app(pct);
-                }
+        let report = |pct: f64| {
+            let v = self.bar.lock().unwrap_or_else(std::sync::PoisonError::into_inner).at(span.0 + (span.1 - span.0) * pct);
+            if let Some(v) = v {
+                app(v);
             }
         };
         let mut cmd = process::ffmpeg();
@@ -172,41 +192,44 @@ impl ClipState {
         let stderr = child.stderr.take();
         *self.lock_child() = Some(child);
 
-        let err_report = report.clone();
-        let err_reader = std::thread::spawn(move || {
-            let mut s = String::new();
-            for line in stderr.into_iter().flat_map(|e| BufReader::new(e).lines().map_while(Result::ok)) {
-                if gif {
-                    if let Some(t) = showinfo_time(&line) {
-                        err_report(0.6 * (t / dur).clamp(0.0, 1.0));
-                        continue;
+        let report = &report;
+        // stderr on its own thread, so neither pipe fills up and stalls ffmpeg
+        let (status, errtext) = std::thread::scope(|sc| {
+            let err_reader = sc.spawn(move || {
+                let mut s = String::new();
+                for line in stderr.into_iter().flat_map(|e| BufReader::new(e).lines().map_while(Result::ok)) {
+                    if gif {
+                        if let Some(t) = showinfo_time(&line) {
+                            report(0.6 * (t / dur).clamp(0.0, 1.0));
+                            continue;
+                        }
+                        if is_info_noise(&line) {
+                            continue;
+                        }
                     }
-                    if is_info_noise(&line) {
-                        continue;
+                    s.push_str(&line);
+                    s.push('\n');
+                }
+                s
+            });
+            for line in stdout.into_iter().flat_map(|o| BufReader::new(o).lines().map_while(Result::ok)) {
+                if let Some(secs) = progress_time(&line) {
+                    let pct = (secs / dur).clamp(0.0, 1.0);
+                    if !gif {
+                        report(pct);
+                    } else if pct > 0.0 {
+                        report(0.6 + 0.4 * pct);
                     }
                 }
-                s.push_str(&line);
-                s.push('\n');
             }
-            s
+            let status = {
+                let mut guard = self.lock_child();
+                let r = guard.as_mut().map(Child::wait);
+                *guard = None;
+                r
+            };
+            (status, err_reader.join().unwrap_or_default())
         });
-        for line in stdout.into_iter().flat_map(|o| BufReader::new(o).lines().map_while(Result::ok)) {
-            if let Some(secs) = progress_time(&line) {
-                let pct = (secs / dur).clamp(0.0, 1.0);
-                if !gif {
-                    report(pct);
-                } else if pct > 0.0 {
-                    report(0.6 + 0.4 * pct);
-                }
-            }
-        }
-        let status = {
-            let mut guard = self.lock_child();
-            let r = guard.as_mut().map(Child::wait);
-            *guard = None;
-            r
-        };
-        let errtext = err_reader.join().unwrap_or_default();
         if self.cancelled.load(Ordering::SeqCst) {
             return Err("cancelled".into());
         }
@@ -214,6 +237,10 @@ impl ClipState {
             Some(Ok(s)) if s.success() => Ok(()),
             _ => Err(error_tail(&errtext)),
         }
+    }
+
+    fn next_try(&self, may_retry: bool) {
+        self.bar.lock().unwrap_or_else(std::sync::PoisonError::into_inner).next_try(may_retry);
     }
 
     fn lock_child(&self) -> std::sync::MutexGuard<'_, Option<Child>> {
@@ -236,6 +263,7 @@ impl ClipState {
         // 0 means no size limit
         let target = if o.max_mb > 0.0 { (o.max_mb * 1_000_000.0) as u64 } else { 0 };
         clean_clip_dir();
+        *self.bar.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Bar::default();
         let ext = if o.format == Format::Gif { "gif" } else { "mp4" };
         let out = output_path(Path::new(&o.path), ext);
         let part = out.with_extension(format!("{ext}.part"));
@@ -268,6 +296,7 @@ impl ClipState {
         let mut kbps = start_video_kbps(o, dur, target);
         let dir = clip_dir();
         for attempt in 1..=3u32 {
+            self.next_try(limited && attempt < 3);
             let b = kbps.round() as u64;
             if let Some(name) = hw.as_deref() {
                 let a = [input_args(o, dur, true), hw_encoder_args(name, b, limited), output_args(o, part)].concat();
@@ -300,7 +329,8 @@ impl ClipState {
     fn export_gif(&self, app: &OnProgress, o: &ClipOpts, dur: f64, target: u64, part: &Path) -> Result<(), String> {
         let mut h = o.height.unwrap_or(o.src_height.min(480)).max(64);
         let mut fps = o.fps.unwrap_or(15.0).max(4.0);
-        for _ in 0..6 {
+        for attempt in 1..=6 {
+            self.next_try(target > 0 && attempt < 6);
             self.run(app, gif_args(o, dur, h, fps, part), &Pass { gif: true, ..Pass::whole(dur) })?;
             let size = std::fs::metadata(part).map_or(0, |m| m.len());
             if target == 0 || size <= target {
@@ -396,7 +426,7 @@ fn retry_kbps(kbps: f64, target: u64, size: u64) -> f64 {
 
 /// Quiet output with progress on stdout, then the clip's range of the input.
 fn base_args(o: &ClipOpts, dur: f64) -> Vec<String> {
-    let mut a = sv(&["-hide_banner", "-nostdin", "-y", "-loglevel", "error", "-progress", "pipe:1", "-nostats"]);
+    let mut a = sv(&["-hide_banner", "-nostdin", "-y", "-loglevel", "error", "-progress", "pipe:1", "-stats_period", "0.25", "-nostats"]);
     // -t before -i limits reading, so nothing past the clip is decoded (the GIF palette pass would otherwise read to the end of the file)
     a.extend(["-ss".into(), fmt_t(o.start), "-t".into(), fmt_t(dur), "-i".into(), o.path.clone()]);
     a
@@ -715,6 +745,30 @@ mod tests {
         assert_eq!(gif_next(70, 20.0, 10_000_000, 1_000_000, true), None);
         // at 64 px but still above 10 fps, with the frame rate free to drop: one more try
         assert_eq!(gif_next(66, 20.0, 1_100_000, 1_000_000, false), Some((64, 20.0)));
+    }
+
+    #[test]
+    fn the_bar_only_moves_forward() {
+        let mut bar = Bar::default();
+        bar.next_try(false);
+        assert_eq!(bar.at(0.5), Some(0.5));
+        // ffmpeg's times can step back a little; the bar doesn't
+        assert_eq!(bar.at(0.4), None);
+        assert_eq!(bar.at(1.0), Some(1.0));
+    }
+
+    #[test]
+    fn a_retry_carries_on_from_where_the_bar_is() {
+        let mut bar = Bar::default();
+        bar.next_try(true);
+        let first = bar.at(1.0).unwrap();
+        assert!((first - 0.9).abs() < 1e-9, "{first}");
+        // the smaller retry starts where the first try ended, and the last try ends full
+        bar.next_try(false);
+        assert_eq!(bar.at(0.0), None);
+        let half = bar.at(0.5).unwrap();
+        assert!(half > first && half < 1.0, "{half}");
+        assert_eq!(bar.at(1.0), Some(1.0));
     }
 
     #[test]
