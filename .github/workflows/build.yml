@@ -79,10 +79,6 @@ jobs:
   app:
     needs: av
     runs-on: windows-latest
-    permissions:
-      contents: read
-      # to download main's app for the startup comparison
-      actions: read
     env:
       # what About shows: a release, or a test build from a PR or main, with its commit and run
       RADCLIP_BUILD_KIND: ${{ github.ref_type == 'tag' && 'release' || github.event_name == 'pull_request' && 'pr' || 'main' }}
@@ -95,21 +91,62 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
+      # shared with the startup job, which saves it (from main) with both profiles' builds in it
       - uses: Swatinem/rust-cache@v2
-      - run: cargo build --release --locked
+        with:
+          shared-key: app
+          save-if: false
+      # a pull request's installer is built without link-time optimization (the `pr` profile), which
+      # takes most of a release build's time; main and releases are built as they ship. The startup
+      # job checks the shipping build on pull requests too
+      - name: Build
+        shell: pwsh
+        run: |
+          if ($env:GITHUB_EVENT_NAME -eq 'pull_request') {
+            cargo build --profile pr --locked
+            New-Item -ItemType Directory -Force target/release | Out-Null
+            Copy-Item target/pr/radclip.exe target/release/
+          } else {
+            cargo build --release --locked
+          }
       # crash reports from this build show function names: Sentry gets radclip.pdb (and the exe it
       # belongs to), with the source files it points at
       - name: Upload debug symbols to Sentry
-        if: env.SENTRY_AUTH_TOKEN != ''
+        # not for pull requests: their builds aren't released, and it takes half a minute
+        if: env.SENTRY_AUTH_TOKEN != '' && github.event_name != 'pull_request'
         env:
           SENTRY_PROJECT: conrad-7a/radclip
         run: npx -y @sentry/cli@4.6.0 debug-files upload --include-sources target/release/radclip.exe target/release/radclip.pdb
+      # main's is also what pull requests' startup times are compared with, until the next merge: built
+      # as it ships, as the startup job builds a pull request
       - uses: actions/upload-artifact@v7
         with:
           name: app
           path: target/release/radclip.exe
-          # main's is what pull requests' startup times are compared with, until the next merge
           retention-days: ${{ github.event_name == 'pull_request' && 7 || 30 }}
+
+  # starts the app for real, built as it ships, and checks how long it shows the video in. Its own job,
+  # so the installer doesn't wait for it
+  startup:
+    needs: av
+    runs-on: windows-latest
+    permissions:
+      contents: read
+      # to download main's app for the comparison
+      actions: read
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          # shared with the app job. Saved by main only: a pull request's own cache would only help its
+          # reruns, and saving it takes a while
+          shared-key: app
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo build --release --locked
+      # main also builds the pull requests' profile, so its cache has their build in it
+      - if: github.event_name != 'pull_request'
+        run: cargo build --profile pr --locked
       - uses: actions/download-artifact@v8
         with:
           name: av
@@ -174,6 +211,10 @@ jobs:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+        with:
+          # saved by main only: a pull request's own cache would only help its reruns, and saving it
+          # takes a while
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: actions/download-artifact@v8
         with:
           name: ffmpeg
@@ -221,7 +262,8 @@ jobs:
           # a test build's installer says where and which run it's from, in its file name and in
           # Windows' app list
           label=()
-          if [ -n "$PR" ]; then label=(/DSUFFIX="-pr$PR-build$GITHUB_RUN_NUMBER" /DLABEL="PR #$PR, build $GITHUB_RUN_NUMBER")
+          # (and compressed faster: a pull request's installer is only for trying)
+          if [ -n "$PR" ]; then label=(/DSUFFIX="-pr$PR-build$GITHUB_RUN_NUMBER" /DLABEL="PR #$PR, build $GITHUB_RUN_NUMBER" /DFAST)
           elif [ "$GITHUB_REF_TYPE" != tag ]; then label=(/DSUFFIX="-main-build$GITHUB_RUN_NUMBER" /DLABEL="main, build $GITHUB_RUN_NUMBER"); fi
           cp artifacts/app/radclip.exe installer/RadClip.exe
           cp artifacts/av/radclip-av.dll artifacts/ffmpeg/ffmpeg.exe installer/

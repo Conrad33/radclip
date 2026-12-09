@@ -93,7 +93,7 @@ The README screenshots (`docs/`) come from `window::tests::readme_screenshots`, 
 draws the app on a hidden window: set `RADCLIP_SHOTS_VIDEO` and run it with `--ignored`. Make them
 again when the player or clip panel looks different.
 
-Startup time is checked on every PR: Build's `app` job starts the PR's exe and main's in turn and fails
+Startup time is checked on every PR: Build's `startup` job starts the PR's exe (built as it ships) and main's in turn and fails
 if the PR is clearly slower (`tools/startup-check.ps1`), and checks the first frame is painted before
 a graphics device made slow with `RADCLIP_SLOW_GPU_MS`. CI has no graphics card, so for changes to how
 the device is made, measure on a real one with `tools/measure-startup.ps1`, which watches the screen
@@ -106,9 +106,11 @@ for the magenta test clip.
 - CI (`.github/workflows/ci.yml`) runs the checks above plus `cargo deny`; it must be green.
   `build.yml` opens a video with the built app, then makes an installer for every PR (artifact
   `installer`), every push to `main`, and releases from `v*` tags.
+  A PR's installer is built with the `pr` profile (no link-time optimization, so faster to build);
+  main's and releases' with `release`.
 - Releases: a PR that sets the version in `Cargo.toml` (and `Cargo.lock`), then an annotated `v1.2.3`
   tag on main. Build checks the tag matches the version and opens a draft release with the
-  installer, its signature for the updater and the ffmpeg source; write short plain notes and
+  installer, its signature for the updater, and the ffmpeg source; write short plain notes and
   publish it.
 - Dependencies: Renovate (`renovate.json`) opens update PRs weekly, for the crates, the Actions, and
   what the build scripts build. Those versions live in `tools/versions.sh`; change them there.
