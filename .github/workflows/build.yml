@@ -212,7 +212,8 @@ jobs:
             tar -xJf artifacts/ffmpeg/radclip-ffmpeg-sources.tar.xz -C sources
             tar -xJf artifacts/av/radclip-av-sources.tar.xz -C sources
             tar -cJf release/RadClip-Source-ffmpeg.tar.xz -C sources .
-            tar -tJf release/RadClip-Source-ffmpeg.tar.xz | grep -q '/configure$' || { echo "::error::The source archive has no ffmpeg source"; exit 1; }
+            # grep reads the whole list: -q would stop early and fail tar, which pipefail counts
+            tar -tJf release/RadClip-Source-ffmpeg.tar.xz | grep '/configure$' >/dev/null || { echo "::error::The source archive has no ffmpeg source"; exit 1; }
           fi
           ls -la release
       - name: Sign the installer for the updater
