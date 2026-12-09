@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # The ffmpeg components RadClip uses. Shared by build-ffmpeg.sh (the Windows build that ships) and
 # check-ffmpeg.sh (a Linux build with the same components that runs every command RadClip uses), so
 # the two can't drift apart. Platform flags (target, threads) stay in each script.

@@ -9,7 +9,9 @@
 # The commands mirror src/clip.rs; keep them in step when that file changes.
 set -uo pipefail
 HERE="$(dirname "$(readlink -f "$0")")"
+# shellcheck source=tools/ffmpeg-components.sh
 . "$HERE/ffmpeg-components.sh"
+# shellcheck source=tools/versions.sh
 . "$HERE/versions.sh"
 P=/opt/lnx
 J=$(nproc)

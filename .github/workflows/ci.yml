@@ -50,3 +50,18 @@ jobs:
       - uses: EmbarkStudios/cargo-deny-action@v2
         with:
           manifest-path: Cargo.toml
+
+  # the bash scripts (tools/*.sh) and the workflows, with the bash in their steps: the mistakes shells
+  # let through silently, like an unquoted variable or a failure that doesn't stop the script
+  scripts:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: shellcheck --version && shellcheck --external-sources tools/*.sh
+      - name: actionlint
+        run: |
+          # renovate: datasource=github-releases depName=rhysd/actionlint
+          ACTIONLINT_VERSION=1.7.12
+          v=$ACTIONLINT_VERSION
+          curl -sSfL "https://github.com/rhysd/actionlint/releases/download/v$v/actionlint_${v}_linux_amd64.tar.gz" | tar -xz actionlint
+          ./actionlint -color
