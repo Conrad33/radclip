@@ -241,9 +241,12 @@ fn exporting(ui: &mut Ui, app: &mut App, r: Rect) {
         let k = k * k * (3.0 - 2.0 * k);
         let bar = rect(r.min.x - r.width() * 0.3 + k * r.width() * 1.3, r.min.y, r.width() * 0.3, 6.0).intersect(r);
         fill(&p, bar, 3.0, INK);
+        // the bar below starts from empty, not from where the last export's ended
+        ui.ctx().animate_value_with_time(Id::unique("export"), 0.0, 0.0);
         ui.ctx().request_repaint();
     } else {
-        let v = ui.ctx().animate_value_with_time(Id::unique("export"), app.clip.pct as f32, 1.5);
+        // ffmpeg reports every quarter second: glide between reports at about that pace
+        let v = ui.ctx().animate_value_with_time(Id::unique("export"), app.clip.pct as f32, 0.3);
         fill(&p, rect(r.min.x, r.min.y, r.width() * v, 6.0), 3.0, INK);
     }
     let s = if pct > 0.0 { format!("Exporting · {pct:.0}%") } else { "Exporting".into() };
