@@ -1047,11 +1047,17 @@ unsafe fn drag_out(hwnd: HWND, path: &str, still: Option<&Pixels>) -> Result<()>
         }
     }
     SetTimer(Some(hwnd), TIMER, 8, None);
+    DRAGGING_OUT.store(true, Ordering::Relaxed);
     let mut effect = DROPEFFECT_NONE;
     let r = DoDragDrop(&data, &IDropSource::from(DragSource), DROPEFFECT_COPY, &raw mut effect);
+    DRAGGING_OUT.store(false, Ordering::Relaxed);
     let _ = KillTimer(Some(hwnd), TIMER);
     r.ok()
 }
+
+/// Set while the finished clip is dragged out, so the window doesn't take it back: dropped there, it
+/// would open the clip and close the panel showing it.
+static DRAGGING_OUT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// A top-down 32-bit bitmap of `p`, for the drag picture.
 unsafe fn bitmap(p: &Pixels) -> Option<HBITMAP> {
@@ -1229,7 +1235,7 @@ impl IDropTarget_Impl for Drop_Impl {
     fn DragEnter(&self, d: Ref<IDataObject>, _: MODIFIERKEYS_FLAGS, _: &POINTL, e: *mut DROPEFFECT) -> Result<()> {
         // SAFETY: Windows passes a live data object and effect.
         unsafe {
-            let ok = dropped(d).is_some();
+            let ok = !DRAGGING_OUT.load(Ordering::Relaxed) && dropped(d).is_some();
             hover(ok);
             *e = if ok { DROPEFFECT_COPY } else { DROPEFFECT_NONE };
         }
@@ -1249,6 +1255,10 @@ impl IDropTarget_Impl for Drop_Impl {
         hover(false);
         // SAFETY: as above.
         unsafe {
+            if DRAGGING_OUT.load(Ordering::Relaxed) {
+                *e = DROPEFFECT_NONE;
+                return Ok(());
+            }
             *e = DROPEFFECT_COPY;
             if let Some(p) = dropped(d) {
                 with(|h| h.app.open_path(&p));

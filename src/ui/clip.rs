@@ -282,7 +282,7 @@ fn finished(ui: &mut Ui, app: &mut App, x: f32, mut y: f32, iw: f32, over: f64) 
     if grab.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
-    tip(&grab, ("Drag to a folder or app", ""));
+    tip(&grab, ("Click and drag to copy", ""));
     if grab.drag_started() {
         app.drag_clip();
     }
