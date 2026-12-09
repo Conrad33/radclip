@@ -260,8 +260,8 @@ struct Constants {
     target: [f32; 4],
 }
 
-/// The YUV to RGB matrix rows, offset last.
-fn yuv_rows(c: &Colour) -> [[f32; 4]; 3] {
+/// The YUV to RGB matrix rows, offset last. The early first frame uses them too.
+pub fn yuv_rows(c: &Colour) -> [[f32; 4]; 3] {
     let (ys, cs, yo) = if c.full_range { (1.0, 1.0, 0.0) } else { (255.0 / 219.0, 255.0 / 224.0, 16.0 / 255.0) };
     // planes in G, B, R order
     if c.matrix == 0 {

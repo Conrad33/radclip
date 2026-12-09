@@ -1,8 +1,9 @@
 //! The window: startup, input, drawing on time, and what the app asks of Windows.
 //!
 //! Startup is ordered for the first frame: the video opens and the graphics device is made on their own
-//! threads while this one makes the window, which shows with the video already in it. The interface
-//! comes with the second frame.
+//! threads while this one makes the window, which shows with the video already in it. The device
+//! takes longest, so the first frame is painted with GDI from the CPU's copy while it gets ready, and
+//! Direct3D draws over it from then on. The interface comes with Direct3D's second frame.
 
 use crate::actions::copied_until;
 use crate::app::{App, Fresh, Msg, Req};
@@ -1256,18 +1257,36 @@ mod tests {
         check(&r.capture(&f, 320, 180).unwrap(), 320, &BARS);
     }
 
-    /// The picture painted before the graphics device is ready has the colours Direct3D draws, so
-    /// nothing changes when it takes over.
+    /// The picture painted before the graphics device is ready looks as Direct3D draws it, so
+    /// nothing changes when it takes over: every pixel within rounding, in each format and turned.
+    fn early_matches_direct3d(video: &str, size: (u32, u32)) {
+        let (r, f, e) = stage(video);
+        let (p, shown) = e.take_early().expect("no early picture");
+        assert_eq!((p.w, p.h, shown), (size.0, size.1, size), "{video}");
+        let d3d = r.capture(&f, size.0, size.1).unwrap();
+        let worst = p.data.iter().zip(&d3d).enumerate().filter(|(i, _)| i % 4 != 3).map(|(_, (a, b))| a.abs_diff(*b)).max().unwrap();
+        assert!(worst <= 3, "{video}: differs by up to {worst}");
+    }
+
     #[test]
     fn the_early_picture_matches_direct3d() {
-        let (r, f, e) = stage("steps.mp4");
-        let (p, shown) = e.take_early().expect("no early picture");
-        assert_eq!((p.w, p.h, shown), (320, 180, (320, 180)));
-        check(&p.data, 320, &BARS);
-        // and pixel for pixel, the same as Direct3D's within rounding
-        let d3d = r.capture(&f, 320, 180).unwrap();
-        let worst = p.data.iter().zip(&d3d).enumerate().filter(|(i, _)| i % 4 != 3).map(|(_, (a, b))| a.abs_diff(*b)).max().unwrap();
-        assert!(worst <= 3, "differs by up to {worst}");
+        early_matches_direct3d("steps.mp4", (320, 180));
+        let (_, _, e) = stage("steps.mp4");
+        check(&e.take_early().unwrap().0.data, 320, &BARS);
+    }
+
+    #[test]
+    fn the_early_picture_matches_direct3d_in_10_bits_and_4_2_2_and_4_4_4() {
+        for v in ["steps-10bit.mp4", "steps-422.mp4", "steps-444.mp4"] {
+            early_matches_direct3d(v, (320, 180));
+        }
+    }
+
+    #[test]
+    fn the_early_picture_is_turned() {
+        early_matches_direct3d("turned.mp4", (180, 320));
+        let (_, _, e) = stage("turned.mp4");
+        check(&e.take_early().unwrap().0.data, 180, &TURNED);
     }
 
     #[test]

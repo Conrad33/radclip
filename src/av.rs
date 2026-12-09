@@ -450,58 +450,108 @@ impl AvFrame {
         }
     }
 
-    /// The frame as BGRA, to paint before the graphics card is ready, with `sar` its pixel shape;
-    /// and the size it shows at. Only 8-bit 4:2:0 SDR, which is most videos; the colours are worked
-    /// out as the shader does, so the picture doesn't change when the card takes over. Videos wider
-    /// than 1920 skip pixels: it's on screen for a tenth of a second.
-    pub fn early_picture(&self, sar: f64) -> Option<(crate::picture::Pixels, (u32, u32))> {
+    /// The frame as BGRA, to paint before the graphics card is ready, and the size it shows at.
+    /// `turns` and `sar` are the file's rotation and pixel shape. The colours are worked out as the
+    /// shader does, with its matrix and its way of reading chroma between samples, so the picture
+    /// doesn't change when the card takes over. Not HDR or wide colour, which the shader tone maps.
+    /// Videos wider than 1920 skip pixels: it's on screen for a tenth of a second.
+    pub fn early_picture(&self, turns: u32, sar: f64) -> Option<(crate::picture::Pixels, (u32, u32))> {
         let c = self.colour();
-        // SAFETY: the frame is valid and its planes are as big as its size says.
+        if self.on_card() || c.transfer != 0 || c.wide {
+            return None;
+        }
+        // SAFETY: the frame is valid and its planes are as big as its format and size say.
         unsafe {
             let f = &*self.0;
-            let ok = matches!(f.format, AV_PIX_FMT_YUV420P | AV_PIX_FMT_YUVJ420P) && f.linesize[..3].iter().all(|l| *l > 0);
-            if !ok || self.on_card() || c.transfer != 0 || c.wide || !matches!(c.matrix, 601 | 709) {
+            if f.linesize[..3].iter().any(|l| *l <= 0) {
                 return None;
             }
+            let (cw, ch, depth) = match f.format {
+                AV_PIX_FMT_YUV420P | AV_PIX_FMT_YUVJ420P => (2, 2, 8),
+                AV_PIX_FMT_YUV422P | AV_PIX_FMT_YUVJ422P => (2, 1, 8),
+                AV_PIX_FMT_YUV444P | AV_PIX_FMT_YUVJ444P | AV_PIX_FMT_GBRP => (1, 1, 8),
+                AV_PIX_FMT_YUV420P10LE => (2, 2, 10),
+                AV_PIX_FMT_YUV422P10LE => (2, 1, 10),
+                AV_PIX_FMT_YUV444P10LE | AV_PIX_FMT_GBRP10LE => (1, 1, 10),
+                AV_PIX_FMT_YUV420P12LE => (2, 2, 12),
+                AV_PIX_FMT_YUV422P12LE => (2, 1, 12),
+                AV_PIX_FMT_YUV444P12LE | AV_PIX_FMT_GBRP12LE => (1, 1, 12),
+                _ => return None,
+            };
+            let rows = crate::gpu::yuv_rows(&c);
+            let k = 1.0 / ((1u32 << depth) - 1) as f32;
+            // a sample, 0 to 1 as the shader reads it
+            let read = |line: *const u8, x: usize| {
+                let v = if depth == 8 { u32::from(*line.add(x)) } else { u32::from(line.cast::<u16>().add(x).read_unaligned()) };
+                v as f32 * k
+            };
+            // the planes' addresses and strides, which the threads below read; the frame outlives them
+            let planes: [(usize, usize); 3] = std::array::from_fn(|i| (f.data[i] as usize, f.linesize[i] as usize));
+            let line = |i: usize, y: usize| (planes[i].0 + y * planes[i].1) as *const u8;
+            let (fw, fh) = (f.width as usize, f.height as usize);
+            let (uw, uh) = (fw.div_ceil(cw), fh.div_ceil(ch));
             let (cl, ct) = (f.crop_left, f.crop_top);
-            let (fw, fh) = (f.width as usize - cl - f.crop_right, f.height as usize - ct - f.crop_bottom);
-            let step = fw.div_ceil(1920).max(1);
-            let (w, h) = (fw / step, fh / step);
-            let (kr, kb) = if c.matrix == 709 { (0.2126f32, 0.0722f32) } else { (0.299, 0.114) };
-            let kg = 1.0 - kr - kb;
-            let (ys, yo, cs) = if c.full_range { (1.0 / 255.0, 0.0, 1.0 / 255.0) } else { (1.0 / 219.0, 16.0, 1.0 / 224.0) };
-            let (rv, gu, gv, bu) = (2.0 * (1.0 - kr), 2.0 * kb * (1.0 - kb) / kg, 2.0 * kr * (1.0 - kr) / kg, 2.0 * (1.0 - kb));
-            let to = |v: f32| (v * 255.0 + 0.5).clamp(0.0, 255.0) as u8;
-            // chroma is read between its samples as the shader's sampler does: sited on the left
-            // luma column of each pair, and between the two rows
-            let (uw, uh) = ((f.width as usize).div_ceil(2), (f.height as usize).div_ceil(2));
+            let (w, h) = (fw - cl - f.crop_right, fh - ct - f.crop_bottom);
+            let step = w.max(h).div_ceil(1920).max(1);
+            let (gw, gh) = (w / step, h / step);
+            // chroma is read between its samples as the sampler does: sited on the left luma column
+            // of each pair, and between rows. Where each column and row reads, worked out once.
             let near = |c: f32, n: usize| {
                 let c = c.clamp(0.0, (n - 1) as f32);
-                let i = c.floor() as usize;
-                (i, (i + 1).min(n - 1), c - i as f32)
+                let a = c.floor() as usize;
+                (a, (a + 1).min(n - 1), c - a as f32)
             };
-            let cols: Vec<_> = (0..w).map(|x| near((cl + x * step) as f32 / 2.0, uw)).collect();
-            let mut data = vec![0u8; w * h * 4];
-            for (y, row) in data.chunks_exact_mut(w * 4).enumerate() {
-                let sy = ct + y * step;
-                let yl = f.data[0].add(sy * f.linesize[0] as usize);
-                let (r0, r1, fy) = near(sy as f32 / 2.0 - 0.25, uh);
-                let line = |i: usize, r: usize| f.data[i].add(r * f.linesize[i] as usize);
-                let (u0, u1, v0, v1) = (line(1, r0), line(1, r1), line(2, r0), line(2, r1));
-                let at = |a: *const u8, b: *const u8, (c0, c1, fx): (usize, usize, f32)| {
-                    let top = f32::from(*a.add(c0)) * (1.0 - fx) + f32::from(*a.add(c1)) * fx;
-                    let bottom = f32::from(*b.add(c0)) * (1.0 - fx) + f32::from(*b.add(c1)) * fx;
-                    top * (1.0 - fy) + bottom * fy
+            let cols: Vec<_> =
+                (0..gw).map(|x| cl + x * step).map(|sx| (sx, near(if cw == 2 { sx as f32 / 2.0 } else { sx as f32 }, uw))).collect();
+            let to = |v: f32| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+            let mut grid = vec![[0u8; 4]; gw * gh];
+            let one_row = |gy: usize, out: &mut [[u8; 4]]| {
+                let sy = ct + gy * step;
+                let (y0, y1, fy) = near(if ch == 2 { sy as f32 / 2.0 - 0.25 } else { sy as f32 }, uh);
+                let (yl, u0, u1, v0, v1) = (line(0, sy), line(1, y0), line(1, y1), line(2, y0), line(2, y1));
+                let between = |a: *const u8, b: *const u8, (x0, x1, fx): (usize, usize, f32)| {
+                    let top = read(a, x0) * (1.0 - fx) + read(a, x1) * fx;
+                    top * (1.0 - fy) + (read(b, x0) * (1.0 - fx) + read(b, x1) * fx) * fy
                 };
-                for (x, px) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-                    let yy = (f32::from(*yl.add(cl + x * step)) - yo) * ys;
-                    let u = (at(u0, u1, cols[x]) - 128.0) * cs;
-                    let v = (at(v0, v1, cols[x]) - 128.0) * cs;
-                    px.copy_from_slice(&[to(yy + bu * u), to(yy - gu * u - gv * v), to(yy + rv * v), 255]);
+                for (px, &(sx, cx)) in out.iter_mut().zip(&cols) {
+                    let yuv = [read(yl, sx), between(u0, u1, cx), between(v0, v1, cx), 1.0];
+                    let [r, g, b] = rows.map(|m| to(m[0] * yuv[0] + m[1] * yuv[1] + m[2] * yuv[2] + m[3]));
+                    *px = [b, g, r, 255];
                 }
-            }
-            let shown = ((fw as f64 * sar).round() as u32, fh as u32);
-            Some((crate::picture::Pixels { w: w as u32, h: h as u32, data }, shown))
+            };
+            // the rows are shared out between the cores
+            let threads = std::thread::available_parallelism().map_or(1, |n| n.get().min(8));
+            let per = gh.div_ceil(threads).max(1);
+            std::thread::scope(|sc| {
+                for (n, part) in grid.chunks_mut(per * gw).enumerate() {
+                    let one_row = &one_row;
+                    sc.spawn(move || {
+                        for (i, out) in part.chunks_exact_mut(gw).enumerate() {
+                            one_row(n * per + i, out);
+                        }
+                    });
+                }
+            });
+            // then turned the way the shader turns it
+            let (ow, oh) = if turns % 2 == 1 { (gh, gw) } else { (gw, gh) };
+            let picture: Vec<[u8; 4]> = match turns % 4 {
+                0 => grid,
+                t => (0..ow * oh)
+                    .map(|o| {
+                        let (ox, oy) = (o % ow, o / ow);
+                        let (gx, gy) = match t {
+                            1 => (oy, gh - 1 - ox),
+                            2 => (gw - 1 - ox, gh - 1 - oy),
+                            _ => (gw - 1 - oy, ox),
+                        };
+                        grid[gy * gw + gx]
+                    })
+                    .collect(),
+            };
+            let data = picture.into_flattened();
+            let wide = (w as f64 * sar).round() as u32;
+            let shown = if turns % 2 == 1 { (h as u32, wide) } else { (wide, h as u32) };
+            Some((crate::picture::Pixels { w: ow as u32, h: oh as u32, data }, shown))
         }
     }
 

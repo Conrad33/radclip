@@ -426,7 +426,7 @@ impl Worker {
         });
         crate::timing::mark("first frame decoded");
         if self.sh.want_early.swap(false, std::sync::atomic::Ordering::Relaxed) {
-            if let Some(p) = early.as_ref().filter(|_| turns == 0).and_then(|f| f.early_picture(sar)) {
+            if let Some(p) = early.as_ref().and_then(|f| f.early_picture(turns, sar)) {
                 *self.sh.early.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(p);
                 crate::timing::mark("early picture");
                 (self.sh.wake)();
