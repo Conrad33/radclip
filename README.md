@@ -16,18 +16,7 @@ Quickly clip a video for sharing. Set a max size and format, and RadClip automat
 
 ## Developing
 
-One Rust program. [CLAUDE.md](CLAUDE.md) has the module map and conventions.
-
-```sh
-cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
-cargo run --release -- "C:\path\to\video.mp4"
-```
-
-Running it and its tests needs `radclip-av.dll`, and exporting needs `ffmpeg.exe`: take both from an installed RadClip, and put them next to the exe or on `PATH`.
-
-The screenshots above are made from a video without opening a window (`readme_screenshots` in `src/window.rs` says how), so they can be made again after the interface changes.
-
-Every pull request and every merge to `main` gets an installer from its Build run. To release, set the version in `Cargo.toml`, merge, then push a `v1.2.3` tag; CI opens a draft release to publish.
+See [CLAUDE.md](CLAUDE.md) for how RadClip is built, tested, and released.
 
 ## Licence
 
