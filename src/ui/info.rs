@@ -9,7 +9,7 @@ use egui::{vec2, Ui};
 use std::time::Duration;
 
 pub fn draw(ui: &mut Ui, app: &mut App) {
-    let (w, h) = app.size;
+    let (w, h) = app.win.size;
     let pw = 400f32.min(w - 28.0);
     let iw = pw - 32.0;
     let Some(f) = app.cur().cloned() else {
@@ -19,7 +19,7 @@ pub fn draw(ui: &mut Ui, app: &mut App) {
         left(ui.painter(), "No video open", rect(r.min.x + 16.0, r.min.y + 46.0, iw, 20.0), text(12.0), MUTE);
         return;
     };
-    let p = app.probe.clone();
+    let p = app.info.probe.clone();
     let v = p.iter().flat_map(|p| &p.tracks).find(|t| t.kind == "Video");
     let audio: Vec<_> = p.iter().flat_map(|p| &p.tracks).filter(|t| t.kind == "Audio").collect();
     let m = app.media.clone();
@@ -31,10 +31,10 @@ pub fn draw(ui: &mut Ui, app: &mut App) {
         dur: m.map(|m| m.duration).or(p.as_ref().and_then(|p| p.duration)).unwrap_or(0.0),
         file_size: f.size,
         container: li::container_name(p.as_ref().map_or("", |p| &p.container), &f.name),
-        ft: app.times.as_deref(),
+        ft: app.info.times.as_deref(),
     });
     let muxer = p.as_ref().and_then(|p| p.app.as_deref()).map(li::muxed_by).filter(|a| !a.is_empty());
-    let state = match (&p, app.probe_err) {
+    let state = match (&p, app.info.probe_err) {
         (Some(_), _) => String::new(),
         (None, true) => " · couldn't read details".into(),
         (None, false) => " · reading…".into(),
@@ -90,7 +90,7 @@ pub fn draw(ui: &mut Ui, app: &mut App) {
             y += fh + 12.0;
             fill(&p, rect(x, y, iw, 1.0), 0.0, rgba(0xffffff1a));
             // only an exact count from the file's own frame list is shown
-            let s = match (&app.times, app.counting) {
+            let s = match (&app.info.times, app.info.counting) {
                 (Some(t), _) => li::counter(lfr::frame_at(t, app.shown_t() - m.map_or(0.0, |m| m.first)), t.len()),
                 (None, true) => {
                     ui.ctx().request_repaint_after(Duration::from_millis(400));

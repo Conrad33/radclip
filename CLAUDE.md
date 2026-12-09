@@ -13,7 +13,7 @@ Each module starts with a `//!` comment saying what it does.
 | `main.rs` | arguments, the single running copy, crash recovery, then `window::run` |
 | `window.rs` | the window, startup order, when to draw, input messages, dialogs, clipboard, drag and drop |
 | `first.rs` | what shows before the graphics device is ready: the first frame and the interface, painted with GDI |
-| `app.rs` | all state, and what everything does (`App`) |
+| `app.rs` | all state, and what everything does (`App`): playback on `App` itself, the rest in groups (`list`, `prefs`, `info`, `win`, `clip`, `about`) |
 | `actions.rs` | what buttons, menus and keys do, the thumbnails queue (`impl App`) |
 | `ui/` | the interface in egui, one module per area (below) |
 | `picture.rs` | images read and written with WIC |

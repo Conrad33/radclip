@@ -16,7 +16,7 @@ enum Row {
 }
 
 pub fn draw(ui: &mut Ui, app: &mut App) {
-    let (w, h) = app.size;
+    let (w, h) = app.win.size;
     let names = app.track_names();
     if app.page == Page::Audio && names.len() < 2 {
         app.page = Page::Main;
@@ -71,7 +71,7 @@ pub fn draw(ui: &mut Ui, app: &mut App) {
         match kind {
             Row::Go(pg) => {
                 icons::paint(&p, icons::RIGHT, rect(b.max.x - 30.0, b.center().y - 10.0, 20.0, 20.0), MUTE);
-                let v = if pg == Page::Speed { lp::rate_label(app.rate) } else { la::audio_label(&playing, &names) };
+                let v = if pg == Page::Speed { lp::rate_label(app.prefs.rate) } else { la::audio_label(&playing, &names) };
                 right(&p, &v, val, text(14.0), MUTE);
                 if resp.clicked() {
                     app.page = pg;
@@ -84,13 +84,13 @@ pub fn draw(ui: &mut Ui, app: &mut App) {
                 }
             }
             Row::OnTop => {
-                switch(&p, b.max.x - 54.0, b.center().y, if app.on_top { 1.0 } else { 0.0 });
+                switch(&p, b.max.x - 54.0, b.center().y, if app.prefs.on_top { 1.0 } else { 0.0 });
                 if resp.clicked() {
-                    app.set_on_top(!app.on_top);
+                    app.set_on_top(!app.prefs.on_top);
                 }
             }
             Row::Rate(i) => {
-                if lp::RATES[i] == app.rate {
+                if lp::RATES[i] == app.prefs.rate {
                     p.circle_filled(pos2(r.min.x + 18.0, b.center().y), 4.0, RED);
                 }
                 if resp.clicked() {

@@ -11,8 +11,9 @@ pub struct VideoFile {
     pub mtime: f64,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Sort {
+    #[default]
     Name,
     New,
     Old,

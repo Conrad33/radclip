@@ -12,7 +12,7 @@ use crate::report::Consent;
 use egui::{pos2, vec2, Id, Rect, Role, Sense, Ui, WidgetInfo};
 
 pub fn draw(ui: &mut Ui, app: &mut App) -> Chrome {
-    let (w, h) = app.size;
+    let (w, h) = app.win.size;
     let all = rect(0.0, 0.0, w, h);
     ui.painter().rect_filled(all, 0.0, rgba(0x00000080));
     // a click outside closes it
@@ -59,7 +59,7 @@ fn link(ui: &mut Ui, s: &str, at: Rect, idle: egui::Color32, line: bool) -> egui
 }
 
 fn about(ui: &mut Ui, app: &mut App, pw: f32, iw: f32) {
-    let (w, h) = app.size;
+    let (w, h) = app.win.size;
     let ctx = ui.ctx().clone();
     let notes = app.about.upd.as_ref().map(|u| u.notes.trim().to_string()).filter(|n| !n.is_empty());
     let full = notes.as_ref().map_or(0.0, |n| para_height(&ctx, n, iw - 24.0, text(12.5), 200, 1.5));
@@ -190,7 +190,7 @@ fn row(name: &str, value: &str, light: lc::Light, note: String) -> Line {
 }
 
 fn diag(ui: &mut Ui, app: &mut App, pw: f32, iw: f32) {
-    let (w, h) = app.size;
+    let (w, h) = app.win.size;
     let ctx = ui.ctx().clone();
     let mut lines = vec![];
     match &app.enc {

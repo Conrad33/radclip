@@ -272,8 +272,8 @@ fn take_pictures(ctx: &Context, app: &mut App) {
         let Some(img) = texture(ctx, "picture", &px) else { continue };
         match what {
             Fresh::Thumb(p) => {
-                let tick = app.thumb_tick;
-                let t = app.thumbs.entry(p).or_default();
+                let tick = app.list.thumb_tick;
+                let t = app.list.thumbs.entry(p).or_default();
                 (t.img, t.used) = (Some(img), tick);
             }
             Fresh::Sheet(t) => app.sheet = Some(Sheet { t, img }),
@@ -286,13 +286,13 @@ fn take_pictures(ctx: &Context, app: &mut App) {
 fn draw(ui: &mut egui::Ui, app: &mut App) {
     let ctx = ui.ctx().clone();
     take_pictures(&ctx, app);
-    app.thumb_tick += 1;
-    app.visible.clear();
+    app.list.thumb_tick += 1;
+    app.list.visible.clear();
     let s = ctx.content_rect();
-    app.size = (s.width(), s.height());
+    app.win.size = (s.width(), s.height());
     // the controls fade out together when the pointer rests
-    let shown = ctx.animate_bool_with_time(Id::unique("controls"), !app.idle, 0.25);
-    let empty = app.idx.is_none() && app.starting.is_none();
+    let shown = ctx.animate_bool_with_time(Id::unique("controls"), !app.win.idle, 0.25);
+    let empty = app.list.idx.is_none() && app.starting.is_none();
     notes::video(ui, app);
     if empty {
         notes::empty(ui, app);

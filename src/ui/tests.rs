@@ -96,7 +96,7 @@ fn the_clip_panel_opens_and_changes_format() {
 #[test]
 fn search_narrows_up_next_and_enter_plays_the_first() {
     let mut h = opened("alpha.mp4");
-    until(&mut h, "the folder", |a| a.files.len() > 1);
+    until(&mut h, "the folder", |a| a.list.files.len() > 1);
     h.get_by_label("Up next").click();
     h.run_steps(2);
     h.get_by_label("bravo.mp4");
@@ -117,10 +117,10 @@ fn on_top_shows_a_pin_that_turns_it_off() {
     assert!(h.query_by_label("Turn off always on top").is_none());
     h.state_mut().act(Action::OnTop, false); // what T does
     h.run_steps(2);
-    assert!(h.state().on_top);
+    assert!(h.state().prefs.on_top);
     h.get_by_label("Turn off always on top").click();
     h.run_steps(2);
-    assert!(!h.state().on_top);
+    assert!(!h.state().prefs.on_top);
     let reqs: Vec<_> = h.state().reqs.iter().filter(|r| matches!(r, Req::OnTop(_))).collect();
     assert!(matches!(reqs[..], [Req::OnTop(true), Req::OnTop(false)]), "{reqs:?}");
 }
@@ -145,16 +145,16 @@ fn the_wheel_over_the_volume_control_changes_it() {
     };
     // one notch up, then two down
     wheel(&mut h, 3.0);
-    assert!((h.state().volume - 0.55).abs() < 1e-9, "{}", h.state().volume);
+    assert!((h.state().prefs.volume - 0.55).abs() < 1e-9, "{}", h.state().prefs.volume);
     // the slider shows it; no "55%" message
-    assert!(h.state().osd.is_none());
+    assert!(h.state().win.osd.is_none());
     wheel(&mut h, -6.0);
-    assert!((h.state().volume - 0.45).abs() < 1e-9, "{}", h.state().volume);
+    assert!((h.state().prefs.volume - 0.45).abs() < 1e-9, "{}", h.state().prefs.volume);
     // half a notch does nothing until the other half comes
     wheel(&mut h, 1.5);
-    assert!((h.state().volume - 0.45).abs() < 1e-9);
+    assert!((h.state().prefs.volume - 0.45).abs() < 1e-9);
     wheel(&mut h, 1.5);
-    assert!((h.state().volume - 0.5).abs() < 1e-9, "{}", h.state().volume);
+    assert!((h.state().prefs.volume - 0.5).abs() < 1e-9, "{}", h.state().prefs.volume);
 }
 
 #[test]
