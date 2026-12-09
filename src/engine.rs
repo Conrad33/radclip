@@ -78,6 +78,8 @@ struct Shared {
     gpu: Mutex<Option<Gpu>>,
     /// the first video's first frame, for the window to paint while the graphics card gets ready
     early: Mutex<Option<Early>>,
+    /// what's known of that video by then (its length), for the interface drawn over the early picture
+    early_media: Mutex<Option<Media>>,
     /// only the first video makes one
     want_early: std::sync::atomic::AtomicBool,
 }
@@ -112,6 +114,7 @@ impl Engine {
             wake: Box::new(wake),
             gpu: Mutex::default(),
             early: Mutex::default(),
+            early_media: Mutex::default(),
             want_early: std::sync::atomic::AtomicBool::new(true),
         });
         let s2 = sh.clone();
@@ -122,6 +125,11 @@ impl Engine {
     /// The first video's first frame as a picture, if it made one, and the size it shows at.
     pub fn take_early(&self) -> Option<Early> {
         self.sh.early.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take()
+    }
+
+    /// What was known of the first video when its early picture was made.
+    pub fn early_media(&self) -> Option<Media> {
+        self.sh.early_media.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
     }
 
     /// The graphics device is ready, or a new one replaces one that was lost.
@@ -432,6 +440,9 @@ impl Worker {
         let no_gpu = self.sh.gpu.lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_none();
         if self.sh.want_early.swap(false, std::sync::atomic::Ordering::Relaxed) && no_gpu {
             if let Some(p) = early.as_ref().and_then(|f| f.early_picture(turns, sar)) {
+                let fps = input.fps();
+                *self.sh.early_media.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
+                    Some(Media { duration: input.duration, size: p.1, fps, audio_tracks: input.audio.len(), first: 0.0, on_card: false });
                 *self.sh.early.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(p);
                 crate::timing::mark("early picture");
                 (self.sh.wake)();

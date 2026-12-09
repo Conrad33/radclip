@@ -11,6 +11,7 @@ mod notes;
 mod render;
 mod settings;
 mod side;
+mod soft;
 mod style;
 #[cfg(test)]
 mod tests;
@@ -34,9 +35,44 @@ pub struct Chrome {
     pub busy: Vec<Rect>,
 }
 
+/// The interface before there's a graphics device: egui with its fonts read and loaded, which takes a
+/// few milliseconds, and drawn on the CPU over the first frame (first.rs). `Ui::new` carries on from
+/// here, so the interface on screen doesn't start over when Direct3D takes over.
+pub struct Prepared {
+    ctx: Context,
+    /// egui's textures so far (the fonts'), for the graphics card when there is one
+    delta: egui::TexturesDelta,
+    t0: Instant,
+    soft: soft::Soft,
+}
+
+impl Prepared {
+    /// Draws the interface on the CPU over `bgra`, the window's picture, `size` pixels at `scale`.
+    pub fn soft_frame(&mut self, app: &mut App, bgra: &mut [u8], size: (u32, u32), scale: f32) {
+        let raw = raw_input(size, scale, self.t0, Vec::new());
+        self.ctx.data_mut(|d| d.insert_temp(Id::unique("blur"), true));
+        let out = self.ctx.run_ui(raw, |ui| draw(ui, app));
+        self.soft.textures(&out.textures_delta);
+        self.delta.append(out.textures_delta);
+        let prims = self.ctx.tessellate(out.shapes, out.pixels_per_point);
+        self.soft.draw(bgra, size, out.pixels_per_point, &prims);
+    }
+}
+
+/// A frame's input for egui: the window, `size` pixels at `scale`, the time since `t0` and `events`.
+fn raw_input(size: (u32, u32), scale: f32, t0: Instant, events: Vec<Event>) -> egui::RawInput {
+    let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(size.0 as f32, size.1 as f32) / scale);
+    let mut raw =
+        egui::RawInput { screen_rect: Some(screen), time: Some(t0.elapsed().as_secs_f64()), events, focused: true, ..Default::default() };
+    raw.viewports.entry(raw.viewport_id).or_default().native_pixels_per_point = Some(scale);
+    raw
+}
+
 pub struct Ui {
     ctx: Context,
     render: render::Renderer,
+    /// textures egui made before there was a renderer to take them
+    pending: egui::TexturesDelta,
     events: Vec<Event>,
     mods: Modifiers,
     t0: Instant,
@@ -50,17 +86,33 @@ pub struct Ui {
 }
 
 impl Ui {
-    pub fn new(dev: &ID3D11Device) -> Result<Self> {
+    /// Reads the fonts and loads them into egui, which takes a few milliseconds.
+    pub fn prepare() -> Prepared {
         let ctx = Context::default();
         style::setup(&ctx);
         #[cfg(test)]
         ctx.enable_accesskit();
+        let mut delta = egui::TexturesDelta::default();
+        let mut soft = soft::Soft::default();
+        // egui takes new fonts at the start of a pass, and loads them in the one after
+        for _ in 0..2 {
+            let d = ctx.run_ui(egui::RawInput::default(), |_| {}).textures_delta;
+            soft.textures(&d);
+            delta.append(d);
+        }
+        Prepared { ctx, delta, t0: Instant::now(), soft }
+    }
+
+    /// The interface, from `prepared` if it was made while the device was starting.
+    pub fn new(dev: &ID3D11Device, prepared: Option<Prepared>) -> Result<Self> {
+        let Prepared { ctx, delta, t0, .. } = prepared.unwrap_or_else(Self::prepare);
         Ok(Self {
             ctx,
             render: render::Renderer::new(dev)?,
+            pending: delta,
             events: Vec::new(),
             mods: Modifiers::default(),
-            t0: Instant::now(),
+            t0,
             chrome: Chrome::default(),
             cursor: CursorIcon::Default,
             wake: None,
@@ -165,15 +217,7 @@ impl Ui {
         if let Some(b) = &blur {
             self.render.set_user_texture(1, b.clone());
         }
-        let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(size.0 as f32, size.1 as f32) / scale);
-        let mut raw = egui::RawInput {
-            screen_rect: Some(screen),
-            time: Some(self.t0.elapsed().as_secs_f64()),
-            events: std::mem::take(&mut self.events),
-            focused: true,
-            ..Default::default()
-        };
-        raw.viewports.entry(raw.viewport_id).or_default().native_pixels_per_point = Some(scale);
+        let raw = raw_input(size, scale, self.t0, std::mem::take(&mut self.events));
         self.ctx.data_mut(|d| d.insert_temp(Id::unique("blur"), blur.is_some()));
         let mut out = self.ctx.run_ui(raw, |ui| draw(ui, app));
         self.chrome = self.ctx.data(|d| d.get_temp::<Chrome>(Id::unique("chrome"))).unwrap_or_default();
@@ -192,7 +236,8 @@ impl Ui {
             app.dirty = true;
         }
         self.wake = (delay < Duration::from_secs(60)).then(|| Instant::now() + delay);
-        let mut delta = std::mem::take(&mut out.textures_delta);
+        let mut delta = std::mem::take(&mut self.pending);
+        delta.append(std::mem::take(&mut out.textures_delta));
         let prims = self.ctx.tessellate(out.shapes, out.pixels_per_point);
         let r = self.render.render(x, rtv, size, out.pixels_per_point, &prims, &delta);
         // used or not (a failed frame starts over with a new device), egui's changes are done with

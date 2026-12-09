@@ -593,6 +593,21 @@ impl App {
         self.dirty = true;
     }
 
+    /// Runs `f` with the opening video counted as loaded, from what the engine knew when it made the
+    /// early picture (its length). A video counts as loaded once its first frame is on the graphics
+    /// card, and the interface drawn over the early picture (first.rs) comes before that: without this
+    /// it would leave out the controls.
+    pub fn as_loaded<R>(&mut self, f: impl FnOnce(&mut App) -> R) -> R {
+        let early = self.engine.early_media();
+        if self.loaded || early.is_none() {
+            return f(self);
+        }
+        let kept = (self.starting.take(), std::mem::replace(&mut self.media, early));
+        let r = f(self);
+        (self.starting, self.media) = kept;
+        r
+    }
+
     /// The video's size and length are known and its first frame is up.
     fn on_loaded(&mut self) {
         self.loaded = true;
