@@ -4,3 +4,4 @@
 *.icns binary
 *.exe binary
 *.dll binary
+test/media/** binary
