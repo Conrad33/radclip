@@ -203,9 +203,44 @@ pub fn cache_info() -> CacheInfo {
     c
 }
 
+/// The clips in test/media/formats, one in each container and codec RadClip reads, made by
+/// tools/make-format-clips.sh. Each is 2 s at 30 fps.
+#[cfg(test)]
+pub fn format_clips() -> Vec<String> {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("test/media/formats");
+    let mut v: Vec<String> =
+        std::fs::read_dir(&dir).expect("test/media/formats").flatten().map(|e| e.path().to_string_lossy().into_owned()).collect();
+    v.sort();
+    assert!(v.len() >= 10, "{} clips in {}", v.len(), dir.display());
+    v
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// With the ffmpeg.exe RadClip ships: the Up next thumbnail, the seek bar's previews and the
+    /// length, in each format. Their caches are cleared first, so ffmpeg runs every time.
+    #[test]
+    #[ignore = "runs ffmpeg.exe"]
+    fn ffmpeg_reads_every_format() {
+        for f in format_clips() {
+            let key = cache_key(&f, &std::fs::metadata(&f).unwrap());
+            for ext in ["jpg", "dur"] {
+                let _ = std::fs::remove_file(list_dir().join(&key).with_extension(ext));
+            }
+            let _ = std::fs::remove_file(clip::clip_dir().join(format!("thumbs_{key}.jpg")));
+
+            let d = header_duration(&f).unwrap_or_else(|| panic!("{f}: no length from ffmpeg"));
+            assert!((1.9..2.2).contains(&d), "{f}: length {d}");
+            let t = list_thumb(&f).unwrap();
+            assert!(t.dur.is_some(), "{f}: no length");
+            let jpg = t.thumb.unwrap_or_else(|| panic!("{f}: no thumbnail"));
+            assert!(std::fs::metadata(&jpg).unwrap().len() > 0, "{f}: empty thumbnail");
+            let sheet = timeline(&f, 2.0, 160, 90).unwrap_or_else(|e| panic!("{f}: {e}"));
+            assert!(std::fs::metadata(&sheet.sheet).unwrap().len() > 0, "{f}: empty previews");
+        }
+    }
 
     #[test]
     fn fnv1a_matches_the_reference_values() {

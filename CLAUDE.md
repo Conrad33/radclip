@@ -83,11 +83,15 @@ Tests and the app need `radclip-av.dll` next to the exe or on PATH, and exportin
 take both from an installed RadClip or a Build run. `tools/build-av.sh` and `tools/build-ffmpeg.sh`
 make them on Linux.
 
-The real export tests (`clip::exports`) run `ffmpeg.exe` on the test clips through `export` and read
-the result back; plain `cargo test` skips them. Run them with `cargo test -- --ignored export_` and
-`ffmpeg.exe` on PATH. CI runs them on the CPU encoders in Build's `exports` job; on a PC with a
-graphics card they use its encoder, which CI can't test, so after changing hardware encoder settings
-also export with one.
+The tests that run `ffmpeg.exe` go through the app's own code, so there's one copy of each command:
+the real exports (`clip::exports`, `export_…`), and thumbnails, previews, frame times and encoders
+(`ffmpeg_…`) on a clip in each container and codec RadClip reads (`test/media/formats`, made by
+`tools/make-format-clips.sh`). Plain `cargo test` skips them; run them with
+`cargo test -- --ignored export_ ffmpeg_` and `ffmpeg.exe` on PATH. CI runs them in Build's `exports`
+job with the `ffmpeg.exe` it built, so a component missing from `tools/ffmpeg-components.sh` fails
+there. On a PC with a graphics card the exports use its encoder, which CI can't test, so after
+changing hardware encoder settings also export with one. A new format RadClip should read gets a clip
+in `make-format-clips.sh`.
 
 The README screenshots (`docs/`) come from `window::tests::readme_screenshots`, an ignored test that
 draws the app on a hidden window: set `RADCLIP_SHOTS_VIDEO` and run it with `--ignored`. Make them
