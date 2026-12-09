@@ -42,8 +42,8 @@ pub struct Ui {
     t0: Instant,
     pub chrome: Chrome,
     pub cursor: CursorIcon,
-    /// when egui wants drawing again without anything happening (a tooltip's delay)
-    pub wake: Option<Duration>,
+    /// when egui wants drawing again without anything else happening (a tooltip, a text box's caret)
+    pub wake: Option<Instant>,
 }
 
 impl Ui {
@@ -160,7 +160,7 @@ impl Ui {
         if delay.is_zero() {
             app.dirty = true;
         }
-        self.wake = (delay < Duration::from_secs(60)).then_some(delay);
+        self.wake = (delay < Duration::from_secs(60)).then(|| Instant::now() + delay);
         let mut delta = std::mem::take(&mut out.textures_delta);
         let prims = self.ctx.tessellate(out.shapes, out.pixels_per_point);
         let r = self.render.render(x, rtv, size, out.pixels_per_point, &prims, &delta);

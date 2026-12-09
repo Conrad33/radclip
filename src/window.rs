@@ -263,8 +263,10 @@ impl Host {
             (a, b) => a.is_some() != b.is_some(),
         };
         let resized = self.rend.as_ref().is_none_or(|r| r.size != size);
-        if !(new || resized || self.app.dirty || !self.visible) {
-            return ms(wait);
+        // egui asked to draw again by now
+        let due = self.ui.as_ref().and_then(|u| u.wake).is_some_and(|t| t <= Instant::now());
+        if !(new || resized || due || self.app.dirty || !self.visible) {
+            return ms(self.until_wake(wait));
         }
         self.app.dirty = false;
         if let Err(e) = self.draw(now.frame.clone(), size) {
@@ -279,9 +281,12 @@ impl Host {
             // something is moving: the next frame waits for the screen in `draw`
             return 0;
         }
-        // the interface may want drawing again soon (a tooltip's delay, a text box's caret)
-        let wait = self.ui.as_ref().and_then(|u| u.wake).map_or(wait, |w| wait.min(w));
-        ms(wait)
+        ms(self.until_wake(wait))
+    }
+
+    /// `wait`, or less if the interface wants drawing again sooner.
+    fn until_wake(&self, wait: Duration) -> Duration {
+        self.ui.as_ref().and_then(|u| u.wake).map_or(wait, |t| wait.min(t.saturating_duration_since(Instant::now())))
     }
 
     fn draw(&mut self, frame: Option<Arc<Frame>>, size: (u32, u32)) -> Result<()> {
