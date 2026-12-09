@@ -647,3 +647,45 @@ impl Resampler {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Decodes every frame of a clip as playback does on a graphics card, and counts those that stayed
+    /// on the card.
+    fn on_card(name: &str, gpu: &Gpu) -> (usize, usize) {
+        let mut input = Input::open(&format!("{}/test/media/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap();
+        let v = input.video;
+        let mut dec = Decoder::open(input.params(v), input.base(v), Mode::Card, Some(gpu)).unwrap();
+        let (mut all, mut card) = (0, 0);
+        let mut count = |dec: &mut Decoder| {
+            while let Some(f) = dec.receive() {
+                all += 1;
+                card += usize::from(f.on_card());
+            }
+        };
+        while let Some(p) = input.read() {
+            if p.stream() == v {
+                dec.send(Some(&p));
+                count(&mut dec);
+            }
+        }
+        dec.send(None);
+        count(&mut dec);
+        (all, card)
+    }
+
+    /// CI has no graphics card, so run this by hand after an FFmpeg update:
+    /// `cargo test -- --ignored card_`. The clips are 320x180, as small as cards decode.
+    #[test]
+    #[ignore = "needs a graphics card"]
+    fn card_decodes_every_codec_it_takes() {
+        let gpu = Gpu::new().unwrap();
+        for (name, frames) in
+            [("steps.mp4", 120), ("steps-hevc.mp4", 120), ("steps-10bit.mp4", 15), ("steps.webm", 120), ("steps-av1.mp4", 120)]
+        {
+            assert_eq!(on_card(name, &gpu), (frames, frames), "{name}: frames decoded, and on the card");
+        }
+    }
+}

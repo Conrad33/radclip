@@ -24,3 +24,11 @@ mk -c:v mpeg4 -q:v 20 "${g[@]}" -c:a libmp3lame -b:a 32k "$out/mpeg4.avi"
 mk -c:v prores_ks -profile:v 0 -c:a pcm_s16le -ar 8000 "$out/prores.mov"
 mk -c:v libx264 -preset ultrafast -crf 40 "${g[@]}" -c:a flac "$out/flac.mkv"
 ls -la "$out"
+
+# For the graphics card test in av.rs: the clips above are too small for cards to decode, so these
+# are steps.mp4 (320x180) in the codecs that had no clip that size. RadClip's ffmpeg.exe can make them.
+m="$out/.."
+ffmpeg -hide_banner -loglevel error -y -i "$m/steps.mp4" -an -c:v libx265 -preset ultrafast -crf 35 \
+  -x265-params log-level=error:keyint=30 -tag:v hvc1 "$m/steps-hevc.mp4"
+ffmpeg -hide_banner -loglevel error -y -i "$m/steps.mp4" -an -c:v libsvtav1 -preset 12 -crf 50 -g 30 \
+  "$m/steps-av1.mp4"
