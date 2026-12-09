@@ -11,6 +11,9 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Duration;
 
+/// The first frame as a picture to paint before the graphics device is ready, and the size it shows at.
+pub type Early = (crate::picture::Pixels, (u32, u32));
+
 /// Frames kept ready ahead of the one on screen.
 const AHEAD: usize = 5;
 /// Frames kept behind it while playing.
@@ -74,7 +77,7 @@ struct Shared {
     wake: Box<dyn Fn() + Send + Sync>,
     gpu: Mutex<Option<Gpu>>,
     /// the first video's first frame, for the window to paint while the graphics card gets ready
-    early: Mutex<Option<(crate::picture::Pixels, (u32, u32))>>,
+    early: Mutex<Option<Early>>,
     /// only the first video makes one
     want_early: std::sync::atomic::AtomicBool,
 }
@@ -117,7 +120,7 @@ impl Engine {
     }
 
     /// The first video's first frame as a picture, if it made one, and the size it shows at.
-    pub fn take_early(&self) -> Option<(crate::picture::Pixels, (u32, u32))> {
+    pub fn take_early(&self) -> Option<Early> {
         self.sh.early.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take()
     }
 
@@ -425,7 +428,9 @@ impl Worker {
             d.receive()
         });
         crate::timing::mark("first frame decoded");
-        if self.sh.want_early.swap(false, std::sync::atomic::Ordering::Relaxed) {
+        // only worth making while the graphics device isn't ready: once it is, Direct3D shows the frame
+        let no_gpu = self.sh.gpu.lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_none();
+        if self.sh.want_early.swap(false, std::sync::atomic::Ordering::Relaxed) && no_gpu {
             if let Some(p) = early.as_ref().and_then(|f| f.early_picture(turns, sar)) {
                 *self.sh.early.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(p);
                 crate::timing::mark("early picture");

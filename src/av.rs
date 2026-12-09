@@ -455,7 +455,7 @@ impl AvFrame {
     /// shader does, with its matrix and its way of reading chroma between samples, so the picture
     /// doesn't change when the card takes over. Not HDR or wide colour, which the shader tone maps.
     /// Videos wider than 1920 skip pixels: it's on screen for a tenth of a second.
-    pub fn early_picture(&self, turns: u32, sar: f64) -> Option<(crate::picture::Pixels, (u32, u32))> {
+    pub fn early_picture(&self, turns: u32, sar: f64) -> Option<crate::engine::Early> {
         let c = self.colour();
         if self.on_card() || c.transfer != 0 || c.wide {
             return None;
