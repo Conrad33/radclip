@@ -10,7 +10,7 @@ A video player for Windows with a YouTube-style interface and a clip tool for sh
 
 ## Clipping
 
-Quickly clip a video for sharing. Set a max size and format, and RadClip picks the best quality for that size, following Apple's and YouTube's guidelines.
+Quickly clip a video for sharing. Set a max size and format, and RadClip picks the best quality for that size, following YouTube's guidelines.
 
 ![Clipping](docs/clip.png)
 

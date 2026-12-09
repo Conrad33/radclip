@@ -170,7 +170,7 @@ fn quality(ui: &mut Ui, app: &mut App, r: Rect, plan: &lc::Plan, custom: bool, t
     mid(&p, s, b, bold(11.0), ink);
     if !custom {
         let t = if plan.mb > 0.0 {
-            "Picks the best quality for this size, following Apple's and YouTube's guidelines"
+            "Picks the best quality for this size, following YouTube's guidelines"
         } else {
             "Keeps the original quality, at about the original's bitrate"
         };
