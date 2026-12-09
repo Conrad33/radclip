@@ -131,6 +131,10 @@ pub fn run(start: impl FnOnce(&mut App)) -> Result<()> {
     }
     let (tx, gpu) = mpsc::channel();
     std::thread::spawn(move || {
+        // for CI's startup check: a graphics device as slow to start as a real driver's, in ms
+        if let Some(ms) = std::env::var("RADCLIP_SLOW_GPU_MS").ok().and_then(|v| v.parse().ok()) {
+            std::thread::sleep(Duration::from_millis(ms));
+        }
         let g = Gpu::new();
         timing::mark("graphics device");
         let _ = tx.send(g);
