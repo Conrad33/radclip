@@ -16,8 +16,7 @@ Quickly clip a video for sharing. Set a max size and format, and RadClip automat
 
 ## Developing
 
-RadClip is developed with AI agents. [CLAUDE.md](CLAUDE.md) is their guide, and works for people too:
-how the code is laid out, how to build, test and release it, and the rules it follows.
+See [CLAUDE.md](CLAUDE.md) for how RadClip is built, tested and released.
 
 ## Licence
 
