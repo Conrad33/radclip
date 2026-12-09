@@ -47,7 +47,12 @@ DisableFinishedPage=yes
 CloseApplications=force
 RestartApplications=no
 ChangesAssociations=yes
+; pull requests' installers (FAST) are only for trying: quicker to build, a little bigger
+#ifdef FAST
+Compression=lzma2/fast
+#else
 Compression=lzma2/ultra64
+#endif
 SolidCompression=yes
 
 [Files]

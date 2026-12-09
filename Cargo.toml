@@ -82,5 +82,12 @@ strip = true
 debug = "line-tables-only"
 panic = "abort"
 
+# pull requests' builds in CI: a release without link-time optimization, which takes most of a release
+# build's time. Only for trying a PR; main and releases are built with `release`
+[profile.pr]
+inherits = "release"
+lto = false
+codegen-units = 16
+
 [dev-dependencies]
 egui_kittest = "0.38"
