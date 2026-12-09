@@ -29,6 +29,10 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
+        with:
+          # saved by main only: a pull request's own cache would only help its reruns, and saving it
+          # takes a while
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo fmt --check
       - run: cargo clippy --all-targets --locked -- -D warnings
       - uses: actions/download-artifact@v8
