@@ -43,6 +43,19 @@ const WAKE: u32 = WM_APP + 1;
 const TIMER: usize = 1;
 /// The window, for threads that need to wake it.
 static WINDOW: AtomicIsize = AtomicIsize::new(0);
+/// Set when the graphics device or the early picture is ready, which startup waits on: a timed wait
+/// would sleep to the system timer's next tick, up to 15.6 ms.
+static STARTUP: AtomicIsize = AtomicIsize::new(0);
+
+fn startup_news() {
+    let e = STARTUP.load(Ordering::Relaxed);
+    if e != 0 {
+        // SAFETY: the event lives as long as the process.
+        unsafe {
+            let _ = SetEvent(HANDLE(e as _));
+        }
+    }
+}
 
 struct Host {
     hwnd: HWND,
@@ -112,13 +125,19 @@ pub fn hand_over(path: Option<&str>) -> bool {
 }
 
 pub fn run(start: impl FnOnce(&mut App)) -> Result<()> {
+    // SAFETY: a plain call; the event is never closed.
+    if let Ok(e) = unsafe { CreateEventW(None, false, false, None) } {
+        STARTUP.store(e.0 as isize, Ordering::Relaxed);
+    }
     let (tx, gpu) = mpsc::channel();
     std::thread::spawn(move || {
         let g = Gpu::new();
         timing::mark("graphics device");
         let _ = tx.send(g);
+        startup_news();
     });
     let wake = || {
+        startup_news();
         let h = WINDOW.load(Ordering::Relaxed);
         if h != 0 {
             // SAFETY: posting to a window that's gone only gives an error.
@@ -171,16 +190,24 @@ pub fn run(start: impl FnOnce(&mut App)) -> Result<()> {
         // the first frame may be decoded before the graphics device is ready: paint it meanwhile
         let mut painted = false;
         let gpu = loop {
-            match gpu.recv_timeout(Duration::from_millis(1)) {
+            match gpu.try_recv() {
                 Ok(g) => break g?,
-                Err(mpsc::RecvTimeoutError::Timeout) => {}
-                Err(mpsc::RecvTimeoutError::Disconnected) => return Err(Error::empty()),
+                Err(mpsc::TryRecvError::Empty) => {}
+                Err(mpsc::TryRecvError::Disconnected) => return Err(Error::empty()),
             }
             if !painted {
                 if let Some((p, shown)) = app.engine.take_early() {
                     paint_early(hwnd, &p, shown);
                     painted = true;
+                    continue;
                 }
+            }
+            // woken the moment either is ready; the timeout is only a safety net
+            let e = STARTUP.load(Ordering::Relaxed);
+            if e == 0 {
+                std::thread::sleep(Duration::from_millis(1));
+            } else {
+                WaitForSingleObject(HANDLE(e as _), 50);
             }
         };
         app.engine.set_gpu(gpu.clone());
