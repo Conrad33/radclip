@@ -57,7 +57,8 @@ grep -q 'set(X265_LATEST_TAG "4.1")' x265/source/CMakeLists.txt || \
   sed -i 's|^    string(REGEX MATCHALL "(\[0-9\]+)" VERSION_LIST "\${X265_LATEST_TAG}")|    if(NOT X265_LATEST_TAG MATCHES "^[0-9]+\\\\.[0-9]+")\n        set(X265_LATEST_TAG "4.1")\n    endif()\n&|' x265/source/CMakeLists.txt
 cmake -S x265/source -B x265/bw -G Ninja -DCMAKE_TOOLCHAIN_FILE=/opt/src/toolchain.cmake \
   -DCMAKE_INSTALL_PREFIX="$P" -DCMAKE_BUILD_TYPE=Release -DENABLE_SHARED=OFF -DENABLE_CLI=OFF \
-  -DSTATIC_LINK_CRT=ON -DENABLE_ASSEMBLY=ON -DCMAKE_ASM_NASM_COMPILER=nasm >/dev/null
+  -DSTATIC_LINK_CRT=ON -DENABLE_ASSEMBLY=ON -DCMAKE_ASM_NASM_COMPILER=nasm \
+  -DCMAKE_POLICY_VERSION_MINIMUM=3.5 >/dev/null
 ninja -C x265/bw >/dev/null && ninja -C x265/bw install >/dev/null
 # ffmpeg's pkg-config check needs the C++ runtime listed
 sed -i 's/^Libs.private:.*/Libs.private: -lstdc++ -lgcc -lpthread/' "$P/lib/pkgconfig/x265.pc" || true
