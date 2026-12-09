@@ -6,7 +6,7 @@
 # renovate: datasource=github-tags depName=FFmpeg/FFmpeg versioning=regex:^n(?<major>\d+)\.(?<minor>\d+)(\.(?<patch>\d+))?$
 FFMPEG_VERSION=n7.1.6
 # renovate: datasource=github-tags depName=videolan/dav1d
-DAV1D_VERSION=1.5.1
+DAV1D_VERSION=1.5.5
 # 3.x changed its API; ffmpeg 7.1 needs 2.x
 # renovate: datasource=github-tags depName=AOMediaCodec/SVT-AV1
 SVT_AV1_VERSION=v2.3.0
