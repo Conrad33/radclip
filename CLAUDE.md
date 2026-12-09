@@ -11,7 +11,8 @@ Each module starts with a `//!` comment saying what it does.
 | Module | What it owns |
 | --- | --- |
 | `main.rs` | arguments, the single running copy, crash recovery, then `window::run` |
-| `window.rs` | the window, startup order, when to draw, input messages, dialogs, clipboard, drag and drop |
+| `window.rs` | the window, startup order, when to draw, input messages, what the app asks of Windows |
+| `exchange.rs` | files and pictures in and out: drag and drop both ways, the clipboard, open and save dialogs |
 | `first.rs` | what shows before the graphics device is ready: the first frame and the interface, painted with GDI |
 | `app.rs` | all state, and what everything does (`App`): playback on `App` itself, the rest in groups (`list`, `prefs`, `info`, `win`, `clip`, `about`) |
 | `actions.rs` | what buttons, menus and keys do, the thumbnails queue (`impl App`) |
