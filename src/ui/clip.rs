@@ -276,6 +276,16 @@ fn finished(ui: &mut Ui, app: &mut App, x: f32, mut y: f32, iw: f32, over: f64) 
     if let Some(i) = &app.clip.still {
         cover(&p, i, pic, 7.0);
     }
+    // dragged out, it drops a copy of the clip in a folder or another app
+    let grab = ui.interact(pic, Id::unique("drag clip"), Sense::drag());
+    grab.widget_info(|| WidgetInfo::labeled(Role::Image, true, "Finished clip"));
+    if grab.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    tip(&grab, ("Drag to a folder or app", ""));
+    if grab.drag_started() {
+        app.drag_clip();
+    }
     let (Some(last), Some((h, f, _, len, _))) = (app.clip.last.clone(), app.clip.meta) else { return };
     let (name, sub) = match &app.clip.saved {
         Some(s) => (lf::base_of(s).to_string(), format!("Saved to {}", lf::base_of(lf::dir_of(s)))),
