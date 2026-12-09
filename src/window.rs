@@ -1317,4 +1317,65 @@ mod tests {
         until(&mut app, "the encoders", |a| a.enc.is_some());
         shot(&mut app, &mut r, &mut u, f64::midpoint(c0, c1), "clip.png");
     }
+
+    /// The window's own loop, on a hidden window: when egui asks to draw again later, it has to,
+    /// even with the video paused and nothing else changing. A tooltip that waits is such a frame.
+    /// The pointer moves are handed to the window's code, so the real pointer doesn't move.
+    #[test]
+    fn a_tooltip_that_waits_shows_with_the_video_paused() {
+        let (w, h) = (1024, 576);
+        // SAFETY: plain window and COM calls; the window is never shown.
+        let hwnd = unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            CreateWindowExW(WINDOW_EX_STYLE(0), w!("STATIC"), None, WS_POPUP, 0, 0, w, h, None, None, None, None).unwrap()
+        };
+        let gpu = Gpu::new().unwrap();
+        let e = Engine::new(|| {});
+        e.set_gpu(gpu.clone());
+        let mut app = App::new(e, Arc::new(|| {}));
+        app.set_volume(0.0, true);
+        app.open_path(&format!("{}/test/media/alpha.mp4", env!("CARGO_MANIFEST_DIR")));
+        let host = Host {
+            hwnd,
+            app,
+            rend: Some(Renderer::new(gpu, hwnd, (w as u32, h as u32)).unwrap()),
+            ui: None,
+            mouse: None,
+            shown: None,
+            scale: 1.0,
+            placed: WINDOWPLACEMENT::default(),
+            // as if already shown, so it isn't
+            visible: true,
+            tracking: false,
+            awake: false,
+            step_key: 0,
+            high: 0,
+            started: Instant::now(),
+        };
+        HOST.with(|h| *h.borrow_mut() = Some(host));
+        // runs the loop as `run` does, for `ms`, or until `done`
+        let spin = |ms: u64, done: &dyn Fn(&Host) -> bool| {
+            let t = Instant::now();
+            while t.elapsed() < Duration::from_millis(ms) {
+                let wait = step();
+                if with(|h| done(h)).unwrap_or(false) {
+                    return true;
+                }
+                std::thread::sleep(Duration::from_millis(u64::from(wait.min(10))));
+            }
+            false
+        };
+        assert!(spin(20_000, &|h| h.app.ready() && h.app.starting.is_none() && h.ui.is_some()), "the video didn't open");
+        with(|h| h.app.set_playing(false));
+        // until it settles: nothing left to draw
+        spin(500, &|_| false);
+        assert!(!with(|h| h.ui.as_ref().unwrap().tooltip()).unwrap());
+        with(|h| h.ui.as_ref().unwrap().tooltip_delay(0.2));
+        let clip = with(|h| h.ui.as_ref().unwrap().named("Clip")).unwrap();
+        assert_eq!(clip.len(), 1, "{clip:?}");
+        with(|h| h.moved((clip[0].center().x, clip[0].center().y)));
+        let shown = spin(1000, &|h| h.ui.as_ref().unwrap().tooltip());
+        HOST.with(|h| h.borrow_mut().take());
+        assert!(shown, "no tooltip");
+    }
 }
