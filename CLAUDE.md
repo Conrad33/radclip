@@ -72,6 +72,7 @@ messages say what failed and, if there is one, what to do. Match the existing wo
 
 ```
 cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
+cargo run --release -- "C:\path\to\video.mp4"     # the app on a video
 ```
 
 The interface tests (`ui/tests.rs`) run it without a window through `egui_kittest`: click controls
@@ -111,6 +112,10 @@ for the magenta test clip.
   `installer`), every push to `main`, and releases from `v*` tags.
   A PR's installer is built with the `pr` profile (no link-time optimization, so faster to build);
   main's and releases' with `release`.
+- Releases: a PR that sets the version in `Cargo.toml` (and `Cargo.lock`), then an annotated `v1.2.3`
+  tag on main. Build checks the tag matches the version and opens a draft release with the
+  installer, its signature for the updater, and the ffmpeg source; write short plain notes and
+  publish it.
 - Dependencies: Renovate (`renovate.json`) opens update PRs weekly, for the crates, the Actions, and
   what the build scripts build. Those versions live in `tools/versions.sh`; change them there.
   `advisories.yml` checks the crates against RustSec every week.
