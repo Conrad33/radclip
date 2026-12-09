@@ -39,7 +39,7 @@ cd ffmpeg
 ./configure --prefix="$P" --arch=x86_64 --target-os=mingw32 --cross-prefix=$H- \
   --pkg-config=pkg-config --pkg-config-flags=--static --enable-static --disable-shared --enable-pic \
   --disable-autodetect --disable-everything --disable-programs --disable-doc --disable-network --disable-debug \
-  --disable-avdevice --disable-avfilter --disable-postproc --enable-swscale --enable-swresample \
+  --disable-avdevice --disable-avfilter --enable-swscale --enable-swresample \
   --enable-w32threads --enable-d3d11va --enable-libdav1d \
   --enable-decoder=h264,hevc,libdav1d,av1,vp8,vp9,mpeg1video,mpeg2video,mpeg4,theora,prores,mjpeg,aac,aac_latm,opus,mp3float,ac3,eac3,flac,alac,vorbis,pcm_s16le,pcm_s16be,pcm_s24le,pcm_s32le,pcm_f32le \
   --enable-hwaccel=h264_d3d11va,hevc_d3d11va,vp9_d3d11va,av1_d3d11va,mpeg2_d3d11va,h264_d3d11va2,hevc_d3d11va2,vp9_d3d11va2,av1_d3d11va2,mpeg2_d3d11va2 \
