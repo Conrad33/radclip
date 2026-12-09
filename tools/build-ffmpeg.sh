@@ -12,6 +12,8 @@ mkdir -p "$P" /opt/src
 cd /opt/src
 export PKG_CONFIG_PATH="$P/lib/pkgconfig"
 export PKG_CONFIG_LIBDIR="$P/lib/pkgconfig"
+# CMake 4 refuses projects that ask for a version before 3.5, as some bundled ones still do
+export CMAKE_POLICY_VERSION_MINIMUM=3.5
 
 clone() { # repo dir [branch]
   [ -d "$2" ] || git clone -q --depth 1 ${3:+--branch "$3"} "https://github.com/$1" "$2"
@@ -55,6 +57,8 @@ clone videolan/x265 x265 master
 # shellcheck disable=SC2016  # the ${...} is CMake's, not the shell's
 grep -q 'set(X265_LATEST_TAG "4.1")' x265/source/CMakeLists.txt || \
   sed -i 's|^    string(REGEX MATCHALL "(\[0-9\]+)" VERSION_LIST "\${X265_LATEST_TAG}")|    if(NOT X265_LATEST_TAG MATCHES "^[0-9]+\\\\.[0-9]+")\n        set(X265_LATEST_TAG "4.1")\n    endif()\n&|' x265/source/CMakeLists.txt
+# CMake 4 dropped the OLD behaviour x265 asks for in two policies; the build flags come out the same with NEW
+sed -i -E 's/cmake_policy\(SET (CMP0025|CMP0054) OLD\)/cmake_policy(SET \1 NEW)/' x265/source/CMakeLists.txt
 cmake -S x265/source -B x265/bw -G Ninja -DCMAKE_TOOLCHAIN_FILE=/opt/src/toolchain.cmake \
   -DCMAKE_INSTALL_PREFIX="$P" -DCMAKE_BUILD_TYPE=Release -DENABLE_SHARED=OFF -DENABLE_CLI=OFF \
   -DSTATIC_LINK_CRT=ON -DENABLE_ASSEMBLY=ON -DCMAKE_ASM_NASM_COMPILER=nasm >/dev/null
