@@ -3,7 +3,8 @@
 //! Startup is ordered for the first frame: the video opens and the graphics device is made on their own
 //! threads while this one makes the window, which shows with the video already in it. The device
 //! takes longest, so the first frame is painted with GDI from the CPU's copy while it gets ready, and
-//! Direct3D draws over it from then on. The interface comes with Direct3D's second frame.
+//! Direct3D draws over it from then on. The interface is made during that wait too, from its fonts (which
+//! need no device), and comes with Direct3D's first frame; with no early picture, with the second.
 
 use crate::actions::copied_until;
 use crate::app::{App, Fresh, Msg, Req};
@@ -48,8 +49,11 @@ struct Host {
     hwnd: HWND,
     app: App,
     rend: Option<Renderer>,
-    /// the interface; made with the second frame
+    /// the interface; made with the second frame, or the first if it was prepared while the device started
     ui: Option<Ui>,
+    prepared: Option<crate::ui::Prepared>,
+    /// the interface has been on screen
+    ui_shown: bool,
     /// where the pointer last was, to tell real moves from Windows repeating one
     mouse: Option<(f32, f32)>,
     /// the frame last drawn
@@ -169,7 +173,7 @@ pub fn run(start: impl FnOnce(&mut App)) -> Result<()> {
         let _ = DwmExtendFrameIntoClientArea(hwnd, &MARGINS { cyTopHeight: 1, ..Default::default() });
         timing::mark("window");
         // the first frame may be decoded before the graphics device is ready: paint it meanwhile
-        let mut painted = false;
+        let (mut painted, mut prepared) = (false, None);
         let gpu = loop {
             match gpu.recv_timeout(Duration::from_millis(1)) {
                 Ok(g) => break g?,
@@ -181,6 +185,11 @@ pub fn run(start: impl FnOnce(&mut App)) -> Result<()> {
                     paint_early(hwnd, &p, shown);
                     painted = true;
                 }
+            } else if prepared.is_none() {
+                // the video is on screen and the device still starting: make what of the interface
+                // doesn't need it, so the interface comes with the first frame
+                prepared = Some(Ui::prepare());
+                timing::mark("interface prepared");
             }
         };
         app.engine.set_gpu(gpu.clone());
@@ -191,6 +200,8 @@ pub fn run(start: impl FnOnce(&mut App)) -> Result<()> {
             app,
             rend: Some(rend),
             ui: None,
+            prepared,
+            ui_shown: false,
             mouse: None,
             shown: None,
             scale,
@@ -370,10 +381,11 @@ impl Host {
             if let Some(w) = r.wait.filter(|_| self.visible) {
                 WaitForSingleObject(w, 100);
             }
-            // the interface comes with the second frame, so the first doesn't wait for it
-            let ui = self.visible || f.is_none();
+            // the interface comes with the second frame, so the first doesn't wait for it, unless it was
+            // prepared while the early picture showed
+            let ui = self.visible || f.is_none() || self.prepared.is_some();
             if ui && self.ui.is_none() {
-                self.ui = Some(Ui::new(&r.gpu.dev)?);
+                self.ui = Some(Ui::new(&r.gpu.dev, self.prepared.take())?);
             }
             // the glass panels' blurred copy of the picture, only when something could show it
             let panels = ui && (!self.app.idle || self.app.open != crate::app::Open::None || self.app.menu || self.app.about.open);
@@ -385,7 +397,16 @@ impl Host {
                 let blur = if panels { r.blur_view() } else { None };
                 u.frame(&mut self.app, &r.gpu.ctx, rtv, size, self.scale, blur)?;
             }
-            r.swap.Present(1, DXGI_PRESENT(0)).ok()
+            r.swap.Present(1, DXGI_PRESENT(0)).ok()?;
+            if ui && !self.ui_shown {
+                self.ui_shown = true;
+                // once it's on screen, for startup.txt
+                std::thread::spawn(|| {
+                    let _ = DwmFlush();
+                    timing::interface_shown();
+                });
+            }
+            Ok(())
         }
     }
 
@@ -1435,11 +1456,9 @@ mod tests {
         r.draw(Some(&f), at).unwrap();
         // with nothing open, the interface is the "Drop a video or folder here" screen
         let mut app = App::new(Engine::new(|| {}), Arc::new(|| {}));
-        let mut u = Ui::new(&r.gpu.dev).unwrap();
-        for _ in 0..2 {
-            // fonts are ready from the second frame
-            u.frame(&mut app, &r.gpu.ctx, r.target().unwrap(), (640, 360), 1.0, r.blur_view()).unwrap();
-        }
+        // the fonts are ready from the first frame
+        let mut u = Ui::new(&r.gpu.dev, None).unwrap();
+        u.frame(&mut app, &r.gpu.ctx, r.target().unwrap(), (640, 360), 1.0, r.blur_view()).unwrap();
         // SAFETY: a plain COM call.
         let back: ID3D11Texture2D = unsafe { r.swap.GetBuffer(0).unwrap() };
         let px = r.read(&back, 640, 360).unwrap();
@@ -1475,7 +1494,7 @@ mod tests {
         // the controls show, as when the pointer is over the window, without the messages and the
         // play/pause flash the steps here left
         (app.idle, app.osd, app.flash) = (false, None, None);
-        // fonts and pictures are ready from the second frame
+        // pictures are ready from the second frame
         for _ in 0..3 {
             let (now, _) = app.tick();
             let f = now.frame.as_deref();
@@ -1527,7 +1546,7 @@ mod tests {
         app.set_playing(false);
         app.set_volume(1.0, false);
         let mut r = Renderer::new(gpu, hwnd, (w, h)).unwrap();
-        let mut u = Ui::new(&r.gpu.dev).unwrap();
+        let mut u = Ui::new(&r.gpu.dev, None).unwrap();
         let at = num("RADCLIP_SHOTS_AT").unwrap_or(app.dur() / 3.0);
         shot(&mut app, &mut r, &mut u, at, "player.png");
 
@@ -1566,6 +1585,8 @@ mod tests {
             app,
             rend: Some(Renderer::new(gpu, hwnd, (w as u32, h as u32)).unwrap()),
             ui: None,
+            prepared: None,
+            ui_shown: false,
             mouse: None,
             shown: None,
             scale: 1.0,

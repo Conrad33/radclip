@@ -34,9 +34,19 @@ pub struct Chrome {
     pub busy: Vec<Rect>,
 }
 
+/// The part of the interface that needs no graphics device: egui with its fonts read and loaded,
+/// made while the device is still starting so the interface can come with the first frame.
+pub struct Prepared {
+    ctx: Context,
+    /// the fonts' texture, for the first frame to upload
+    delta: egui::TexturesDelta,
+}
+
 pub struct Ui {
     ctx: Context,
     render: render::Renderer,
+    /// textures egui made before there was a renderer to take them
+    pending: egui::TexturesDelta,
     events: Vec<Event>,
     mods: Modifiers,
     t0: Instant,
@@ -50,14 +60,27 @@ pub struct Ui {
 }
 
 impl Ui {
-    pub fn new(dev: &ID3D11Device) -> Result<Self> {
+    /// Reads the fonts and loads them into egui, which takes a few milliseconds.
+    pub fn prepare() -> Prepared {
         let ctx = Context::default();
         style::setup(&ctx);
         #[cfg(test)]
         ctx.enable_accesskit();
+        let mut delta = egui::TexturesDelta::default();
+        // egui takes new fonts at the start of a pass, and loads them in the one after
+        for _ in 0..2 {
+            delta.append(ctx.run_ui(egui::RawInput::default(), |_| {}).textures_delta);
+        }
+        Prepared { ctx, delta }
+    }
+
+    /// The interface, from `prepared` if it was made while the device was starting.
+    pub fn new(dev: &ID3D11Device, prepared: Option<Prepared>) -> Result<Self> {
+        let Prepared { ctx, delta } = prepared.unwrap_or_else(Self::prepare);
         Ok(Self {
             ctx,
             render: render::Renderer::new(dev)?,
+            pending: delta,
             events: Vec::new(),
             mods: Modifiers::default(),
             t0: Instant::now(),
@@ -192,7 +215,8 @@ impl Ui {
             app.dirty = true;
         }
         self.wake = (delay < Duration::from_secs(60)).then(|| Instant::now() + delay);
-        let mut delta = std::mem::take(&mut out.textures_delta);
+        let mut delta = std::mem::take(&mut self.pending);
+        delta.append(std::mem::take(&mut out.textures_delta));
         let prims = self.ctx.tessellate(out.shapes, out.pixels_per_point);
         let r = self.render.render(x, rtv, size, out.pixels_per_point, &prims, &delta);
         // used or not (a failed frame starts over with a new device), egui's changes are done with

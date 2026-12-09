@@ -1,5 +1,6 @@
-//! How long starting takes, from Windows creating the process to the first frame on screen. Kept in
-//! startup.txt in the RadClip folder (the last 50 starts), for measuring; Build checks it too.
+//! How long starting takes, from Windows creating the process to the first frame on screen, and what
+//! happened when up to the interface showing too. Kept in startup.txt in the RadClip folder (the last
+//! 50 starts), for measuring; Build checks it too.
 
 use std::io::Write;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -9,6 +10,9 @@ use windows::Win32::System::SystemInformation::GetSystemTimePreciseAsFileTime;
 use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
 
 static MARKS: Mutex<Vec<(&'static str, f64)>> = Mutex::new(Vec::new());
+/// the first frame and the interface have been on screen
+static SHOWN: AtomicBool = AtomicBool::new(false);
+static INTERFACE: AtomicBool = AtomicBool::new(false);
 static DONE: AtomicBool = AtomicBool::new(false);
 
 /// Milliseconds since Windows created this process.
@@ -23,7 +27,7 @@ pub fn since_start() -> f64 {
     }
 }
 
-/// Notes when something at startup happened. Does nothing once the first frame is up.
+/// Notes when something at startup happened. Does nothing once the line is written.
 pub fn mark(what: &'static str) {
     if !DONE.load(Ordering::Relaxed) {
         let t = since_start();
@@ -35,15 +39,33 @@ fn path() -> std::path::PathBuf {
     crate::settings::dir().join("startup.txt")
 }
 
-/// The first frame is on screen: writes the log line, off the main thread.
+/// The first frame is on screen.
 pub fn first_frame_shown() {
-    mark("shown");
-    if DONE.swap(true, Ordering::Relaxed) {
+    if !SHOWN.swap(true, Ordering::Relaxed) {
+        mark("shown");
+        write();
+    }
+}
+
+/// The interface is on screen, which may be before or after the first frame of video.
+pub fn interface_shown() {
+    if !INTERFACE.swap(true, Ordering::Relaxed) {
+        mark("interface");
+        write();
+    }
+}
+
+/// Once both are on screen, writes the log line, off the main thread. It starts with the time to the
+/// first frame, which is what Build checks.
+fn write() {
+    if !SHOWN.load(Ordering::Relaxed) || !INTERFACE.load(Ordering::Relaxed) || DONE.swap(true, Ordering::Relaxed) {
         return;
     }
-    let marks = std::mem::take(&mut *MARKS.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
+    let mut marks = std::mem::take(&mut *MARKS.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
+    // marks come from more than one thread
+    marks.sort_by(|a, b| a.1.total_cmp(&b.1));
     std::thread::spawn(move || {
-        let total = marks.last().map_or(0.0, |m| m.1);
+        let total = marks.iter().find(|m| m.0 == "shown").map_or(0.0, |m| m.1);
         let parts: Vec<String> = marks.iter().map(|(k, t)| format!("{k} {t:.0}")).collect();
         let line = format!("{total:.0} ms  ({})", parts.join(", "));
         let old = std::fs::read_to_string(path()).unwrap_or_default();

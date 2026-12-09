@@ -45,7 +45,8 @@ icons.
 ## Rules
 
 - Nothing new before the first frame. It's decoded on the CPU while the graphics device is made, and
-  shown before the interface exists. `timing::mark` shows what costs what.
+  shown before the interface. The interface's fonts load while the device is still starting.
+  `timing::mark` shows what costs what, up to the interface showing (`startup.txt`).
 - The main thread never waits on files, ffmpeg or the decoder: use `App::spawn` and a `Msg`.
 - Windows calls back into the window from dialogs and window changes, so `App` asks for those through
   `Req`, and `window.rs` runs them outside `with`.
