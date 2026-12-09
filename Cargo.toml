@@ -5,6 +5,10 @@ edition = "2024"
 license = "MIT"
 publish = false
 
+# xtask: the development tasks (`cargo xtask`), in their own crate so the app doesn't build them
+[workspace]
+members = ["xtask"]
+
 [dependencies]
 egui = { version = "0.38", default-features = false, features = ["bytemuck"] }
 tiny-skia = { version = "0.11", default-features = false, features = ["std", "simd"] }

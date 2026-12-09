@@ -33,15 +33,15 @@ jobs:
           # saved by main only: a pull request's own cache would only help its reruns, and saving it
           # takes a while
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: cargo fmt --check
-      - run: cargo clippy --all-targets --locked -- -D warnings
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - uses: actions/download-artifact@v8
         with:
           name: av
           path: av
       # the tests load the DLL, and play videos with Windows' software renderer
       - run: Add-Content $env:GITHUB_PATH "$pwd\av"
-      - run: cargo test --locked
+      - run: cargo test --workspace --locked
 
   dependencies:
     runs-on: ubuntu-latest
