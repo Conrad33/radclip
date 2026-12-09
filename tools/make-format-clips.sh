@@ -1,0 +1,26 @@
+#!/bin/bash
+# Makes the clips in test/media/formats: one short video in each container and codec RadClip has to
+# read (thumbnails, the seek-bar previews, frame times), for the ffmpeg tests in thumbs.rs and
+# frames.rs. Needs a full ffmpeg (not RadClip's trimmed one) on PATH. Silent: the audio tracks are
+# empty, so the tests never make a sound. Run it again only to add a format.
+set -euo pipefail
+out="$(dirname "$(readlink -f "$0")")/../test/media/formats"
+mkdir -p "$out"
+v=(-f lavfi -i testsrc2=s=160x90:r=30:d=2)
+a=(-f lavfi -i anullsrc=r=48000:cl=stereo)
+mk() { ffmpeg -hide_banner -loglevel error -y "${v[@]}" "${a[@]}" -t 2 "$@"; }
+g=(-g 30)  # a keyframe every second, like OBS and NVIDIA recordings
+# OBS / ShadowPlay style: H.264 and two AAC tracks in MP4
+ffmpeg -hide_banner -loglevel error -y "${v[@]}" "${a[@]}" "${a[@]}" -t 2 -map 0 -map 1 -map 2 \
+  -c:v libx264 -preset ultrafast -crf 40 "${g[@]}" -c:a aac -b:a 32k "$out/h264.mp4"
+# fragmented MP4 (OBS's "hybrid MP4")
+mk -c:v libx264 -preset ultrafast -crf 40 "${g[@]}" -c:a aac -b:a 32k -movflags frag_keyframe+empty_moov "$out/frag.mp4"
+mk -c:v libx265 -preset ultrafast -crf 40 -x265-params log-level=error:keyint=30 -tag:v hvc1 -c:a aac -b:a 32k "$out/hevc.mp4"
+mk -c:v libx264 -preset ultrafast -crf 40 "${g[@]}" -c:a libopus -b:a 32k "$out/opus.mkv"
+mk -c:v libsvtav1 -preset 12 -crf 55 "${g[@]}" -c:a libopus -b:a 32k "$out/av1.mkv"
+mk -c:v libvpx-vp9 -deadline realtime -cpu-used 8 -crf 50 -b:v 0 "${g[@]}" -c:a libopus -b:a 32k "$out/vp9.webm"
+mk -c:v libx264 -preset ultrafast -crf 40 "${g[@]}" -c:a ac3 -b:a 64k -f mpegts "$out/ts.ts"
+mk -c:v mpeg4 -q:v 20 "${g[@]}" -c:a libmp3lame -b:a 32k "$out/mpeg4.avi"
+mk -c:v prores_ks -profile:v 0 -c:a pcm_s16le -ar 8000 "$out/prores.mov"
+mk -c:v libx264 -preset ultrafast -crf 40 "${g[@]}" -c:a flac "$out/flac.mkv"
+ls -la "$out"
