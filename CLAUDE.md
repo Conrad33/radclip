@@ -71,8 +71,7 @@ messages say what failed and, if there is one, what to do. Match the existing wo
 ## Checking a change
 
 ```
-cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
-cargo run --release -- "C:\path\to\video.mp4"     # the app on a video
+cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace
 ```
 
 The interface tests (`ui/tests.rs`) run it without a window through `egui_kittest`: click controls
@@ -98,10 +97,13 @@ draws the app on a hidden window: set `RADCLIP_SHOTS_VIDEO` and run it with `--i
 again when the player or clip panel looks different.
 
 Startup time is checked on every PR: Build's `startup` job starts the PR's exe (built as it ships) and main's in turn and fails
-if the PR is clearly slower (`tools/startup-check.ps1`), and checks the first frame is painted before
+if the PR is clearly slower (`cargo xtask startup`), and checks the first frame is painted before
 a graphics device made slow with `RADCLIP_SLOW_GPU_MS`. CI has no graphics card, so for changes to how
-the device is made, measure on a real one with `tools/measure-startup.ps1`, which watches the screen
+the device is made, measure on a real one with `cargo xtask measure-startup`, which watches the screen
 for the magenta test clip.
+
+Scripts that build, check, or measure are Rust in `xtask/` (`cargo xtask` lists them), not PowerShell;
+the bash in `tools/` builds FFmpeg on Linux, and CI runs shellcheck on it.
 
 ## Workflow
 

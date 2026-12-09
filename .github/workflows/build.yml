@@ -182,14 +182,14 @@ jobs:
           gh run download $run -n app -D main 2>$null
           if (-not (Test-Path main/radclip.exe)) { "::warning::No app from main to compare with (kept 30 days); skipped"; exit 0 }
           Copy-Item target/release/radclip-av.dll main/
-          ./tools/startup-check.ps1 -New target/release/radclip.exe -Old main/radclip.exe
+          cargo xtask startup --new target/release/radclip.exe --old main/radclip.exe
       # this machine's software graphics device is ready at once; a real driver takes 100 ms or more,
       # and the first frame is painted before then. Made that slow here, it has to be
       - name: The first frame shows before the graphics device is ready
         shell: pwsh
         env:
           RADCLIP_SLOW_GPU_MS: 300
-        run: ./tools/startup-check.ps1 -New target/release/radclip.exe -Before 300 -Runs 5
+        run: cargo xtask startup --new target/release/radclip.exe --before 300 --runs 5
       - uses: actions/upload-artifact@v7
         if: always()
         with:
@@ -336,4 +336,4 @@ jobs:
         with:
           name: installer
           path: release
-      - run: ./tools/test-installer.ps1 -Installer (Get-Item release/RadClip-Setup-*.exe).FullName
+      - run: cargo xtask test-installer (Get-Item release/RadClip-Setup-*.exe).FullName
