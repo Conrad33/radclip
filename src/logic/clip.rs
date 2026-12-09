@@ -26,22 +26,54 @@ pub fn gif_rates(sf: f64) -> Vec<f64> {
     if l.is_empty() { vec![sf.round()] } else { l }
 }
 
-/* Lowest H.264 bitrate (kbps, at 30 fps) at which each resolution is used. From Apple's HLS Authoring
-Specification ladder: the highest rung Apple lists for that size (game footage is hard to compress),
-with 1440p/2160p from Apple's HEVC rungs ÷ 0.75, and 480p using Apple's 540p rung. Apple lists
-720p and up "same as source", so 60 fps rungs are converted with YouTube's 60-vs-30 fps ratio (1.5×). */
-const LAD30: [(f64, f64); 7] = [(2160., 14933.), (1440., 7200.), (1080., 5200.), (720., 3000.), (480., 1333.), (360., 365.), (240., 145.)];
+// Every number Auto picks by comes from one of these, read 2026-12-09:
+// - Apple, HLS Authoring Specification for Apple Devices, rule 1.25 (the bitrate ladders):
+//   https://developer.apple.com/documentation/http-live-streaming/hls-authoring-specification-for-apple-devices
+// - YouTube, Recommended upload encoding settings (SDR bitrates):
+//   https://support.google.com/youtube/answer/1722171
+// - YouTube, Choose live encoder settings, bitrates, and resolutions (minimum bitrates, audio):
+//   https://support.google.com/youtube/answer/2853702
 
-/// The ladder's bitrate for a height: log-interpolated between rungs, by pixel count beyond the ends.
-fn lad_k(h: f64) -> f64 {
-    let (top, bottom) = (LAD30[0], LAD30[6]);
+/// HEVC's bitrate for the same picture as H.264: Apple's HEVC rungs are 0.74 to 0.76 of its H.264 rungs
+/// at the same size (1080p 5800 and 7800, 720p 3400 and 4500).
+const HEVC_K: f64 = 0.75;
+/// AV1's: YouTube recommends the same bitrates for AV1 as for H.265, and no source we use says otherwise.
+const AV1_K: f64 = HEVC_K;
+
+/* The H.264 bitrate (kbps) each resolution needs at 30 fps: the highest rung of Apple's ladder at each
+size (game footage is hard to compress). Apple's H.264 ladder stops at 1080p, so 1440p and 2160p are
+its HEVC rungs ÷ HEVC_K. */
+const LAD30: [(f64, f64); 8] = [
+    (2160., 16800. / HEVC_K),
+    (1440., 8100. / HEVC_K),
+    (1080., 7800.),
+    (720., 4500.),
+    (540., 2000.),
+    (432., 1100.),
+    (360., 365.),
+    (234., 145.),
+];
+
+/* YouTube's minimum live bitrates (kbps), H.264 and AV1/H.265, at 30 and 60 fps. Below them the
+export is marked low quality. YouTube lists 480p and 360p at 30 fps only. */
+const MIN_H264_30: [(f64, f64); 6] = [(2160., 11000.), (1440., 7000.), (1080., 5000.), (720., 3000.), (480., 400.), (360., 400.)];
+const MIN_H264_60: [(f64, f64); 6] = [(2160., 14000.), (1440., 8000.), (1080., 6000.), (720., 3000.), (480., 400.), (360., 400.)];
+const MIN_NEW_30: [(f64, f64); 6] = [(2160., 8000.), (1440., 5000.), (1080., 4000.), (720., 2000.), (480., 300.), (360., 300.)];
+const MIN_NEW_60: [(f64, f64); 6] = [(2160., 10000.), (1440., 6000.), (1080., 4000.), (720., 2000.), (480., 300.), (360., 300.)];
+
+/// AAC audio: 128 kbps, YouTube's and Twitch's recommendation for stereo.
+const AUDIO_K: f64 = 128.0;
+
+/// A table's bitrate for a height: log-interpolated between rows, by pixel count beyond the ends.
+fn at_height(t: &[(f64, f64)], h: f64) -> f64 {
+    let (top, bottom) = (t[0], t[t.len() - 1]);
     if h >= top.0 {
         return top.1 * (h / top.0).powi(2);
     }
     if h <= bottom.0 {
         return bottom.1 * (h / bottom.0).powi(2);
     }
-    for w in LAD30.windows(2) {
+    for w in t.windows(2) {
         let ((h1, k1), (h2, k2)) = (w[0], w[1]);
         if h <= h1 && h >= h2 {
             return k2 * (k1 / k2).powf((h / h2).ln() / (h1 / h2).ln());
@@ -50,9 +82,34 @@ fn lad_k(h: f64) -> f64 {
     bottom.1
 }
 
-/// YouTube's recommended bitrates for 60 fps are 1.5× those for 30: each doubling costs 1.5×.
+fn lad_k(h: f64) -> f64 {
+    at_height(&LAD30, h)
+}
+
+/// YouTube's upload bitrates for 48–60 fps are 1.5× those for 24–30 at every size: each doubling
+/// of the frame rate costs 1.5×.
 fn fps_k(f: f64) -> f64 {
     1.5f64.powf((f.max(1.0) / 30.0).log2())
+}
+
+/// The bitrate for a picture of this codec relative to H.264.
+fn codec_k(f: Format) -> f64 {
+    match f {
+        Format::Hevc => HEVC_K,
+        Format::Av1 => AV1_K,
+        _ => 1.0,
+    }
+}
+
+/// YouTube's minimum bitrate for a size, frame rate, and codec.
+fn min_k(fmt: Format, h: f64, f: f64) -> f64 {
+    let t = match (fmt == Format::H264, f > 31.0) {
+        (true, false) => &MIN_H264_30,
+        (true, true) => &MIN_H264_60,
+        (false, false) => &MIN_NEW_30,
+        (false, true) => &MIN_NEW_60,
+    };
+    at_height(t, h)
 }
 
 /// Frame rates you can pick: the source's own rate and the ones that keep every 2nd, 3rd… frame, so
@@ -102,9 +159,8 @@ pub struct PlanIn {
     pub res: Option<u32>,
     pub fps: Option<f64>,
     pub audio: Vec<usize>,
-    pub n_audio: usize,
-    /// the file's size and length, for the source's own bitrate
-    pub file: Option<(u64, f64)>,
+    /// the source video's own bitrate, kbps
+    pub src_kbps: Option<f64>,
 }
 
 /// What an export will produce.
@@ -134,36 +190,29 @@ pub fn plan(i: &PlanIn) -> Plan {
     if i.fmt == Format::Gif {
         return plan_gif(i, dur, mb);
     }
-    // AAC 128 kbps; 96 (the bottom of Twitch's recommended range) when 128 would take over a tenth of a tight budget
-    let aud_k = if !no_limit && max_b * 8.0 / 1000.0 / dur < 1280.0 { 96.0 } else { 128.0 };
-    let aud = if i.audio.is_empty() { 0.0 } else { aud_k };
-    let eff = match i.fmt {
-        Format::Hevc => 0.7,
-        Format::Av1 => 0.6,
-        _ => 1.0,
-    };
+    let aud = if i.audio.is_empty() { 0.0 } else { AUDIO_K };
+    let eff = codec_k(i.fmt);
     let src_eff = if i.src.codec.contains("HEVC") {
-        0.7
+        HEVC_K
     } else if i.src.codec == "AV1" {
-        0.6
+        AV1_K
     } else {
         1.0
     };
     let need = |h: u32, f: f64| lad_k(f64::from(h)) * fps_k(f) * eff;
-    // the source's own video bitrate, scaled for the output's size, frame rate and codec efficiency
+    // the source's own video bitrate, scaled for the output's size, frame rate and codec, with 15% for
+    // the quality a second encode loses
     let cap_at = |h: u32, f: f64| {
-        let (size, d) = i.file?;
-        let d = if d > 0.0 { d } else { dur };
-        let vk = (size as f64 * 8.0 / 1000.0 / d - i.n_audio as f64 * 160.0).max(500.0);
-        Some((vk * (f64::from(h) / src_h).powi(2) * (f / src_f) * eff / src_eff * 1.15).max(300.0))
+        let vk = i.src_kbps?;
+        Some((vk * (f64::from(h) / src_h).powi(2) * fps_k(f) / fps_k(src_f) * eff / src_eff * 1.15).max(300.0))
     };
     let mut f = i.fps.map_or(src_f, |f| f.min(src_f));
     let out =
-        |h, f, est, low, cap| Plan { fmt: i.fmt, h, f, est, mb, low, audio: i.audio.clone(), audio_kbps: aud_k, fps_locked: false, cap };
+        |h, f, est, low, cap| Plan { fmt: i.fmt, h, f, est, mb, low, audio: i.audio.clone(), audio_kbps: AUDIO_K, fps_locked: false, cap };
     if no_limit {
         // full resolution and frame rate (or your picks) at about the recording's own bitrate
         let h = i.res.map_or(i.src.h, |r| r.min(i.src.h));
-        let vk = cap_at(h, f).unwrap_or_else(|| need(h, f) * 1.5);
+        let vk = cap_at(h, f).unwrap_or_else(|| need(h, f));
         return out(h, f, (vk + aud) * 1000.0 / 8.0 * dur, false, Some(vk));
     }
     let vk = (max_b * 8.0 / 1000.0 / dur * 0.97 - aud).max(30.0);
@@ -173,7 +222,7 @@ pub fn plan(i: &PlanIn) -> Plan {
         r.min(i.src.h)
     } else {
         let h = largest(f);
-        // below 480p, 30 fps: Apple's ladder also caps its small rungs at 30 fps
+        // below 480p, 30 fps: Apple's rungs at 432p and below are for up to 30 fps
         if i.fps.is_none() && h < 480 && h < i.src.h && src_f > 32.0 {
             f = 30.0;
             largest(f)
@@ -183,8 +232,8 @@ pub fn plan(i: &PlanIn) -> Plan {
     };
     let cap = cap_at(h, f);
     let used = cap.map_or(vk, |c| vk.min(c));
-    // low quality: the size limit (not the source) leaves under 70% of the bitrate the ladder lists
-    let low = cap.is_none_or(|c| vk < c) && vk < need(h, f) * 0.7;
+    // low quality: the size limit (not the source) leaves less than YouTube's minimum
+    let low = cap.is_none_or(|c| vk < c) && vk < min_k(i.fmt, f64::from(h), f);
     out(h, f, (used + aud) * 1000.0 / 8.0 * dur * 1.01, low, cap)
 }
 
@@ -361,8 +410,7 @@ mod tests {
             res: None,
             fps: None,
             audio: vec![0],
-            n_audio: 1,
-            file: None,
+            src_kbps: None,
         }
     }
     fn near(a: f64, b: f64) {
@@ -371,12 +419,16 @@ mod tests {
 
     #[test]
     fn ladder() {
-        near(lad_k(1080.), 5200.);
-        near(lad_k(4320.), 14933. * 4.);
-        near(lad_k(120.), 145. / 4.);
-        assert!(lad_k(900.) > 3000. && lad_k(900.) < 5200.);
+        // Apple's rungs as published; 1440p and 2160p from its HEVC rungs
+        near(lad_k(1080.), 7800.);
+        near(lad_k(1440.), 10800.);
+        near(lad_k(4320.), 22400. * 4.);
+        near(lad_k(117.), 145. / 4.);
+        assert!(lad_k(900.) > 4500. && lad_k(900.) < 7800.);
         near(fps_k(60.), 1.5);
         near(fps_k(120.), 2.25);
+        near(min_k(Format::H264, 1080., 60.), 6000.);
+        near(min_k(Format::Av1, 720., 30.), 2000.);
     }
 
     #[test]
@@ -394,11 +446,12 @@ mod tests {
 
     #[test]
     fn no_limit_keeps_the_source() {
-        let p = plan(&PlanIn { file: Some((600_000_000, 600.)), ..base() });
+        let p = plan(&PlanIn { src_kbps: Some(7840.), ..base() });
         assert_eq!((p.h, p.f, p.low), (1080, 60., false));
-        near(p.cap.unwrap(), (8000. - 160.) * 1.15);
+        near(p.cap.unwrap(), 7840. * 1.15);
         near(p.est, (p.cap.unwrap() + 128.) * 1000. / 8. * 30.);
-        near(plan(&base()).cap.unwrap(), lad_k(1080.) * fps_k(60.) * 1.5);
+        // no bitrate from the file: Apple's rung for the size, at 60 fps
+        near(plan(&base()).cap.unwrap(), 7800. * 1.5);
     }
 
     #[test]
@@ -415,16 +468,26 @@ mod tests {
             }
         }
         let p = plan(&PlanIn { mb: 1., len: 300., ..base() });
-        assert_eq!((p.h, p.f, p.audio_kbps), (240, 30., 96.));
+        assert_eq!((p.h, p.f, p.audio_kbps), (240, 30., 128.));
         let p = plan(&PlanIn { mb: 1., len: 60., ..base() });
         assert_eq!((p.h, p.f, p.low), (240, 30., true));
         let p = plan(&PlanIn { mb: 1., len: 60., res: Some(2160), fps: Some(120.), ..base() });
         assert_eq!((p.h, p.f), (1080, 60.));
         let fit = |audio| {
-            let p = plan(&PlanIn { mb: 2.625, len: 10., audio, ..base() });
+            let p = plan(&PlanIn { mb: 2.875, len: 10., audio, ..base() });
             (p.h, p.f)
         };
         assert_eq!((fit(vec![0]), fit(vec![])), ((480, 30.), (480, 60.)));
+    }
+
+    #[test]
+    fn hevc_and_av1_fit_more_than_h264_and_the_same_as_each_other() {
+        // 30 s of 1080p60 in 25 MB: 6.3 Mbps for the video
+        let at = |fmt| {
+            let p = plan(&PlanIn { fmt, mb: 25., ..base() });
+            (p.h, p.f)
+        };
+        assert_eq!([at(Format::H264), at(Format::Hevc), at(Format::Av1)], [(480, 60.), (720, 60.), (720, 60.)]);
     }
 
     #[test]

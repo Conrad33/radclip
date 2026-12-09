@@ -30,6 +30,8 @@ pub struct Media {
     pub size: (u32, u32),
     pub fps: f64,
     pub audio_tracks: usize,
+    /// the video's own bitrate, kbps (`Input::video_kbps`)
+    pub video_kbps: Option<f64>,
     /// the first frame's time
     pub first: f64,
     pub on_card: bool,
@@ -443,8 +445,15 @@ impl Worker {
             && let Some(p) = early.as_ref().and_then(|f| f.early_picture(turns, sar))
         {
             let fps = input.fps();
-            *self.sh.early_media.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
-                Some(Media { duration: input.duration, size: p.1, fps, audio_tracks: input.audio.len(), first: 0.0, on_card: false });
+            *self.sh.early_media.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Media {
+                duration: input.duration,
+                size: p.1,
+                fps,
+                audio_tracks: input.audio.len(),
+                video_kbps: input.video_kbps(),
+                first: 0.0,
+                on_card: false,
+            });
             *self.sh.early.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(p);
             crate::timing::mark("early picture");
             (self.sh.wake)();
@@ -470,7 +479,15 @@ impl Worker {
             let frame = Arc::new(f.upload(&up, t, fd, turns, sar)?);
             done_to = t;
             first = Some(t);
-            let media = Media { duration: input.duration, size: frame.shown, fps, audio_tracks: n, first: t, on_card: false };
+            let media = Media {
+                duration: input.duration,
+                size: frame.shown,
+                fps,
+                audio_tracks: n,
+                video_kbps: input.video_kbps(),
+                first: t,
+                on_card: false,
+            };
             let mut st = self.sh.lock();
             if st.cmd.is_some() {
                 return Ok(());
@@ -497,6 +514,7 @@ impl Worker {
             })
             .collect();
         let duration = input.duration;
+        let video_kbps = input.video_kbps();
         let queued = queue.iter().map(Packet::size).sum();
         self.f = Some(File {
             path: path.into(),
@@ -528,7 +546,7 @@ impl Worker {
             // the size and first frame's time are filled in when a frame comes out
             let mut st = self.sh.lock();
             if st.cmd.is_none() {
-                st.media = Some(Media { duration, size: (0, 0), fps, audio_tracks: n, first: 0.0, on_card: false });
+                st.media = Some(Media { duration, size: (0, 0), fps, audio_tracks: n, video_kbps, first: 0.0, on_card: false });
                 (st.eof, st.starved) = (false, false);
             }
             drop(st);

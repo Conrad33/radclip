@@ -1022,8 +1022,7 @@ impl App {
             res: self.clip.res,
             fps: self.clip.fps,
             audio: self.clip_tracks(),
-            n_audio: self.n_tracks(),
-            file: self.cur().map(|f| (f.size, self.dur())),
+            src_kbps: self.media.as_ref().and_then(|m| m.video_kbps),
         })
     }
 

@@ -170,9 +170,9 @@ fn quality(ui: &mut Ui, app: &mut App, r: Rect, plan: &lc::Plan, custom: bool, t
     mid(&p, s, b, bold(11.0), ink);
     if !custom {
         let t = if plan.mb > 0.0 {
-            "Quality is set automatically to fit the max size"
+            "Picks the best quality for this size, following Apple's and YouTube's guidelines"
         } else {
-            "Quality is set automatically to match the original"
+            "Keeps the original quality, at about the original's bitrate"
         };
         tip(&ui.interact(b, Id::unique("auto"), Sense::hover()), (t, ""));
     }
