@@ -12,6 +12,8 @@ mkdir -p "$P" /opt/src
 cd /opt/src
 export PKG_CONFIG_PATH="$P/lib/pkgconfig"
 export PKG_CONFIG_LIBDIR="$P/lib/pkgconfig"
+# CMake 4 refuses projects that ask for a version before 3.5, as some bundled ones still do
+export CMAKE_POLICY_VERSION_MINIMUM=3.5
 
 clone() { # repo dir [branch]
   [ -d "$2" ] || git clone -q --depth 1 ${3:+--branch "$3"} "https://github.com/$1" "$2"
@@ -59,8 +61,7 @@ grep -q 'set(X265_LATEST_TAG "4.1")' x265/source/CMakeLists.txt || \
 sed -i -E 's/cmake_policy\(SET (CMP0025|CMP0054) OLD\)/cmake_policy(SET \1 NEW)/' x265/source/CMakeLists.txt
 cmake -S x265/source -B x265/bw -G Ninja -DCMAKE_TOOLCHAIN_FILE=/opt/src/toolchain.cmake \
   -DCMAKE_INSTALL_PREFIX="$P" -DCMAKE_BUILD_TYPE=Release -DENABLE_SHARED=OFF -DENABLE_CLI=OFF \
-  -DSTATIC_LINK_CRT=ON -DENABLE_ASSEMBLY=ON -DCMAKE_ASM_NASM_COMPILER=nasm \
-  -DCMAKE_POLICY_VERSION_MINIMUM=3.5 >/dev/null
+  -DSTATIC_LINK_CRT=ON -DENABLE_ASSEMBLY=ON -DCMAKE_ASM_NASM_COMPILER=nasm >/dev/null
 ninja -C x265/bw >/dev/null && ninja -C x265/bw install >/dev/null
 # ffmpeg's pkg-config check needs the C++ runtime listed
 sed -i 's/^Libs.private:.*/Libs.private: -lstdc++ -lgcc -lpthread/' "$P/lib/pkgconfig/x265.pc" || true

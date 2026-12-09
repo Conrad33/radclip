@@ -1,0 +1,4 @@
+# Runner labels newer than the pinned actionlint knows about. Remove a label once actionlint has it.
+self-hosted-runner:
+  labels:
+    - ubuntu-26.04
