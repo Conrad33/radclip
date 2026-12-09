@@ -4,7 +4,6 @@ use super::icons;
 use super::style::*;
 use super::widgets::*;
 use crate::app::{App, Drag, Edge, Open};
-use crate::logic::keys::Action;
 use crate::logic::{format as lf, player as lp, range as lr};
 use egui::{pos2, vec2, CursorIcon, Id, Rect, Role, Sense, Ui, WidgetInfo};
 
@@ -210,7 +209,9 @@ fn wheel_volume(ui: &mut Ui, app: &mut App) {
     let notches = total.trunc();
     ui.data_mut(|d| d.insert_temp(id, total - notches));
     if notches != 0.0 {
-        app.act(Action::Volume(0.05 * f64::from(notches)), false);
+        // the slider shows the level, so no message like the arrow keys'
+        app.set_volume(app.volume + 0.05 * f64::from(notches), app.muted && notches < 0.0);
+        app.dirty = true;
     }
 }
 
