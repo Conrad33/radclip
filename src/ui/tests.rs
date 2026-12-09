@@ -168,3 +168,28 @@ fn tooltips_show_as_soon_as_the_pointer_is_over_a_button() {
     h.run_steps(2);
     assert_eq!(h.query_all_by_label("Clip").count(), 2, "the tooltip waited");
 }
+
+#[test]
+fn the_finished_clip_drags_out_as_its_file() {
+    let mut h = opened("alpha.mp4");
+    h.get_by_label("Clip").click();
+    h.run_steps(2);
+    // as a finished export leaves it
+    let path = media("bravo.mp4");
+    {
+        let c = &mut h.state_mut().clip;
+        (c.done, c.last, c.meta) =
+            (true, Some(crate::clip::ClipDone { path: path.clone(), size: 11272 }), Some((180, 30.0, Format::H264, 2.0, 0.0)));
+    }
+    h.run_steps(2);
+    let at = h.get_by_label("Finished clip").rect().center();
+    let button =
+        |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+    h.event(egui::Event::PointerMoved(at));
+    h.event(button(at, true));
+    h.run_steps(2);
+    h.event(egui::Event::PointerMoved(at + egui::vec2(30.0, 10.0)));
+    h.run_steps(2);
+    let drags: Vec<_> = h.state().reqs.iter().filter(|r| matches!(r, Req::DragClip(_))).collect();
+    assert!(matches!(drags[..], [Req::DragClip(p)] if *p == path), "{drags:?}");
+}
