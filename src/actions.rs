@@ -80,6 +80,13 @@ impl App {
         }
     }
 
+    /// Starts dragging the finished clip out of the window, to drop a copy in a folder or another app.
+    pub fn drag_clip(&mut self) {
+        if let Some(c) = &self.clip.last {
+            self.reqs.push(Req::DragClip(c.path.clone()));
+        }
+    }
+
     /// Save as… for the finished clip, next to the video it came from (which may no longer be in the
     /// list).
     pub fn save_clip(&mut self) {

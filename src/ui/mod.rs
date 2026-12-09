@@ -223,7 +223,7 @@ fn take_pictures(ctx: &Context, app: &mut App) {
                 (t.img, t.used) = (Some(img), tick);
             }
             Fresh::Sheet(t) => app.sheet = Some(Sheet { t, img }),
-            Fresh::Still => app.clip.still = Some(img),
+            Fresh::Still => (app.clip.still, app.clip.still_px) = (Some(img), Some(px)),
         }
     }
     app.prune_pictures();

@@ -29,7 +29,7 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Memory::*;
 use windows::Win32::System::Ole::*;
 use windows::Win32::System::Power::*;
-use windows::Win32::System::SystemServices::MODIFIERKEYS_FLAGS;
+use windows::Win32::System::SystemServices::{MK_LBUTTON, MODIFIERKEYS_FLAGS};
 use windows::Win32::System::Threading::*;
 use windows::Win32::UI::Controls::{MARGINS, WM_MOUSELEAVE};
 use windows::Win32::UI::HiDpi::*;
@@ -1002,6 +1002,18 @@ unsafe fn request(hwnd: HWND, r: Req) {
                 });
             }
         }
+        Req::DragClip(path) => {
+            let still = with(|h| h.app.clip.still_px.as_ref().map(|p| Pixels { w: p.w, h: p.h, data: p.data.clone() })).flatten();
+            if drag_out(hwnd, &path, still.as_ref()).is_err() {
+                say("Couldn't drag the clip".into());
+            }
+            // Windows kept the button's release for the drop: the interface hasn't seen it
+            with(|h| {
+                if let (Some(u), Some(m)) = (&mut h.ui, h.mouse) {
+                    u.button(m.0, m.1, egui::PointerButton::Primary, false);
+                }
+            });
+        }
         Req::Still => {
             with(|h| {
                 if let Ok(p) = h.pixels(192, 108) {
@@ -1011,6 +1023,78 @@ unsafe fn request(hwnd: HWND, r: Req) {
         }
     }
     with(|h| h.app.dirty = true);
+}
+
+/// Drags a file out of the window as a copy, the way Explorer does: the shell's own description of
+/// the file, so folders, the desktop and other apps take it as they take a file from Explorer, with
+/// `still` under the pointer. Returns when it's dropped or cancelled, with the video still playing.
+unsafe fn drag_out(hwnd: HWND, path: &str, still: Option<&Pixels>) -> Result<()> {
+    let item: IShellItem = SHCreateItemFromParsingName(&HSTRING::from(path), None)?;
+    let data: IDataObject = item.BindToHandler(None, &BHID_DataObject)?;
+    if let Some(p) = still {
+        let helper: Result<IDragSourceHelper> = CoCreateInstance(&CLSID_DragDropHelper, None, CLSCTX_INPROC_SERVER);
+        if let (Ok(helper), Some(bmp)) = (helper, bitmap(p)) {
+            let img = SHDRAGIMAGE {
+                sizeDragImage: SIZE { cx: p.w as i32, cy: p.h as i32 },
+                ptOffset: POINT { x: p.w as i32 / 2, y: p.h as i32 / 2 },
+                hbmpDragImage: bmp,
+                crColorKey: COLORREF(0xffff_ffff),
+            };
+            // the helper owns the bitmap from here; without a picture the drag still works
+            if helper.InitializeFromBitmap(&raw const img, &data).is_err() {
+                let _ = DeleteObject(bmp.into());
+            }
+        }
+    }
+    SetTimer(Some(hwnd), TIMER, 8, None);
+    DRAGGING_OUT.store(true, Ordering::Relaxed);
+    let mut effect = DROPEFFECT_NONE;
+    let r = DoDragDrop(&data, &IDropSource::from(DragSource), DROPEFFECT_COPY, &raw mut effect);
+    DRAGGING_OUT.store(false, Ordering::Relaxed);
+    let _ = KillTimer(Some(hwnd), TIMER);
+    r.ok()
+}
+
+/// Set while the finished clip is dragged out, so the window doesn't take it back: dropped there, it
+/// would open the clip and close the panel showing it.
+static DRAGGING_OUT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// A top-down 32-bit bitmap of `p`, for the drag picture.
+unsafe fn bitmap(p: &Pixels) -> Option<HBITMAP> {
+    let bi = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: p.w as i32,
+            biHeight: -(p.h as i32),
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB.0,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let mut bits = std::ptr::null_mut();
+    let bmp = CreateDIBSection(None, &raw const bi, DIB_RGB_COLORS, &raw mut bits, None, 0).ok()?;
+    std::ptr::copy_nonoverlapping(p.data.as_ptr(), bits.cast::<u8>(), p.data.len());
+    Some(bmp)
+}
+
+#[implement(IDropSource)]
+struct DragSource;
+
+impl IDropSource_Impl for DragSource_Impl {
+    fn QueryContinueDrag(&self, escape: BOOL, keys: MODIFIERKEYS_FLAGS) -> windows::core::HRESULT {
+        if escape.as_bool() {
+            DRAGDROP_S_CANCEL
+        } else if keys.0 & MK_LBUTTON.0 == 0 {
+            DRAGDROP_S_DROP
+        } else {
+            windows::core::HRESULT(0)
+        }
+    }
+    fn GiveFeedback(&self, _: DROPEFFECT) -> windows::core::HRESULT {
+        DRAGDROP_S_USEDEFAULTCURSORS
+    }
 }
 
 /// Shows a file dialog, with the video still playing behind it.
@@ -1151,7 +1235,7 @@ impl IDropTarget_Impl for Drop_Impl {
     fn DragEnter(&self, d: Ref<IDataObject>, _: MODIFIERKEYS_FLAGS, _: &POINTL, e: *mut DROPEFFECT) -> Result<()> {
         // SAFETY: Windows passes a live data object and effect.
         unsafe {
-            let ok = dropped(d).is_some();
+            let ok = !DRAGGING_OUT.load(Ordering::Relaxed) && dropped(d).is_some();
             hover(ok);
             *e = if ok { DROPEFFECT_COPY } else { DROPEFFECT_NONE };
         }
@@ -1171,6 +1255,10 @@ impl IDropTarget_Impl for Drop_Impl {
         hover(false);
         // SAFETY: as above.
         unsafe {
+            if DRAGGING_OUT.load(Ordering::Relaxed) {
+                *e = DROPEFFECT_NONE;
+                return Ok(());
+            }
             *e = DROPEFFECT_COPY;
             if let Some(p) = dropped(d) {
                 with(|h| h.app.open_path(&p));
