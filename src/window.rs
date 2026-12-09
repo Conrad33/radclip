@@ -1,8 +1,9 @@
 //! The window: startup, input, drawing on time, and what the app asks of Windows.
 //!
 //! Startup is ordered for the first frame: the video opens and the graphics device is made on their own
-//! threads while this one makes the window, which shows with the video already in it. The interface
-//! comes with the second frame.
+//! threads while this one makes the window, which shows with the video already in it. The device
+//! takes longest, so the first frame is painted with GDI from the CPU's copy while it gets ready, and
+//! Direct3D draws over it from then on. The interface comes with Direct3D's second frame.
 
 use crate::actions::copied_until;
 use crate::app::{App, Fresh, Msg, Req};
@@ -167,7 +168,21 @@ pub fn run(start: impl FnOnce(&mut App)) -> Result<()> {
         // keeps the window's shadow with no title bar
         let _ = DwmExtendFrameIntoClientArea(hwnd, &MARGINS { cyTopHeight: 1, ..Default::default() });
         timing::mark("window");
-        let gpu = gpu.recv().map_err(|_| Error::empty())??;
+        // the first frame may be decoded before the graphics device is ready: paint it meanwhile
+        let mut painted = false;
+        let gpu = loop {
+            match gpu.recv_timeout(Duration::from_millis(1)) {
+                Ok(g) => break g?,
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => return Err(Error::empty()),
+            }
+            if !painted {
+                if let Some((p, shown)) = app.engine.take_early() {
+                    paint_early(hwnd, &p, shown);
+                    painted = true;
+                }
+            }
+        };
         app.engine.set_gpu(gpu.clone());
         let rend = Renderer::new(gpu, hwnd, client(hwnd))?;
         timing::mark("swap chain");
@@ -232,6 +247,59 @@ unsafe fn first_size(hwnd: HWND, scale: f32) {
     let (w, h) = (((1280.0 * scale) as i32).min(a.right - a.left), ((800.0 * scale) as i32).min(a.bottom - a.top));
     let (x, y) = (r.left.min(a.right - w).max(a.left), r.top.min(a.bottom - h).max(a.top));
     let _ = SetWindowPos(hwnd, None, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+}
+
+/// Shows the window with the first frame painted by Windows itself, before the graphics device is
+/// ready; Direct3D draws over it from its first frame on. Black around it, as Direct3D draws.
+unsafe fn paint_early(hwnd: HWND, p: &Pixels, shown: (u32, u32)) {
+    let _ = ShowWindow(hwnd, SW_SHOWNORMAL);
+    let _ = SetForegroundWindow(hwnd);
+    let (w, h) = client(hwnd);
+    let (x, y, bw, bh) = fit_box(f64::from(shown.0.max(1)), f64::from(shown.1.max(1)), w, h);
+    let dc = GetDC(Some(hwnd));
+    let black = HBRUSH(GetStockObject(BLACK_BRUSH).0);
+    for r in
+        [(0, 0, w as i32, y), (0, y + bh as i32, w as i32, h as i32), (0, y, x, y + bh as i32), (x + bw as i32, y, w as i32, y + bh as i32)]
+    {
+        FillRect(dc, &RECT { left: r.0, top: r.1, right: r.2, bottom: r.3 }, black);
+    }
+    SetStretchBltMode(dc, HALFTONE);
+    let bi = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: p.w as i32,
+            // rows top down
+            biHeight: -(p.h as i32),
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB.0,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    StretchDIBits(
+        dc,
+        x,
+        y,
+        bw as i32,
+        bh as i32,
+        0,
+        0,
+        p.w as i32,
+        p.h as i32,
+        Some(p.data.as_ptr().cast()),
+        &raw const bi,
+        DIB_RGB_COLORS,
+        SRCCOPY,
+    );
+    ReleaseDC(Some(hwnd), dc);
+    // it's on screen once the compositor has shown it; waited for aside, so this thread can take the
+    // graphics device the moment it's ready
+    std::thread::spawn(|| {
+        // SAFETY: a plain DWM call.
+        let _ = unsafe { DwmFlush() };
+        timing::first_frame_shown();
+    });
 }
 
 /// Does what's due and draws if something changed. Returns how long to sleep, in ms.
@@ -1115,26 +1183,61 @@ impl IDropTarget_Impl for Drop_Impl {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::engine::Early;
     use windows::Win32::Graphics::Direct3D11::ID3D11Texture2D;
 
     /// A renderer on a hidden window, and a test video's first frame and its engine.
     fn stage(video: &str) -> (Renderer, Arc<Frame>, Engine) {
+        let (r, f, e, _) = staged(video, false);
+        (r, f, e)
+    }
+
+    /// As `stage`, in the order the app starts: the video opens before the graphics device is ready,
+    /// so the engine makes the early picture, which comes too.
+    fn stage_early(video: &str) -> (Renderer, Arc<Frame>, Early) {
+        let (r, f, _, p) = staged(video, true);
+        (r, f, p.expect("no early picture"))
+    }
+
+    fn staged(video: &str, early: bool) -> (Renderer, Arc<Frame>, Engine, Option<Early>) {
+        let wait = |what: &str, mut done: Box<dyn FnMut() -> bool + '_>| {
+            let t = Instant::now();
+            while !done() {
+                assert!(t.elapsed().as_secs() < 20, "no {what}");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
         // SAFETY: plain window and COM calls.
         unsafe {
             let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
             let h = CreateWindowExW(WINDOW_EX_STYLE(0), w!("STATIC"), None, WS_POPUP, 0, 0, 640, 360, None, None, None, None).unwrap();
             let gpu = Gpu::new().unwrap();
             let e = Engine::new(|| {});
-            e.set_gpu(gpu.clone());
-            e.open(&format!("{}/test/media/{video}", env!("CARGO_MANIFEST_DIR")), 0.0);
-            let t = Instant::now();
-            loop {
-                if let Some(f) = e.now().frame {
-                    return (Renderer::new(gpu, h, (640, 360)).unwrap(), f, e);
-                }
-                assert!(t.elapsed().as_secs() < 20, "no frame");
-                std::thread::sleep(Duration::from_millis(5));
+            let path = format!("{}/test/media/{video}", env!("CARGO_MANIFEST_DIR"));
+            let mut picture = None;
+            if early {
+                e.open(&path, 0.0);
+                wait(
+                    "early picture",
+                    Box::new(|| {
+                        picture = e.take_early();
+                        picture.is_some()
+                    }),
+                );
+                e.set_gpu(gpu.clone());
+            } else {
+                e.set_gpu(gpu.clone());
+                e.open(&path, 0.0);
             }
+            let mut frame = None;
+            wait(
+                "frame",
+                Box::new(|| {
+                    frame = e.now().frame;
+                    frame.is_some()
+                }),
+            );
+            (Renderer::new(gpu, h, (640, 360)).unwrap(), frame.unwrap(), e, picture)
         }
     }
 
@@ -1192,6 +1295,41 @@ mod tests {
         }
         assert_eq!(f.shown, (320, 180));
         check(&r.capture(&f, 320, 180).unwrap(), 320, &BARS);
+    }
+
+    /// The picture painted before the graphics device is ready looks as Direct3D draws it, so
+    /// nothing changes when it takes over: every pixel within rounding, in each format and turned.
+    fn early_matches_direct3d(video: &str, size: (u32, u32)) -> Pixels {
+        let (r, f, (p, shown)) = stage_early(video);
+        assert_eq!((p.w, p.h, shown), (size.0, size.1, size), "{video}");
+        let d3d = r.capture(&f, size.0, size.1).unwrap();
+        let worst = p.data.iter().zip(&d3d).enumerate().filter(|(i, _)| i % 4 != 3).map(|(_, (a, b))| a.abs_diff(*b)).max().unwrap();
+        assert!(worst <= 3, "{video}: differs by up to {worst}");
+        p
+    }
+
+    #[test]
+    fn the_early_picture_matches_direct3d() {
+        check(&early_matches_direct3d("steps.mp4", (320, 180)).data, 320, &BARS);
+    }
+
+    #[test]
+    fn the_early_picture_matches_direct3d_in_10_bits_and_4_2_2_and_4_4_4() {
+        for v in ["steps-10bit.mp4", "steps-422.mp4", "steps-444.mp4"] {
+            early_matches_direct3d(v, (320, 180));
+        }
+    }
+
+    #[test]
+    fn the_early_picture_is_turned() {
+        check(&early_matches_direct3d("turned.mp4", (180, 320)).data, 180, &TURNED);
+    }
+
+    /// Once the graphics device is ready, Direct3D shows the first frame, so no picture is made.
+    #[test]
+    fn no_early_picture_once_the_graphics_device_is_ready() {
+        let (_, _, e) = stage("steps.mp4");
+        assert!(e.take_early().is_none());
     }
 
     #[test]
