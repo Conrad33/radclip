@@ -209,7 +209,9 @@ jobs:
           # the ffmpeg source archive, made on every build but only kept for releases: for a PR it
           # would just make the download bigger. Named to sort last, just above GitHub's own "Source
           # code" archives on the release page
-          out=$([ "$GITHUB_REF_TYPE" = tag ] && echo release || echo "$RUNNER_TEMP")
+          # (relative: tar takes the colon in a Windows path like D: for a remote machine's name)
+          out=$([ "$GITHUB_REF_TYPE" = tag ] && echo release || echo source-check)
+          mkdir -p "$out"
           # not "src": that's the app's own code
           mkdir sources
           tar -xJf artifacts/ffmpeg/radclip-ffmpeg-sources.tar.xz -C sources
