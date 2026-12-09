@@ -75,10 +75,10 @@ impl Soft {
                 sc.spawn(move || {
                     let (top, bottom) = (i * band, (i * band + rows.len() / (w * 4)).min(h));
                     for cp in prims {
-                        if let Primitive::Mesh(m) = &cp.primitive {
-                            if let Some(tex) = textures.get(&m.texture_id) {
-                                mesh(rows, w, (top, bottom), ppp, cp.clip_rect, m, tex);
-                            }
+                        if let Primitive::Mesh(m) = &cp.primitive
+                            && let Some(tex) = textures.get(&m.texture_id)
+                        {
+                            mesh(rows, w, (top, bottom), ppp, cp.clip_rect, m, tex);
                         }
                     }
                 });

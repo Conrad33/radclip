@@ -7,7 +7,7 @@ use super::menus;
 use super::style::*;
 use super::widgets::*;
 use crate::app::{App, Open, Req};
-use egui::{vec2, Id, Rect, Sense, Ui};
+use egui::{Id, Rect, Sense, Ui, vec2};
 
 fn all(app: &App) -> Rect {
     rect(0.0, 0.0, app.win.size.0, app.win.size.1)

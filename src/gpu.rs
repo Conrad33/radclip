@@ -1,13 +1,13 @@
 //! Direct3D: the device, video frames as textures, and drawing a frame into the window.
 
 use std::sync::{Arc, Mutex};
-use windows::core::{Interface, Result};
 use windows::Win32::Foundation::{HANDLE, HMODULE, HWND};
 use windows::Win32::Graphics::Direct3D::Fxc::D3DCompile;
 use windows::Win32::Graphics::Direct3D::*;
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::Win32::Graphics::Dxgi::*;
+use windows::core::{Interface, Result};
 
 #[derive(Clone)]
 pub struct Gpu {

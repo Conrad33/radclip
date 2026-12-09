@@ -1,6 +1,6 @@
 //! Settings kept between runs, in settings.json in the RadClip folder.
 
-use serde::{de::DeserializeOwned, Serialize};
+use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value};
 use std::path::PathBuf;
 

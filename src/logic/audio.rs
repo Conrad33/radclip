@@ -30,11 +30,7 @@ pub fn toggle_track(sel: &[usize], n: usize, on: bool) -> Vec<usize> {
 
 /// A track's name in the menu: "Track 2", or "Track 2 · mic" when it has a name.
 pub fn track_label(i: usize, name: &str) -> String {
-    if name.is_empty() {
-        format!("Track {}", i + 1)
-    } else {
-        format!("Track {} · {name}", i + 1)
-    }
+    if name.is_empty() { format!("Track {}", i + 1) } else { format!("Track {} · {name}", i + 1) }
 }
 
 /// What the menu's Audio row says: the track's name (or number) for one, "All" for all, else the numbers.
@@ -70,11 +66,7 @@ pub fn default_audio(tracks: &[TrackInfo], file: &str) -> Vec<usize> {
     }
     // otherwise the file's own default flags; if they don't single anything out, track 1
     let flagged: Vec<usize> = (0..n).filter(|i| tracks[*i].default == Some(true)).collect();
-    if flagged.is_empty() || flagged.len() == n {
-        vec![0]
-    } else {
-        flagged
-    }
+    if flagged.is_empty() || flagged.len() == n { vec![0] } else { flagged }
 }
 
 /// A track's extra name (its own, or game/mic for a `ShadowPlay` pair) and detail line.

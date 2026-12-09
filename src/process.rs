@@ -23,11 +23,7 @@ pub fn no_window(c: &mut Command) -> &mut Command {
 fn ffmpeg_path() -> PathBuf {
     let exe = if cfg!(windows) { "ffmpeg.exe" } else { "ffmpeg" };
     let local = std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf)).unwrap_or_default().join(exe);
-    if local.exists() {
-        local
-    } else {
-        PathBuf::from(exe)
-    }
+    if local.exists() { local } else { PathBuf::from(exe) }
 }
 
 /// An ffmpeg command.
@@ -56,8 +52,8 @@ pub fn track(child: &Child) {
     use std::os::windows::io::AsRawHandle;
     use std::sync::OnceLock;
     use windows_sys::Win32::System::JobObjects::{
-        AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation, SetInformationJobObject,
-        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+        JobObjectExtendedLimitInformation, SetInformationJobObject,
     };
     static JOB: OnceLock<usize> = OnceLock::new();
     let job = *JOB.get_or_init(|| {

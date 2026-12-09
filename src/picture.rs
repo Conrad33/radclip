@@ -1,9 +1,9 @@
 //! Pictures read from files (thumbnails, the seek bar's previews) and frames saved as PNG, with
 //! Windows' imaging component. They're made off the main thread and drawn by the interface.
 
-use windows::core::{Result, HSTRING};
 use windows::Win32::Graphics::Imaging::*;
-use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
+use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
+use windows::core::{HSTRING, Result};
 
 /// Decoded pixels (premultiplied BGRA), made off the main thread.
 pub struct Pixels {
@@ -40,7 +40,7 @@ pub fn load_image(path: &str) -> Result<Pixels> {
 
 /// The picture as a PNG file's bytes.
 pub fn png(p: &Pixels) -> Result<Vec<u8>> {
-    use windows::Win32::System::Com::{StructuredStorage::CreateStreamOnHGlobal, STATFLAG_NONAME, STATSTG, STREAM_SEEK_SET};
+    use windows::Win32::System::Com::{STATFLAG_NONAME, STATSTG, STREAM_SEEK_SET, StructuredStorage::CreateStreamOnHGlobal};
     // opaque 24-bit pixels
     let rgb: Vec<u8> = p.data.as_chunks::<4>().0.iter().flat_map(|x| [x[0], x[1], x[2]]).collect();
     // SAFETY: COM calls on objects made here; the stream is read back at its own length.

@@ -8,17 +8,16 @@
 use crate::actions::copied_until;
 use crate::app::{App, Fresh, Msg, Req};
 use crate::engine::Engine;
-use crate::exchange::{clipboard, clipboard_text, copy_file, copy_picture, drag_out, pick, save, Drop};
+use crate::exchange::{Drop, clipboard, clipboard_text, copy_file, copy_picture, drag_out, pick, save};
 use crate::gpu::{Frame, Gpu, Renderer};
 use crate::logic::{keys, player::fit_box};
-use crate::picture::{png, Pixels};
-use crate::ui::{key_of, Ui};
+use crate::picture::{Pixels, png};
+use crate::ui::{Ui, key_of};
 use crate::{recover, timing};
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicIsize, Ordering};
-use std::sync::{mpsc, Arc};
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
-use windows::core::{w, Result, BOOL, HSTRING, PCWSTR};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::Graphics::Dxgi::{DXGI_ERROR_DEVICE_REMOVED, DXGI_ERROR_DEVICE_RESET, DXGI_PRESENT};
@@ -33,6 +32,7 @@ use windows::Win32::UI::Controls::{MARGINS, WM_MOUSELEAVE};
 use windows::Win32::UI::HiDpi::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::core::{BOOL, HSTRING, PCWSTR, Result, w};
 
 const CLASS: PCWSTR = w!("RadClipWindow");
 const WAKE: u32 = WM_APP + 1;
@@ -268,20 +268,26 @@ pub fn client(hwnd: HWND) -> (u32, u32) {
     (r.right.max(0) as u32, r.bottom.max(0) as u32)
 }
 
-unsafe fn monitor(hwnd: HWND) -> MONITORINFO {
-    let mut m = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
-    let _ = GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &raw mut m);
-    m
+fn monitor(hwnd: HWND) -> MONITORINFO {
+    // SAFETY: mi lives through the call, with its size set.
+    unsafe {
+        let mut m = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        let _ = GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &raw mut m);
+        m
+    }
 }
 
 /// 1280×800 at the screen's scale, kept on the screen.
-unsafe fn first_size(hwnd: HWND, scale: f32) {
-    let a = monitor(hwnd).rcWork;
-    let mut r = RECT::default();
-    let _ = GetWindowRect(hwnd, &raw mut r);
-    let (w, h) = (((1280.0 * scale) as i32).min(a.right - a.left), ((800.0 * scale) as i32).min(a.bottom - a.top));
-    let (x, y) = (r.left.min(a.right - w).max(a.left), r.top.min(a.bottom - h).max(a.top));
-    let _ = SetWindowPos(hwnd, None, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+fn first_size(hwnd: HWND, scale: f32) {
+    // SAFETY: window calls on the window's thread.
+    unsafe {
+        let a = monitor(hwnd).rcWork;
+        let mut r = RECT::default();
+        let _ = GetWindowRect(hwnd, &raw mut r);
+        let (w, h) = (((1280.0 * scale) as i32).min(a.right - a.left), ((800.0 * scale) as i32).min(a.bottom - a.top));
+        let (x, y) = (r.left.min(a.right - w).max(a.left), r.top.min(a.bottom - h).max(a.top));
+        let _ = SetWindowPos(hwnd, None, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+    }
 }
 
 /// Does what's due and draws if something changed. Returns how long to sleep, in ms.
@@ -658,234 +664,241 @@ fn down_(k: VIRTUAL_KEY) -> bool {
 }
 
 unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
-    let done = LRESULT(0);
-    match msg {
-        WM_NCCALCSIZE if w.0 != 0 => {
-            // no title bar or borders: the app draws the whole window. Maximized windows hang over the
-            // screen's edges by the border's width.
-            if IsZoomed(hwnd).as_bool() && GetWindowLongW(hwnd, GWL_STYLE) as u32 & WS_THICKFRAME.0 != 0 {
-                let dpi = GetDpiForWindow(hwnd);
-                let b = GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
-                let (x, y) = (GetSystemMetricsForDpi(SM_CXSIZEFRAME, dpi) + b, GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi) + b);
-                let r = &mut (*(l.0 as *mut NCCALCSIZE_PARAMS)).rgrc[0];
-                (r.left, r.top, r.right, r.bottom) = (r.left + x, r.top + y, r.right - x, r.bottom - y);
-            }
-            return done;
-        }
-        WM_NCACTIVATE => return DefWindowProcW(hwnd, msg, w, LPARAM(-1)),
-        WM_NCPAINT if DwmIsCompositionEnabled().is_ok_and(|b| !b.as_bool()) => return done,
-        WM_ERASEBKGND => return LRESULT(1),
-        WM_PAINT => {
-            let _ = ValidateRect(Some(hwnd), None);
-            with(|h| h.app.dirty = true);
-            return done;
-        }
-        WM_GETMINMAXINFO => {
-            let k = GetDpiForWindow(hwnd).max(96) as i32;
-            (*(l.0 as *mut MINMAXINFO)).ptMinTrackSize = POINT { x: 480 * k / 96, y: 320 * k / 96 };
-            return done;
-        }
-        WM_DPICHANGED => {
-            let r = *(l.0 as *const RECT);
-            with(|h| h.scale = (w.0 & 0xffff) as f32 / 96.0);
-            let _ = SetWindowPos(hwnd, None, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
-            return done;
-        }
-        WM_SIZE => {
-            with(|h| {
-                h.app.win.maxed = w.0 as u32 == SIZE_MAXIMIZED;
-                if let Some(u) = &mut h.ui {
-                    u.close_menu();
+    // SAFETY: Windows calls this on the window's thread with the window's messages; the pointers in `l` are
+    // valid for the messages that carry them (WM_GETMINMAXINFO, WM_NCCALCSIZE, WM_COPYDATA).
+    unsafe {
+        let done = LRESULT(0);
+        match msg {
+            WM_NCCALCSIZE if w.0 != 0 => {
+                // no title bar or borders: the app draws the whole window. Maximized windows hang over the
+                // screen's edges by the border's width.
+                if IsZoomed(hwnd).as_bool() && GetWindowLongW(hwnd, GWL_STYLE) as u32 & WS_THICKFRAME.0 != 0 {
+                    let dpi = GetDpiForWindow(hwnd);
+                    let b = GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
+                    let (x, y) = (GetSystemMetricsForDpi(SM_CXSIZEFRAME, dpi) + b, GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi) + b);
+                    let r = &mut (*(l.0 as *mut NCCALCSIZE_PARAMS)).rgrc[0];
+                    (r.left, r.top, r.right, r.bottom) = (r.left + x, r.top + y, r.right - x, r.bottom - y);
                 }
-                h.app.dirty = true;
-            });
-            return done;
-        }
-        // Windows runs its own loop while the window is moved or a dialog is open: keep drawing from a timer
-        WM_ENTERSIZEMOVE => {
-            SetTimer(Some(hwnd), TIMER, 8, None);
-        }
-        WM_EXITSIZEMOVE => {
-            let _ = KillTimer(Some(hwnd), TIMER);
-        }
-        WM_TIMER if w.0 == TIMER => {
-            with(Host::frame);
-            return done;
-        }
-        WM_NCHITTEST => return LRESULT(with(|h| h.part(l)).unwrap_or(HTCLIENT) as isize),
-        WM_NCMOUSEMOVE => {
-            with(|h| {
-                let p = h.at_screen(l);
-                h.moved(p);
-            });
-        }
-        WM_NCMOUSELEAVE => {
-            with(|h| {
-                if !h.tracking {
-                    h.left();
-                }
-            });
-        }
-        WM_NCLBUTTONDOWN | WM_NCLBUTTONDBLCLK if w.0 as u32 == HTMAXBUTTON => return done,
-        WM_NCLBUTTONUP if w.0 as u32 == HTMAXBUTTON => {
-            with(|h| h.app.reqs.push(Req::ToggleMax));
-            requests();
-            return done;
-        }
-        WM_NCLBUTTONDOWN => {
-            with(|h| {
-                if let Some(u) = &mut h.ui {
-                    u.close_menu();
-                }
-                h.app.dirty = true;
-            });
-        }
-        WM_MOUSEMOVE => {
-            with(|h| {
-                if !h.tracking {
-                    let mut t = TRACKMOUSEEVENT {
-                        cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
-                        dwFlags: TME_LEAVE,
-                        hwndTrack: hwnd,
-                        dwHoverTime: 0,
-                    };
-                    h.tracking = TrackMouseEvent(&raw mut t).is_ok();
-                }
-                let p = h.at(l);
-                h.moved(p);
-            });
-            return done;
-        }
-        WM_MOUSELEAVE => {
-            with(|h| {
-                h.tracking = false;
-                h.left();
-            });
-            return done;
-        }
-        WM_SETCURSOR if l.0 as u32 & 0xffff == HTCLIENT => {
-            with(|h| set_cursor(h.cursor()));
-            return LRESULT(1);
-        }
-        WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
-            SetCapture(hwnd);
-            with(|h| h.press(l, egui::PointerButton::Primary, true));
-            return done;
-        }
-        WM_LBUTTONUP => {
-            with(|h| h.press(l, egui::PointerButton::Primary, false));
-            let _ = ReleaseCapture();
-            return done;
-        }
-        WM_RBUTTONDOWN | WM_RBUTTONDBLCLK | WM_RBUTTONUP => {
-            with(|h| h.press(l, egui::PointerButton::Secondary, msg != WM_RBUTTONUP));
-            return done;
-        }
-        WM_MOUSEWHEEL | WM_MOUSEHWHEEL => {
-            with(|h| {
-                if let Some(u) = &mut h.ui {
-                    let lines = f32::from((w.0 >> 16) as i16) / 120.0 * 3.0;
-                    u.wheel(if msg == WM_MOUSEHWHEEL { -lines } else { lines }, msg == WM_MOUSEHWHEEL);
-                }
-                h.app.dirty = true;
-            });
-            return done;
-        }
-        WM_KEYDOWN => {
-            let repeat = l.0 >> 30 & 1 == 1;
-            let used = with(|h| {
-                // the character message that follows this key belongs to it
-                if !repeat && h.ui.as_ref().is_none_or(|u| !u.typing()) {
-                    h.step_key = w.0 as u16;
-                }
-                h.key(VIRTUAL_KEY(w.0 as u16), repeat)
-            });
-            if used == Some(true) {
                 return done;
             }
-        }
-        WM_KEYUP => {
-            with(|h| h.key_up(VIRTUAL_KEY(w.0 as u16)));
-        }
-        WM_CHAR => {
-            with(|h| {
-                let u = w.0 as u16;
-                let c = match u {
-                    0xd800..=0xdbff => {
-                        h.high = u;
-                        return;
-                    }
-                    0xdc00..=0xdfff => char::decode_utf16([h.high, u]).next().and_then(std::result::Result::ok),
-                    _ => char::from_u32(u32::from(u)),
-                };
-                if let Some(c) = c.filter(|c| !c.is_control()) {
-                    h.typed(c, l.0 >> 30 & 1 == 1);
-                }
-            });
-            return done;
-        }
-        WM_KILLFOCUS | WM_CAPTURECHANGED if msg == WM_KILLFOCUS => {
-            with(|h| {
-                h.app.win.drag = None;
-                h.app.hold_end();
-                if let Some(u) = &mut h.ui {
-                    u.focus(false);
-                }
-                h.app.dirty = true;
-            });
-        }
-        WM_SETFOCUS => {
-            with(|h| {
-                if let Some(u) = &mut h.ui {
-                    u.focus(true);
-                }
-            });
-        }
-        WM_COPYDATA => {
-            let c = &*(l.0 as *const COPYDATASTRUCT);
-            if c.dwData == 1 && !c.lpData.is_null() {
-                let n = (c.cbData / 2) as usize;
-                let s = std::slice::from_raw_parts(c.lpData.cast::<u16>(), n);
-                let p = String::from_utf16_lossy(&s[..n.saturating_sub(1)]);
-                with(|h| h.app.post(Msg::Path(p)));
-                if IsIconic(hwnd).as_bool() {
-                    let _ = ShowWindow(hwnd, SW_RESTORE);
-                }
-                let _ = SetForegroundWindow(hwnd);
-                let _ = PostMessageW(Some(hwnd), WAKE, WPARAM(0), LPARAM(0));
+            WM_NCACTIVATE => return DefWindowProcW(hwnd, msg, w, LPARAM(-1)),
+            WM_NCPAINT if DwmIsCompositionEnabled().is_ok_and(|b| !b.as_bool()) => return done,
+            WM_ERASEBKGND => return LRESULT(1),
+            WM_PAINT => {
+                let _ = ValidateRect(Some(hwnd), None);
+                with(|h| h.app.dirty = true);
+                return done;
             }
-            return LRESULT(1);
+            WM_GETMINMAXINFO => {
+                let k = GetDpiForWindow(hwnd).max(96) as i32;
+                (*(l.0 as *mut MINMAXINFO)).ptMinTrackSize = POINT { x: 480 * k / 96, y: 320 * k / 96 };
+                return done;
+            }
+            WM_DPICHANGED => {
+                let r = *(l.0 as *const RECT);
+                with(|h| h.scale = (w.0 & 0xffff) as f32 / 96.0);
+                let _ = SetWindowPos(hwnd, None, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
+                return done;
+            }
+            WM_SIZE => {
+                with(|h| {
+                    h.app.win.maxed = w.0 as u32 == SIZE_MAXIMIZED;
+                    if let Some(u) = &mut h.ui {
+                        u.close_menu();
+                    }
+                    h.app.dirty = true;
+                });
+                return done;
+            }
+            // Windows runs its own loop while the window is moved or a dialog is open: keep drawing from a timer
+            WM_ENTERSIZEMOVE => {
+                SetTimer(Some(hwnd), TIMER, 8, None);
+            }
+            WM_EXITSIZEMOVE => {
+                let _ = KillTimer(Some(hwnd), TIMER);
+            }
+            WM_TIMER if w.0 == TIMER => {
+                with(Host::frame);
+                return done;
+            }
+            WM_NCHITTEST => return LRESULT(with(|h| h.part(l)).unwrap_or(HTCLIENT) as isize),
+            WM_NCMOUSEMOVE => {
+                with(|h| {
+                    let p = h.at_screen(l);
+                    h.moved(p);
+                });
+            }
+            WM_NCMOUSELEAVE => {
+                with(|h| {
+                    if !h.tracking {
+                        h.left();
+                    }
+                });
+            }
+            WM_NCLBUTTONDOWN | WM_NCLBUTTONDBLCLK if w.0 as u32 == HTMAXBUTTON => return done,
+            WM_NCLBUTTONUP if w.0 as u32 == HTMAXBUTTON => {
+                with(|h| h.app.reqs.push(Req::ToggleMax));
+                requests();
+                return done;
+            }
+            WM_NCLBUTTONDOWN => {
+                with(|h| {
+                    if let Some(u) = &mut h.ui {
+                        u.close_menu();
+                    }
+                    h.app.dirty = true;
+                });
+            }
+            WM_MOUSEMOVE => {
+                with(|h| {
+                    if !h.tracking {
+                        let mut t = TRACKMOUSEEVENT {
+                            cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                            dwFlags: TME_LEAVE,
+                            hwndTrack: hwnd,
+                            dwHoverTime: 0,
+                        };
+                        h.tracking = TrackMouseEvent(&raw mut t).is_ok();
+                    }
+                    let p = h.at(l);
+                    h.moved(p);
+                });
+                return done;
+            }
+            WM_MOUSELEAVE => {
+                with(|h| {
+                    h.tracking = false;
+                    h.left();
+                });
+                return done;
+            }
+            WM_SETCURSOR if l.0 as u32 & 0xffff == HTCLIENT => {
+                with(|h| set_cursor(h.cursor()));
+                return LRESULT(1);
+            }
+            WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
+                SetCapture(hwnd);
+                with(|h| h.press(l, egui::PointerButton::Primary, true));
+                return done;
+            }
+            WM_LBUTTONUP => {
+                with(|h| h.press(l, egui::PointerButton::Primary, false));
+                let _ = ReleaseCapture();
+                return done;
+            }
+            WM_RBUTTONDOWN | WM_RBUTTONDBLCLK | WM_RBUTTONUP => {
+                with(|h| h.press(l, egui::PointerButton::Secondary, msg != WM_RBUTTONUP));
+                return done;
+            }
+            WM_MOUSEWHEEL | WM_MOUSEHWHEEL => {
+                with(|h| {
+                    if let Some(u) = &mut h.ui {
+                        let lines = f32::from((w.0 >> 16) as i16) / 120.0 * 3.0;
+                        u.wheel(if msg == WM_MOUSEHWHEEL { -lines } else { lines }, msg == WM_MOUSEHWHEEL);
+                    }
+                    h.app.dirty = true;
+                });
+                return done;
+            }
+            WM_KEYDOWN => {
+                let repeat = l.0 >> 30 & 1 == 1;
+                let used = with(|h| {
+                    // the character message that follows this key belongs to it
+                    if !repeat && h.ui.as_ref().is_none_or(|u| !u.typing()) {
+                        h.step_key = w.0 as u16;
+                    }
+                    h.key(VIRTUAL_KEY(w.0 as u16), repeat)
+                });
+                if used == Some(true) {
+                    return done;
+                }
+            }
+            WM_KEYUP => {
+                with(|h| h.key_up(VIRTUAL_KEY(w.0 as u16)));
+            }
+            WM_CHAR => {
+                with(|h| {
+                    let u = w.0 as u16;
+                    let c = match u {
+                        0xd800..=0xdbff => {
+                            h.high = u;
+                            return;
+                        }
+                        0xdc00..=0xdfff => char::decode_utf16([h.high, u]).next().and_then(std::result::Result::ok),
+                        _ => char::from_u32(u32::from(u)),
+                    };
+                    if let Some(c) = c.filter(|c| !c.is_control()) {
+                        h.typed(c, l.0 >> 30 & 1 == 1);
+                    }
+                });
+                return done;
+            }
+            WM_KILLFOCUS | WM_CAPTURECHANGED if msg == WM_KILLFOCUS => {
+                with(|h| {
+                    h.app.win.drag = None;
+                    h.app.hold_end();
+                    if let Some(u) = &mut h.ui {
+                        u.focus(false);
+                    }
+                    h.app.dirty = true;
+                });
+            }
+            WM_SETFOCUS => {
+                with(|h| {
+                    if let Some(u) = &mut h.ui {
+                        u.focus(true);
+                    }
+                });
+            }
+            WM_COPYDATA => {
+                let c = &*(l.0 as *const COPYDATASTRUCT);
+                if c.dwData == 1 && !c.lpData.is_null() {
+                    let n = (c.cbData / 2) as usize;
+                    let s = std::slice::from_raw_parts(c.lpData.cast::<u16>(), n);
+                    let p = String::from_utf16_lossy(&s[..n.saturating_sub(1)]);
+                    with(|h| h.app.post(Msg::Path(p)));
+                    if IsIconic(hwnd).as_bool() {
+                        let _ = ShowWindow(hwnd, SW_RESTORE);
+                    }
+                    let _ = SetForegroundWindow(hwnd);
+                    let _ = PostMessageW(Some(hwnd), WAKE, WPARAM(0), LPARAM(0));
+                }
+                return LRESULT(1);
+            }
+            WM_DESTROY => {
+                WINDOW.store(0, Ordering::Relaxed);
+                let _ = RevokeDragDrop(hwnd);
+                PostQuitMessage(0);
+                return done;
+            }
+            WAKE => return done,
+            _ => {}
         }
-        WM_DESTROY => {
-            WINDOW.store(0, Ordering::Relaxed);
-            let _ = RevokeDragDrop(hwnd);
-            PostQuitMessage(0);
-            return done;
-        }
-        WAKE => return done,
-        _ => {}
+        DefWindowProcW(hwnd, msg, w, l)
     }
-    DefWindowProcW(hwnd, msg, w, l)
 }
 
 /// The pointer's shape, from the interface; none while the controls are hidden.
-unsafe fn set_cursor(c: Option<egui::CursorIcon>) {
-    use egui::CursorIcon as C;
-    let id = match c {
-        None | Some(C::None) => {
-            SetCursor(None);
-            return;
-        }
-        Some(C::PointingHand) => IDC_HAND,
-        Some(C::Text) => IDC_IBEAM,
-        Some(C::ResizeHorizontal | C::ResizeEast | C::ResizeWest | C::ResizeColumn) => IDC_SIZEWE,
-        Some(C::Grab | C::Grabbing | C::Move | C::AllScroll) => IDC_SIZEALL,
-        Some(C::NotAllowed | C::NoDrop) => IDC_NO,
-        Some(C::Wait) => IDC_WAIT,
-        Some(C::Progress) => IDC_APPSTARTING,
-        _ => IDC_ARROW,
-    };
-    SetCursor(LoadCursorW(None, id).ok());
+fn set_cursor(c: Option<egui::CursorIcon>) {
+    // SAFETY: loads one of Windows' own cursors.
+    unsafe {
+        use egui::CursorIcon as C;
+        let id = match c {
+            None | Some(C::None) => {
+                SetCursor(None);
+                return;
+            }
+            Some(C::PointingHand) => IDC_HAND,
+            Some(C::Text) => IDC_IBEAM,
+            Some(C::ResizeHorizontal | C::ResizeEast | C::ResizeWest | C::ResizeColumn) => IDC_SIZEWE,
+            Some(C::Grab | C::Grabbing | C::Move | C::AllScroll) => IDC_SIZEALL,
+            Some(C::NotAllowed | C::NoDrop) => IDC_NO,
+            Some(C::Wait) => IDC_WAIT,
+            Some(C::Progress) => IDC_APPSTARTING,
+            _ => IDC_ARROW,
+        };
+        SetCursor(LoadCursorW(None, id).ok());
+    }
 }
 
 impl Host {
@@ -903,117 +916,119 @@ impl Host {
 fn requests() {
     let Some((hwnd, reqs)) = with(|h| (h.hwnd, std::mem::take(&mut h.app.reqs))) else { return };
     for r in reqs {
-        // SAFETY: window, dialog and clipboard calls on the window's own thread.
-        unsafe { request(hwnd, r) };
+        request(hwnd, r);
     }
 }
 
-unsafe fn request(hwnd: HWND, r: Req) {
-    let say = |s: String| {
-        with(|h| h.app.say(s));
-    };
-    match r {
-        Req::Minimize => {
-            let _ = ShowWindow(hwnd, SW_MINIMIZE);
-        }
-        Req::ToggleMax => {
-            let _ = ShowWindow(hwnd, if IsZoomed(hwnd).as_bool() { SW_RESTORE } else { SW_MAXIMIZE });
-        }
-        Req::Close | Req::Quit => {
-            let _ = PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
-        }
-        Req::Fullscreen(on) => {
-            let Some((style, to)) = with(|h| h.fullscreen(on)) else { return };
-            SetWindowLongW(hwnd, GWL_STYLE, (style | WS_VISIBLE).0 as i32);
-            if let Some(r) = to {
-                let _ = SetWindowPos(hwnd, Some(HWND_TOP), r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_FRAMECHANGED);
-            } else if let Some(p) = with(|h| h.placed) {
-                let _ = SetWindowPlacement(hwnd, &raw const p);
-                let _ = SetWindowPos(hwnd, None, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER);
+fn request(hwnd: HWND, r: Req) {
+    // SAFETY: window, dialog and clipboard calls on the window's own thread.
+    unsafe {
+        let say = |s: String| {
+            with(|h| h.app.say(s));
+        };
+        match r {
+            Req::Minimize => {
+                let _ = ShowWindow(hwnd, SW_MINIMIZE);
             }
-        }
-        Req::OnTop(on) => {
-            let z = if on { HWND_TOPMOST } else { HWND_NOTOPMOST };
-            let _ = SetWindowPos(hwnd, Some(z), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-        }
-        Req::Title(s) => {
-            let _ = SetWindowTextW(hwnd, &HSTRING::from(format!("{s} - RadClip")));
-        }
-        Req::PickFile | Req::PickFolder => {
-            if let Some(p) = pick(hwnd, matches!(r, Req::PickFolder)) {
-                with(|h| h.app.open_path(&p));
+            Req::ToggleMax => {
+                let _ = ShowWindow(hwnd, if IsZoomed(hwnd).as_bool() { SW_RESTORE } else { SW_MAXIMIZE });
             }
-        }
-        Req::SaveClip { from, to, gif } => {
-            let kind = if gif { (w!("GIF"), w!("*.gif"), w!("gif")) } else { (w!("MP4 video"), w!("*.mp4"), w!("mp4")) };
-            if let Some(p) = save(hwnd, w!("Save clip"), &to, kind) {
-                with(|h| h.app.clip_saved(&from, p));
+            Req::Close | Req::Quit => {
+                let _ = PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
             }
-        }
-        Req::SaveFrame { to } => {
-            // the frame on screen now, whatever plays while the dialog is open
-            let px = with(|h| h.pixels(0, 0));
-            let Some(p) = save(hwnd, w!("Save frame"), &to, (w!("PNG image"), w!("*.png"), w!("png"))) else { return };
-            match px.map(|x| x.and_then(|x| png(&x))) {
-                Some(Ok(d)) => say(std::fs::write(p, d).map_or_else(|e| format!("Couldn't save: {e}"), |()| "Frame saved".into())),
-                _ => say("Couldn't capture the frame".into()),
-            }
-        }
-        Req::CopyFrame => {
-            let ok = with(|h| h.pixels(0, 0)).is_some_and(|x| x.is_ok_and(|x| copy_picture(hwnd, &x).is_ok()));
-            say(if ok { "Frame copied" } else { "Couldn't copy the frame" }.into());
-        }
-        Req::CopyText(s, tell) => {
-            let t: Vec<u8> = wide(&s).iter().flat_map(|c| c.to_le_bytes()).collect();
-            let ok = clipboard(hwnd, &[(CF_UNICODETEXT.0.into(), t)]).is_ok();
-            with(|h| {
-                if ok && h.app.about.diag {
-                    h.app.about.copied = Some(copied_until());
+            Req::Fullscreen(on) => {
+                let Some((style, to)) = with(|h| h.fullscreen(on)) else { return };
+                SetWindowLongW(hwnd, GWL_STYLE, (style | WS_VISIBLE).0 as i32);
+                if let Some(r) = to {
+                    let _ = SetWindowPos(hwnd, Some(HWND_TOP), r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_FRAMECHANGED);
+                } else if let Some(p) = with(|h| h.placed) {
+                    let _ = SetWindowPlacement(hwnd, &raw const p);
+                    let _ = SetWindowPos(hwnd, None, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER);
                 }
-            });
-            if tell || !ok {
-                say(if ok { "Copied" } else { "Couldn't copy" }.into());
             }
-        }
-        Req::CopyFile(p) => {
-            let ok = copy_file(hwnd, &p).is_ok();
-            let clip = with(|h| h.app.clip.done && h.app.clip.last.as_ref().is_some_and(|c| c.path == p)).unwrap_or(false);
-            if ok && clip {
-                with(|h| h.app.clip.copied = Some(copied_until()));
-            } else {
-                say(if ok { "Copied" } else { "Couldn't copy the file" }.into());
+            Req::OnTop(on) => {
+                let z = if on { HWND_TOPMOST } else { HWND_NOTOPMOST };
+                let _ = SetWindowPos(hwnd, Some(z), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
             }
-        }
-        Req::PasteInto => {
-            if let Some(s) = clipboard_text(hwnd) {
+            Req::Title(s) => {
+                let _ = SetWindowTextW(hwnd, &HSTRING::from(format!("{s} - RadClip")));
+            }
+            Req::PickFile | Req::PickFolder => {
+                if let Some(p) = pick(hwnd, matches!(r, Req::PickFolder)) {
+                    with(|h| h.app.open_path(&p));
+                }
+            }
+            Req::SaveClip { from, to, gif } => {
+                let kind = if gif { (w!("GIF"), w!("*.gif"), w!("gif")) } else { (w!("MP4 video"), w!("*.mp4"), w!("mp4")) };
+                if let Some(p) = save(hwnd, w!("Save clip"), &to, kind) {
+                    with(|h| h.app.clip_saved(&from, p));
+                }
+            }
+            Req::SaveFrame { to } => {
+                // the frame on screen now, whatever plays while the dialog is open
+                let px = with(|h| h.pixels(0, 0));
+                let Some(p) = save(hwnd, w!("Save frame"), &to, (w!("PNG image"), w!("*.png"), w!("png"))) else { return };
+                match px.map(|x| x.and_then(|x| png(&x))) {
+                    Some(Ok(d)) => say(std::fs::write(p, d).map_or_else(|e| format!("Couldn't save: {e}"), |()| "Frame saved".into())),
+                    _ => say("Couldn't capture the frame".into()),
+                }
+            }
+            Req::CopyFrame => {
+                let ok = with(|h| h.pixels(0, 0)).is_some_and(|x| x.is_ok_and(|x| copy_picture(hwnd, &x).is_ok()));
+                say(if ok { "Frame copied" } else { "Couldn't copy the frame" }.into());
+            }
+            Req::CopyText(s, tell) => {
+                let t: Vec<u8> = wide(&s).iter().flat_map(|c| c.to_le_bytes()).collect();
+                let ok = clipboard(hwnd, &[(CF_UNICODETEXT.0.into(), t)]).is_ok();
                 with(|h| {
-                    if let Some(u) = &mut h.ui {
-                        u.paste(s);
+                    if ok && h.app.about.diag {
+                        h.app.about.copied = Some(copied_until());
+                    }
+                });
+                if tell || !ok {
+                    say(if ok { "Copied" } else { "Couldn't copy" }.into());
+                }
+            }
+            Req::CopyFile(p) => {
+                let ok = copy_file(hwnd, &p).is_ok();
+                let clip = with(|h| h.app.clip.done && h.app.clip.last.as_ref().is_some_and(|c| c.path == p)).unwrap_or(false);
+                if ok && clip {
+                    with(|h| h.app.clip.copied = Some(copied_until()));
+                } else {
+                    say(if ok { "Copied" } else { "Couldn't copy the file" }.into());
+                }
+            }
+            Req::PasteInto => {
+                if let Some(s) = clipboard_text(hwnd) {
+                    with(|h| {
+                        if let Some(u) = &mut h.ui {
+                            u.paste(s);
+                        }
+                    });
+                }
+            }
+            Req::DragClip(path) => {
+                let still = with(|h| h.app.clip.still_px.as_ref().map(|p| Pixels { w: p.w, h: p.h, data: p.data.clone() })).flatten();
+                if drag_out(hwnd, &path, still.as_ref()).is_err() {
+                    say("Couldn't drag the clip".into());
+                }
+                // Windows kept the button's release for the drop: the interface hasn't seen it
+                with(|h| {
+                    if let (Some(u), Some(m)) = (&mut h.ui, h.mouse) {
+                        u.button(m.0, m.1, egui::PointerButton::Primary, false);
+                    }
+                });
+            }
+            Req::Still => {
+                with(|h| {
+                    if let Ok(p) = h.pixels(192, 108) {
+                        h.app.fresh.push((Fresh::Still, p));
                     }
                 });
             }
         }
-        Req::DragClip(path) => {
-            let still = with(|h| h.app.clip.still_px.as_ref().map(|p| Pixels { w: p.w, h: p.h, data: p.data.clone() })).flatten();
-            if drag_out(hwnd, &path, still.as_ref()).is_err() {
-                say("Couldn't drag the clip".into());
-            }
-            // Windows kept the button's release for the drop: the interface hasn't seen it
-            with(|h| {
-                if let (Some(u), Some(m)) = (&mut h.ui, h.mouse) {
-                    u.button(m.0, m.1, egui::PointerButton::Primary, false);
-                }
-            });
-        }
-        Req::Still => {
-            with(|h| {
-                if let Ok(p) = h.pixels(192, 108) {
-                    h.app.fresh.push((Fresh::Still, p));
-                }
-            });
-        }
+        with(|h| h.app.dirty = true);
     }
-    with(|h| h.app.dirty = true);
 }
 
 #[cfg(test)]
@@ -1021,7 +1036,7 @@ mod tests {
     use super::*;
     use crate::engine::Early;
     use windows::Win32::Graphics::Direct3D11::ID3D11Texture2D;
-    use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
+    use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
 
     /// A renderer on a hidden window, and a test video's first frame and its engine.
     fn stage(video: &str) -> (Renderer, Arc<Frame>, Engine) {

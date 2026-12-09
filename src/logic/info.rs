@@ -20,11 +20,7 @@ pub fn container_name(container: &str, file: &str) -> String {
 
 /// What muxed the file: OBS for any OBS build.
 pub fn muxed_by(app: &str) -> &str {
-    if app.to_lowercase().contains("obs") {
-        "OBS"
-    } else {
-        app
-    }
+    if app.to_lowercase().contains("obs") { "OBS" } else { app }
 }
 
 pub struct Tiles<'a> {

@@ -4,8 +4,8 @@ use super::icons::{self, Icon};
 use super::style::*;
 use egui::epaint::{RectShape, Shadow};
 use egui::{
-    pos2, vec2, Color32, CornerRadius, Id, Painter, Rect, RectAlign, Response, Role, Sense, Shape, Stroke, StrokeKind, TextureId, Ui,
-    WidgetInfo,
+    Color32, CornerRadius, Id, Painter, Rect, RectAlign, Response, Role, Sense, Shape, Stroke, StrokeKind, TextureId, Ui, WidgetInfo, pos2,
+    vec2,
 };
 
 /// A tooltip and the key that does the same.

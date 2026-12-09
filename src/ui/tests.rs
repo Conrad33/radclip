@@ -8,8 +8,8 @@ use crate::engine::Engine;
 use crate::gpu::Gpu;
 use crate::logic::keys::Action;
 use egui::accesskit::Role;
-use egui_kittest::kittest::Queryable;
 use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 

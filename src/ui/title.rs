@@ -1,12 +1,12 @@
 //! The title bar: the video's name, the build badge, Update available, the always on top pin, and the window buttons.
 
+use super::Chrome;
 use super::icons;
 use super::style::*;
 use super::widgets::*;
-use super::Chrome;
 use crate::about::Kind;
 use crate::app::{App, Req};
-use egui::{pos2, vec2, Id, Rect, Role, Sense, Ui, WidgetInfo};
+use egui::{Id, Rect, Role, Sense, Ui, WidgetInfo, pos2, vec2};
 
 /// Draws the title bar at `alpha`; returns where its parts are.
 pub fn draw(ui: &mut Ui, app: &mut App, alpha: f32) -> Chrome {

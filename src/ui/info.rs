@@ -5,7 +5,7 @@ use super::style::*;
 use super::widgets::*;
 use crate::app::{App, Open};
 use crate::logic::{frames as lfr, info as li};
-use egui::{vec2, Ui};
+use egui::{Ui, vec2};
 use std::time::Duration;
 
 pub fn draw(ui: &mut Ui, app: &mut App) {
@@ -106,10 +106,10 @@ pub fn draw(ui: &mut Ui, app: &mut App) {
 
 /// A file's date in the user's format: "Dec 8, 11:41 AM", with the year for `full`.
 pub fn when(ms: f64, full: bool) -> String {
-    use windows::core::w;
     use windows::Win32::Foundation::{FILETIME, SYSTEMTIME};
-    use windows::Win32::Globalization::{GetDateFormatEx, GetTimeFormatEx, ENUM_DATE_FORMATS_FLAGS, TIME_NOSECONDS};
+    use windows::Win32::Globalization::{ENUM_DATE_FORMATS_FLAGS, GetDateFormatEx, GetTimeFormatEx, TIME_NOSECONDS};
     use windows::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
+    use windows::core::w;
     let t = ((ms + 11_644_473_600_000.0) * 1e4) as u64;
     let f = FILETIME { dwLowDateTime: t as u32, dwHighDateTime: (t >> 32) as u32 };
     let (mut u, mut l) = (SYSTEMTIME::default(), SYSTEMTIME::default());

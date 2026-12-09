@@ -14,8 +14,8 @@ const SHADERS: [(&str, &str, &str); 6] = [
 
 #[cfg(windows)]
 fn compile(src: &[u8], entry: &str, target: &str) -> Vec<u8> {
+    use windows::Win32::Graphics::Direct3D::Fxc::{D3DCOMPILE_OPTIMIZATION_LEVEL3, D3DCompile};
     use windows::core::PCSTR;
-    use windows::Win32::Graphics::Direct3D::Fxc::{D3DCompile, D3DCOMPILE_OPTIMIZATION_LEVEL3};
     let (e, t) = (format!("{entry}\0"), format!("{target}\0"));
     let (mut code, mut err) = (None, None);
     // SAFETY: the source and names outlive the call, and the blobs are read within their own size.

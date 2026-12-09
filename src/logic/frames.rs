@@ -11,11 +11,7 @@ pub fn median(a: &[f64]) -> f64 {
 /// the file and the player doesn't land on the frame before.
 pub fn frame_at(ft: &[f64], t: f64) -> usize {
     let lo = ft.partition_point(|x| *x <= t).saturating_sub(1);
-    if lo + 1 < ft.len() && ft[lo + 1] - t < (ft[lo + 1] - ft[lo]) / 2.0 {
-        lo + 1
-    } else {
-        lo
-    }
+    if lo + 1 < ft.len() && ft[lo + 1] - t < (ft[lo + 1] - ft[lo]) / 2.0 { lo + 1 } else { lo }
 }
 
 fn gaps(ft: &[f64]) -> Vec<f64> {

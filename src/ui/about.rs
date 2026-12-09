@@ -1,15 +1,15 @@
 //! About (version, updates, settings, links) and Diagnostics, over a dimmed window.
 
+use super::Chrome;
 use super::icons;
 use super::style::*;
 use super::title;
 use super::widgets::*;
-use super::Chrome;
 use crate::about::Kind;
 use crate::app::App;
 use crate::logic::{clip as lc, format as lf};
 use crate::report::Consent;
-use egui::{pos2, vec2, Id, Rect, Role, Sense, Ui, WidgetInfo};
+use egui::{Id, Rect, Role, Sense, Ui, WidgetInfo, pos2, vec2};
 
 pub fn draw(ui: &mut Ui, app: &mut App) -> Chrome {
     let (w, h) = app.win.size;
@@ -217,11 +217,7 @@ fn diag(ui: &mut Ui, app: &mut App, pw: f32, iw: f32) {
     });
     lines.push(Line::Cache(note));
     let tall = |s: &str, f: egui::FontId, rows: usize, lead: f32| {
-        if s.is_empty() {
-            0.0
-        } else {
-            para_height(&ctx, s, iw - 18.0, f, rows, lead) + 3.0
-        }
+        if s.is_empty() { 0.0 } else { para_height(&ctx, s, iw - 18.0, f, rows, lead) + 3.0 }
     };
     let heights: Vec<f32> = lines
         .iter()

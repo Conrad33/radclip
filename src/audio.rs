@@ -6,12 +6,12 @@ use crate::stretch::{Sample, Stretch};
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
-use windows::core::{Result, GUID};
 use windows::Win32::Foundation::{CloseHandle, HANDLE};
 use windows::Win32::Media::Audio::*;
 use windows::Win32::Media::Multimedia::WAVE_FORMAT_IEEE_FLOAT;
 use windows::Win32::System::Com::*;
 use windows::Win32::System::Threading::*;
+use windows::core::{GUID, Result};
 
 pub const RATE: u32 = 48_000;
 /// Sound needed before playback starts after a seek.
@@ -37,7 +37,7 @@ struct Mix {
     /// the next sample number to play
     pos: i64,
     /// goes up with every seek, so the device's old sound is dropped
-    gen: u32,
+    epoch: u32,
     eof: bool,
     playing: bool,
     /// waiting for the first frame after a seek, or for a slow decoder
@@ -97,7 +97,7 @@ impl Audio {
             tracks: vec![],
             on: vec![],
             pos: 0,
-            gen: 0,
+            epoch: 0,
             eof: false,
             playing: false,
             hold: true,
@@ -121,7 +121,7 @@ impl Audio {
         m.pos = (t * f64::from(RATE)).round() as i64;
         let end = m.pos;
         m.tracks = (0..tracks).map(|_| Track { buf: VecDeque::new(), end }).collect();
-        m.gen = m.gen.wrapping_add(1);
+        m.epoch = m.epoch.wrapping_add(1);
         m.eof = false;
         m.hold = true;
         m.set_clock(t, false);
@@ -209,8 +209,7 @@ impl Audio {
             let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         }
         while !self.lock().quit {
-            // SAFETY: as above.
-            if unsafe { self.device() }.is_err() {
+            if self.device().is_err() {
                 self.without_device();
             }
         }
@@ -240,138 +239,141 @@ impl Audio {
         }
     }
 
-    unsafe fn device(&self) -> Result<()> {
-        let devices: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
-        let id = |d: &IMMDevice| {
-            d.GetId().map(|p| {
-                let s = p.to_string().unwrap_or_default();
-                CoTaskMemFree(Some(p.0.cast()));
-                s
-            })
-        };
-        let dev = devices.GetDefaultAudioEndpoint(eRender, eConsole)?;
-        let dev_id = id(&dev)?;
-        let client: IAudioClient = dev.Activate(CLSCTX_ALL, None)?;
-        let f = WAVEFORMATEX {
-            wFormatTag: WAVE_FORMAT_IEEE_FLOAT as u16,
-            nChannels: 2,
-            nSamplesPerSec: RATE,
-            nAvgBytesPerSec: RATE * 8,
-            nBlockAlign: 8,
-            wBitsPerSample: 32,
-            cbSize: 0,
-        };
-        let flags = AUDCLNT_STREAMFLAGS_EVENTCALLBACK | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
-        client.Initialize(AUDCLNT_SHAREMODE_SHARED, flags, 1_000_000, 0, &raw const f, None::<*const GUID>)?;
-        let event = Event(CreateEventW(None, false, false, None)?);
-        client.SetEventHandle(event.0)?;
-        let size = client.GetBufferSize()?;
-        let out: IAudioRenderClient = client.GetService()?;
-        let clock: IAudioClock = client.GetService()?;
-        let freq = clock.GetFrequency()?.max(1) as f64;
-        let mut task = 0;
-        let _ = AvSetMmThreadCharacteristicsW(windows::core::w!("Pro Audio"), &raw mut task);
+    fn device(&self) -> Result<()> {
+        // SAFETY: COM and WASAPI calls on objects made here, on this thread.
+        unsafe {
+            let devices: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+            let id = |d: &IMMDevice| {
+                d.GetId().map(|p| {
+                    let s = p.to_string().unwrap_or_default();
+                    CoTaskMemFree(Some(p.0.cast()));
+                    s
+                })
+            };
+            let dev = devices.GetDefaultAudioEndpoint(eRender, eConsole)?;
+            let dev_id = id(&dev)?;
+            let client: IAudioClient = dev.Activate(CLSCTX_ALL, None)?;
+            let f = WAVEFORMATEX {
+                wFormatTag: WAVE_FORMAT_IEEE_FLOAT as u16,
+                nChannels: 2,
+                nSamplesPerSec: RATE,
+                nAvgBytesPerSec: RATE * 8,
+                nBlockAlign: 8,
+                wBitsPerSample: 32,
+                cbSize: 0,
+            };
+            let flags = AUDCLNT_STREAMFLAGS_EVENTCALLBACK | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
+            client.Initialize(AUDCLNT_SHAREMODE_SHARED, flags, 1_000_000, 0, &raw const f, None::<*const GUID>)?;
+            let event = Event(CreateEventW(None, false, false, None)?);
+            client.SetEventHandle(event.0)?;
+            let size = client.GetBufferSize()?;
+            let out: IAudioRenderClient = client.GetService()?;
+            let clock: IAudioClock = client.GetService()?;
+            let freq = clock.GetFrequency()?.max(1) as f64;
+            let mut task = 0;
+            let _ = AvSetMmThreadCharacteristicsW(windows::core::w!("Pro Audio"), &raw mut task);
 
-        let (mut gen, mut started, mut written) = (self.lock().gen, false, 0u64);
-        let mut stretch = Stretch::default();
-        let mut stretching = false;
-        let mut spare: Vec<Sample> = vec![];
-        let mut gain = 0.0f32;
-        let mut checked = Instant::now();
-        loop {
-            WaitForSingleObject(event.0, if started { 100 } else { 5 });
-            if checked.elapsed() > Duration::from_secs(1) {
-                checked = Instant::now();
-                // the default device changed: start over on the new one
-                if id(&devices.GetDefaultAudioEndpoint(eRender, eConsole)?)? != dev_id {
-                    let mut m = self.lock();
-                    let t = m.now();
-                    m.set_clock(t, false);
-                    drop(m);
+            let (mut epoch, mut started, mut written) = (self.lock().epoch, false, 0u64);
+            let mut stretch = Stretch::default();
+            let mut stretching = false;
+            let mut spare: Vec<Sample> = vec![];
+            let mut gain = 0.0f32;
+            let mut checked = Instant::now();
+            loop {
+                WaitForSingleObject(event.0, if started { 100 } else { 5 });
+                if checked.elapsed() > Duration::from_secs(1) {
+                    checked = Instant::now();
+                    // the default device changed: start over on the new one
+                    if id(&devices.GetDefaultAudioEndpoint(eRender, eConsole)?)? != dev_id {
+                        let mut m = self.lock();
+                        let t = m.now();
+                        m.set_clock(t, false);
+                        drop(m);
+                        let _ = client.Stop();
+                        return Ok(());
+                    }
+                }
+                let mut m = self.lock();
+                if m.quit {
                     let _ = client.Stop();
                     return Ok(());
                 }
-            }
-            let mut m = self.lock();
-            if m.quit {
-                let _ = client.Stop();
-                return Ok(());
-            }
-            if m.gen != gen {
-                gen = m.gen;
-                if started {
-                    client.Stop()?;
-                    started = false;
-                }
-                client.Reset()?;
-                written = 0;
-                stretch.reset();
-                spare.clear();
-                gain = 0.0;
-            }
-            let run = m.playing && !m.hold && (started || m.eof || written > 0 || m.ready() >= START);
-            if !run {
-                if started {
-                    client.Stop()?;
-                    started = false;
-                    let t = m.now();
-                    m.set_clock(t, false);
-                }
-                continue;
-            }
-            let room = size - client.GetCurrentPadding()?;
-            if room > 0 {
-                let rate = m.rate;
-                if (rate != 1.0) != stretching {
-                    stretching = rate != 1.0;
+                if m.epoch != epoch {
+                    epoch = m.epoch;
+                    if started {
+                        client.Stop()?;
+                        started = false;
+                    }
+                    client.Reset()?;
+                    written = 0;
                     stretch.reset();
+                    spare.clear();
+                    gain = 0.0;
                 }
-                while spare.len() < room as usize {
-                    if stretching {
-                        let before = spare.len();
-                        if !m.eof && m.ready() < 4800 {
-                            break;
-                        }
-                        stretch.hop(rate, &mut spare, |n, v| m.pull(n, v));
-                        if spare.len() == before {
-                            break;
-                        }
-                    } else {
-                        let (n, before) = (room as usize - spare.len(), spare.len());
-                        m.pull(n, &mut spare);
-                        if spare.len() - before < n {
-                            break;
+                let run = m.playing && !m.hold && (started || m.eof || written > 0 || m.ready() >= START);
+                if !run {
+                    if started {
+                        client.Stop()?;
+                        started = false;
+                        let t = m.now();
+                        m.set_clock(t, false);
+                    }
+                    continue;
+                }
+                let room = size - client.GetCurrentPadding()?;
+                if room > 0 {
+                    let rate = m.rate;
+                    if (rate != 1.0) != stretching {
+                        stretching = rate != 1.0;
+                        stretch.reset();
+                    }
+                    while spare.len() < room as usize {
+                        if stretching {
+                            let before = spare.len();
+                            if !m.eof && m.ready() < 4800 {
+                                break;
+                            }
+                            stretch.hop(rate, &mut spare, |n, v| m.pull(n, v));
+                            if spare.len() == before {
+                                break;
+                            }
+                        } else {
+                            let (n, before) = (room as usize - spare.len(), spare.len());
+                            m.pull(n, &mut spare);
+                            if spare.len() - before < n {
+                                break;
+                            }
                         }
                     }
-                }
-                let n = spare.len().min(room as usize);
-                if n > 0 {
-                    let p = out.GetBuffer(n as u32)?.cast::<Sample>();
-                    // volume changes fade over a few milliseconds, so they never click
-                    for (i, s) in spare.drain(..n).enumerate() {
-                        gain += (m.volume - gain) * 0.005;
-                        *p.add(i) = s.map(|x| (x * gain).clamp(-1.0, 1.0));
+                    let n = spare.len().min(room as usize);
+                    if n > 0 {
+                        let p = out.GetBuffer(n as u32)?.cast::<Sample>();
+                        // volume changes fade over a few milliseconds, so they never click
+                        for (i, s) in spare.drain(..n).enumerate() {
+                            gain += (m.volume - gain) * 0.005;
+                            *p.add(i) = s.map(|x| (x * gain).clamp(-1.0, 1.0));
+                        }
+                        out.ReleaseBuffer(n as u32, 0)?;
+                        written += n as u64;
                     }
-                    out.ReleaseBuffer(n as u32, 0)?;
-                    written += n as u64;
                 }
-            }
-            if !started {
-                client.Start()?;
-                started = true;
+                if !started {
+                    client.Start()?;
+                    started = true;
+                    let t = m.now();
+                    m.set_clock(t, true);
+                    continue;
+                }
+                // what's being heard: everything taken so far, less what's still on its way out
+                let mut played = 0u64;
+                clock.GetPosition(&raw mut played, None)?;
+                let waiting = (written as f64 - played as f64 / freq * f64::from(RATE)).max(0.0) + spare.len() as f64;
+                let held = if stretching { stretch.held() } else { 0.0 };
+                let heard = (m.pos as f64 - held - waiting * m.rate) / f64::from(RATE);
                 let t = m.now();
-                m.set_clock(t, true);
-                continue;
+                let err = heard - t;
+                m.set_clock(if err.abs() > 0.08 { heard } else { t + err * 0.08 }, true);
             }
-            // what's being heard: everything taken so far, less what's still on its way out
-            let mut played = 0u64;
-            clock.GetPosition(&raw mut played, None)?;
-            let waiting = (written as f64 - played as f64 / freq * f64::from(RATE)).max(0.0) + spare.len() as f64;
-            let held = if stretching { stretch.held() } else { 0.0 };
-            let heard = (m.pos as f64 - held - waiting * m.rate) / f64::from(RATE);
-            let t = m.now();
-            let err = heard - t;
-            m.set_clock(if err.abs() > 0.08 { heard } else { t + err * 0.08 }, true);
         }
     }
 }
@@ -396,7 +398,7 @@ mod tests {
             tracks: vec![],
             on: vec![],
             pos: 0,
-            gen: 0,
+            epoch: 0,
             eof: false,
             playing: true,
             hold: false,

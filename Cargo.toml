@@ -1,7 +1,7 @@
 [package]
 name = "radclip"
 version = "1.0.5"
-edition = "2021"
+edition = "2024"
 license = "MIT"
 publish = false
 
@@ -36,9 +36,6 @@ windows = { version = "0.62", features = ["Win32_Graphics_Direct3D", "Win32_Grap
 
 [build-dependencies]
 embed-resource = "3"
-
-[lints.rust]
-unsafe_op_in_unsafe_fn = "allow"
 
 [lints.clippy]
 pedantic = { level = "warn", priority = -1 }

@@ -8,7 +8,7 @@ use crate::app::{App, Open};
 use crate::clip::Format;
 use crate::logic::{audio as la, clip as lc, format as lf};
 use crate::probe::TrackInfo;
-use egui::{pos2, vec2, Id, Rect, Role, Sense, Ui, WidgetInfo};
+use egui::{Id, Rect, Role, Sense, Ui, WidgetInfo, pos2, vec2};
 
 pub fn draw(ui: &mut Ui, app: &mut App) {
     let (w, h) = app.win.size;
