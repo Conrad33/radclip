@@ -1,3 +1,4 @@
+# shellcheck shell=bash disable=SC2034,SC2054  # read by the scripts that source it; the commas are ffmpeg lists
 # The ffmpeg components RadClip uses, for build-ffmpeg.sh. A component left out shows in the tests that
 # run the built ffmpeg.exe (Build's exports job: every export, thumbnails and frame times in each
 # format, and the encoders). Platform flags (target, threads) stay in build-ffmpeg.sh.

@@ -14,8 +14,8 @@
   "customManagers": [
     {
       "customType": "regex",
-      "description": "What the build scripts build (tools/versions.sh), and the Inno Setup the Build workflow installs",
-      "managerFilePatterns": ["/^tools/versions\\.sh$/", "/^\\.github/workflows/build\\.yml$/"],
+      "description": "What the build scripts build (tools/versions.sh), and the tools the workflows install (Inno Setup, actionlint)",
+      "managerFilePatterns": ["/^tools/versions\\.sh$/", "/^\\.github/workflows/(build|ci)\\.yml$/"],
       "matchStrings": [
         "# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)(?: registryUrl=(?<registryUrl>\\S+))?(?: versioning=(?<versioning>\\S+))?\\s*\\n\\s*[A-Za-z0-9_]+(?:=|: ) *(?<currentValue>\\S+)"
       ]
