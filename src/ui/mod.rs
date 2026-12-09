@@ -59,6 +59,14 @@ impl Prepared {
     }
 }
 
+impl Drop for Prepared {
+    /// Dropped without a graphics device to take its textures (a test, or the device failing): egui
+    /// checks, in debug builds, that none are lost by mistake.
+    fn drop(&mut self) {
+        self.delta.clear();
+    }
+}
+
 /// A frame's input for egui: the window, `size` pixels at `scale`, the time since `t0` and `events`.
 fn raw_input(size: (u32, u32), scale: f32, t0: Instant, events: Vec<Event>) -> egui::RawInput {
     let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(size.0 as f32, size.1 as f32) / scale);
@@ -105,7 +113,8 @@ impl Ui {
 
     /// The interface, from `prepared` if it was made while the device was starting.
     pub fn new(dev: &ID3D11Device, prepared: Option<Prepared>) -> Result<Self> {
-        let Prepared { ctx, delta, t0, .. } = prepared.unwrap_or_else(Self::prepare);
+        let mut p = prepared.unwrap_or_else(Self::prepare);
+        let (ctx, delta, t0) = (p.ctx.clone(), std::mem::take(&mut p.delta), p.t0);
         Ok(Self {
             ctx,
             render: render::Renderer::new(dev)?,
