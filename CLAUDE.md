@@ -92,6 +92,10 @@ there. On a PC with a graphics card the exports use its encoder, which CI can't 
 changing hardware encoder settings also export with one. A new format RadClip should read gets a clip
 in `make-format-clips.sh`.
 
+Decoding on a graphics card can't be tested in CI either: after an FFmpeg update, or a change to how
+`av.rs` uses the card, run `cargo test -- --ignored card_` on a PC with one. It decodes a clip in each
+codec cards take and checks every frame stays on the card.
+
 The README screenshots (`docs/`) come from `window::tests::readme_screenshots`, an ignored test that
 draws the app on a hidden window: set `RADCLIP_SHOTS_VIDEO` and run it with `--ignored`. Make them
 again when the player or clip panel looks different.
