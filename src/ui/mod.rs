@@ -42,14 +42,19 @@ pub struct Ui {
     t0: Instant,
     pub chrome: Chrome,
     pub cursor: CursorIcon,
-    /// when egui wants drawing again without anything happening (a tooltip's delay)
-    pub wake: Option<Duration>,
+    /// when egui wants drawing again without anything else happening (a tooltip, a text box's caret)
+    pub wake: Option<Instant>,
+    /// what the last frame showed, as screen readers get it; for tests to find things by name
+    #[cfg(test)]
+    tree: Option<egui::accesskit::TreeUpdate>,
 }
 
 impl Ui {
     pub fn new(dev: &ID3D11Device) -> Result<Self> {
         let ctx = Context::default();
         style::setup(&ctx);
+        #[cfg(test)]
+        ctx.enable_accesskit();
         Ok(Self {
             ctx,
             render: render::Renderer::new(dev)?,
@@ -59,6 +64,8 @@ impl Ui {
             chrome: Chrome::default(),
             cursor: CursorIcon::Default,
             wake: None,
+            #[cfg(test)]
+            tree: None,
         })
     }
 
@@ -125,6 +132,26 @@ impl Ui {
         open
     }
 
+    /// Where the things named `name` were in the last frame drawn, in points.
+    #[cfg(test)]
+    pub fn named(&self, name: &str) -> Vec<Rect> {
+        let nodes = self.tree.iter().flat_map(|t| &t.nodes);
+        let found = nodes.filter(|(_, n)| n.label() == Some(name)).filter_map(|(_, n)| n.bounds());
+        found.map(|b| Rect::from_min_max(pos2(b.x0 as f32, b.y0 as f32), pos2(b.x1 as f32, b.y1 as f32))).collect()
+    }
+
+    /// Makes tooltips wait `s` seconds, so a test can see a frame egui asks for later.
+    #[cfg(test)]
+    pub fn tooltip_delay(&self, s: f32) {
+        self.ctx.all_styles_mut(|st| st.interaction.tooltip_delay = s);
+    }
+
+    /// Whether the last frame drawn showed a tooltip.
+    #[cfg(test)]
+    pub fn tooltip(&self) -> bool {
+        self.ctx.memory(|m| m.areas().visible_layer_ids().iter().any(|l| l.order == egui::Order::Tooltip))
+    }
+
     /// Draws the interface over what's in `rtv`, which is `size` pixels at `scale` pixels per point.
     pub fn frame(
         &mut self,
@@ -151,6 +178,10 @@ impl Ui {
         let mut out = self.ctx.run_ui(raw, |ui| draw(ui, app));
         self.chrome = self.ctx.data(|d| d.get_temp::<Chrome>(Id::unique("chrome"))).unwrap_or_default();
         self.cursor = out.platform_output.cursor_icon;
+        #[cfg(test)]
+        {
+            self.tree = out.platform_output.accesskit_update.take();
+        }
         for c in &out.platform_output.commands {
             if let egui::OutputCommand::CopyText(s) = c {
                 app.reqs.push(crate::app::Req::CopyText(s.clone(), false));
@@ -160,7 +191,7 @@ impl Ui {
         if delay.is_zero() {
             app.dirty = true;
         }
-        self.wake = (delay < Duration::from_secs(60)).then_some(delay);
+        self.wake = (delay < Duration::from_secs(60)).then(|| Instant::now() + delay);
         let mut delta = std::mem::take(&mut out.textures_delta);
         let prims = self.ctx.tessellate(out.shapes, out.pixels_per_point);
         let r = self.render.render(x, rtv, size, out.pixels_per_point, &prims, &delta);
