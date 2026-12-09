@@ -16,7 +16,7 @@ Quickly clip a video for sharing. Set a max size and format, and RadClip automat
 
 ## Developing
 
-See [CLAUDE.md](CLAUDE.md) for how RadClip is built, tested and released.
+See [CLAUDE.md](CLAUDE.md) for how RadClip is built, tested, and released.
 
 ## Licence
 
