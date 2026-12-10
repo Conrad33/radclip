@@ -1408,7 +1408,7 @@ impl App {
             Msg::Encoders(e) => (self.enc, self.enc_loading) = (Some(*e), false),
             Msg::Progress(clip::Progress::Bar(p)) => self.clip.pct = p,
             Msg::Progress(clip::Progress::Picked(h)) => {
-                self.clip.testing = false;
+                (self.clip.testing, self.clip.pct) = (false, 0.0);
                 if let Some(m) = self.clip.meta.as_mut() {
                     m.0 = h;
                 }

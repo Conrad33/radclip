@@ -48,8 +48,6 @@ struct Bar {
     /// where this try starts, and the share of the rest it fills
     from: f64,
     room: f64,
-    /// the stretch of the whole bar this bar fills, when an export has several stages
-    part: Option<(f64, f64)>,
 }
 
 impl Bar {
@@ -62,16 +60,10 @@ impl Bar {
     /// The bar for `p` (0 to 1) through the current try, if it moved on enough to show.
     fn at(&mut self, p: f64) -> Option<f64> {
         let v = self.from + (1.0 - self.from) * self.room * p.clamp(0.0, 1.0);
-        let (lo, hi) = self.part.unwrap_or((0.0, 1.0));
-        (v > self.shown + 0.004 / (hi - lo).max(0.01)).then(|| {
+        (v > self.shown + 0.004).then(|| {
             self.shown = v;
-            lo + (hi - lo) * v
+            v
         })
-    }
-
-    /// A stage of a longer export, filling `lo` to `hi` of the whole bar.
-    fn part(lo: f64, hi: f64) -> Self {
-        Bar { part: Some((lo, hi)), room: 1.0, ..Bar::default() }
     }
 }
 
@@ -367,11 +359,9 @@ impl ClipState {
             picks: vec![],
             ..o.clone()
         };
-        // the bar: testing first, then the export. Encoding and scoring a sample is about 3 times the
-        // work of encoding it.
-        let n = o.picks.len() as f64;
-        let test = n * total * 3.0 / (n * total * 3.0 + dur);
-        let step = test / n / spans.len() as f64;
+        // how long testing takes can't be known ahead, so it reports no progress: the app shows a bar
+        // that moves without a percentage, then the export's own
+        let quiet: OnProgress = Arc::new(|_| {});
         let mut best: Option<(f64, usize)> = None;
         for (k, pick) in o.picks.iter().enumerate() {
             let mut sum = 0.0;
@@ -379,12 +369,9 @@ impl ClipState {
                 // a sample at the same bitrate as the whole clip
                 let c = ClipOpts { start: o.start + s, end: o.start + s + d, max_mb: o.max_mb * d / dur, ..at(pick) };
                 let file = part.with_extension(format!("sample{j}.part"));
-                let lo = step * (k * spans.len() + j) as f64;
-                self.set_bar(Bar::part(lo, lo + step / 3.0));
-                let r = self.export_video(app, &c, d, (target as f64 * d / dur) as u64, &file, 1).and_then(|()| {
-                    self.set_bar(Bar::part(lo + step / 3.0, lo + step));
-                    self.vmaf(app, &c, d, &file)
-                });
+                let r = self
+                    .export_video(&quiet, &c, d, (target as f64 * d / dur) as u64, &file, 1)
+                    .and_then(|()| self.vmaf(&quiet, &c, d, &file));
                 let _ = std::fs::remove_file(&file);
                 sum += r? * d;
             }
@@ -397,7 +384,7 @@ impl ClipState {
         let (score, k) = best.ok_or("Nothing to export")?;
         let (h, f, _) = o.picks[k];
         app(Progress::Picked(h));
-        self.set_bar(Bar::part(test, 1.0));
+        self.set_bar(Bar::default());
         self.export_video(app, &at(&o.picks[k]), dur, target, part, 3)?;
         Ok((h, f, score))
     }
@@ -735,15 +722,6 @@ mod tests {
         // scored at 1080p at most, the size VMAF's model was made for
         let a = joined(&vmaf_args(&ClipOpts { src_height: 2160, ..opts() }, 20.0, Path::new("c"), "v.json", 8));
         assert!(a.contains("scale=-2:1080:flags=bicubic,fps=60") && !a.contains("2160"), "{a}");
-    }
-
-    #[test]
-    fn a_stage_fills_its_part_of_the_bar() {
-        // a stage moves without a try of its own, as scoring has none
-        let mut bar = Bar::part(0.5, 0.75);
-        assert_eq!(bar.at(0.0), None);
-        assert_eq!(bar.at(0.5), Some(0.625));
-        assert_eq!(bar.at(1.0), Some(0.75));
     }
 
     #[test]

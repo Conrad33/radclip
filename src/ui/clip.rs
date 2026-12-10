@@ -236,7 +236,8 @@ fn max_size(ui: &mut Ui, app: &mut App, r: Rect) {
 fn exporting(ui: &mut Ui, app: &mut App, r: Rect) {
     let p = ui.painter().clone();
     fill(&p, rect(r.min.x, r.min.y, r.width(), 6.0), 3.0, rgba(0xffffff26));
-    let pct = (app.clip.pct * 100.0).round();
+    // while Auto tests samples there's no telling how long it takes, so no percentage
+    let pct = if app.clip.testing { 0.0 } else { (app.clip.pct * 100.0).round() };
     if pct == 0.0 {
         // no progress to show yet: a bar that moves across
         let k = (ui.input(|i| i.time) as f32 / 1.1).fract();
@@ -251,7 +252,7 @@ fn exporting(ui: &mut Ui, app: &mut App, r: Rect) {
         let v = ui.ctx().animate_value_with_time(Id::unique("export"), app.clip.pct as f32, 0.3);
         fill(&p, rect(r.min.x, r.min.y, r.width() * v, 6.0), 3.0, INK);
     }
-    // Auto tests samples first, before it knows the resolution
+    // Auto tests samples first, before it knows the resolution; the export's bar then starts from 0
     let what = if app.clip.testing { "Determining best resolution" } else { "Exporting" };
     let s = if pct > 0.0 { format!("{what} · {pct:.0}%") } else { what.into() };
     left(&p, &s, rect(r.min.x, r.min.y + 14.0, r.width() - 90.0, 20.0), bold(13.0), INK);
