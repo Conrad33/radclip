@@ -597,8 +597,12 @@ impl App {
         if self.open == Open::Info {
             self.load_probe();
         }
+        // a clip is for one video: another one closes the panel, unless it's showing an export's progress
         if !self.clip.busy {
             self.clip.file.clear();
+            if self.open == Open::Clip {
+                self.show(Open::None);
+            }
         }
         self.list.show_cur = true;
         self.idle_kick();
