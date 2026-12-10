@@ -1,15 +1,13 @@
 //! Clip export choices: resolution, frame rate and bitrate for a format and size limit.
 //!
-//! Auto's choices come from published sources where there are any:
-//! - Video with a max size: the budget is the size over the length, less 128 kbps audio. Auto picks the
-//!   largest resolution whose YouTube live minimum bitrate fits (`MIN_*`). A live encoder gets one pass
-//!   in real time and an export gets as long as it needs, so the export looks at least as good.
-//! - Video with no max size: the original's resolution and frame rate, at about its own bitrate.
-//! - GIF: only frame rates that play evenly (`GIF_RATES`, from the GIF spec). No standard says what size
-//!   a GIF needs, so 480p, 20 fps, and the order Auto shrinks in to fit are RadClip's own.
+//! Auto, video: the highest resolution whose YouTube live minimum bitrate (`MIN_*`) fits the size limit.
+//! Exports are encoded slower than live, so they look at least as good at that bitrate. With no limit,
+//! the source's resolution, frame rate, and bitrate.
 //!
-//! The rest only makes sure the file lands under the size: a 3% margin, 5% less on each retry, and a cap
-//! 15% over the original's bitrate. Each source is named at its constant.
+//! Auto, GIF: 480p at 20 fps, then 10 fps, then smaller until it fits. These have no published source.
+//! Frame rates are whole hundredths of a second (`GIF_RATES`), as the GIF format stores them.
+//!
+//! The 0.97, 0.95, and 1.15 factors keep the file under the limit; they aren't from any source.
 
 use crate::clip::{ClipOpts, Format};
 use crate::encoders::{CpuReason, Encoders, FormatEnc};
