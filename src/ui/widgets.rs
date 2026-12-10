@@ -166,6 +166,12 @@ pub fn tickbox(p: &Painter, r: Rect, on: bool) {
 
 /// A row of choices in a rounded bar; returns the one clicked.
 pub fn segments(ui: &mut Ui, r: Rect, items: &[(String, &str)], on: usize) -> Option<usize> {
+    segments_with(ui, r, items, on, &[])
+}
+
+/// Segments, some of which may be greyed out (`off`): they show their tooltip but can't be picked. A
+/// label with a line break shows its second line smaller, under the first; the first line is its name.
+pub fn segments_with(ui: &mut Ui, r: Rect, items: &[(String, &str)], on: usize, off: &[bool]) -> Option<usize> {
     let p = ui.painter().clone();
     fill(&p, r, 20.0, rgba(0xffffff14));
     let n = items.len().max(1) as f32;
@@ -173,17 +179,32 @@ pub fn segments(ui: &mut Ui, r: Rect, items: &[(String, &str)], on: usize) -> Op
     let mut picked = None;
     for (i, (s, tip_)) in items.iter().enumerate() {
         let b = Rect::from_min_size(pos2(r.min.x + 4.0 + i as f32 * (sw + 2.0), r.min.y + 4.0), vec2(sw, r.height() - 8.0));
-        let resp = ui.interact(b, ui.scope_id().with(("seg", s)), Sense::click());
+        let grey = off.get(i).copied().unwrap_or(false);
+        let (name, sub) = s.split_once('\n').unwrap_or((s, ""));
+        let resp = ui.interact(b, ui.scope_id().with(("seg", name)), if grey { Sense::hover() } else { Sense::click() });
         if i == on {
             fill(&p, b, 16.0, INK);
-        } else if resp.hovered() {
+        } else if resp.hovered() && !grey {
             fill(&p, b, 16.0, rgba(0xffffff14));
         }
-        mid(&p, s, b, bold(13.0), if i == on { DARK } else { rgba(0xd0d0d0ff) });
+        let ink = if i == on {
+            DARK
+        } else if grey {
+            rgba(0x5c5c5cff)
+        } else {
+            rgba(0xd0d0d0ff)
+        };
+        if sub.is_empty() {
+            mid(&p, name, b, bold(13.0), ink);
+        } else {
+            mid(&p, name, Rect::from_min_size(b.min, vec2(b.width(), b.height() * 0.6)), bold(13.0), ink);
+            let small = if i == on { rgba(0x555555ff) } else { rgba(0x9a9a9aff) };
+            mid(&p, sub, Rect::from_min_max(pos2(b.min.x, b.min.y + b.height() * 0.5), b.max), bold(11.0), small);
+        }
         focus_ring(&p, &resp);
-        resp.widget_info(|| WidgetInfo::selected(Role::RadioButton, true, i == on, s.clone()));
+        resp.widget_info(|| WidgetInfo::selected(Role::RadioButton, !grey, i == on, name.to_string()));
         tip(&resp, (tip_, ""));
-        if resp.clicked() {
+        if resp.clicked() && !grey {
             picked = Some(i);
         }
     }

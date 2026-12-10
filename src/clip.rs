@@ -3,6 +3,7 @@
 //!
 //! The ffmpeg arguments are built by the plain functions at the bottom, which the tests check.
 
+use crate::logic::clip as lc;
 use crate::{encoders, process};
 use serde::{Deserialize, Serialize};
 use std::fmt::Write as _;
@@ -12,8 +13,16 @@ use std::process::{Child, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-/// Told how far an export is, 0 to 1.
-pub type OnProgress = Arc<dyn Fn(f64) + Send + Sync>;
+/// Told how far an export is.
+pub type OnProgress = Arc<dyn Fn(Progress) + Send + Sync>;
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Progress {
+    /// how far along the whole export is, 0 to 1
+    Bar(f64),
+    /// Auto picked this resolution and is now exporting the clip at it
+    Picked(u32),
+}
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
 #[serde(rename_all = "lowercase")]
@@ -83,14 +92,11 @@ pub struct ClipOpts {
     pub src_height: u32,
     /// Upper limit for the video bitrate, so short clips aren't encoded far above the source's quality.
     pub max_video_kbps: Option<f64>,
-    /// The user picked the GIF frame rate, so fitting the size only lowers the resolution.
-    #[serde(default)]
-    pub fps_locked: bool,
     /// AAC bitrate for the (mixed) audio: 128, or 96 when the size limit is tight.
     #[serde(default = "default_audio_kbps")]
     pub audio_kbps: f64,
-    /// Sizes and frame rates to export and score with VMAF, keeping the best, each with its bitrate cap;
-    /// empty to export once with `height` and `fps`.
+    /// Sizes and frame rates to sample and score with VMAF before exporting at the best, each with its
+    /// bitrate cap; empty to export once with `height` and `fps`.
     #[serde(default)]
     pub picks: Vec<(u32, f64, Option<f64>)>,
     /// the source's frame rate, which an export is brought back to for scoring
@@ -111,7 +117,7 @@ impl ClipOpts {
 pub struct ClipDone {
     pub path: String,
     pub size: u64,
-    /// the size and frame rate Auto picked by VMAF, and the score
+    /// the size and frame rate Auto picked by VMAF, and its samples' score
     pub picked: Option<(u32, f64, f64)>,
 }
 
@@ -190,7 +196,7 @@ impl ClipState {
         let report = |pct: f64| {
             let v = self.bar.lock().unwrap_or_else(std::sync::PoisonError::into_inner).at(span.0 + (span.1 - span.0) * pct);
             if let Some(v) = v {
-                app(v);
+                app(Progress::Bar(v));
             }
         };
         let mut cmd = process::ffmpeg();
@@ -288,9 +294,9 @@ impl ClipState {
         let result = if o.format == Format::Gif {
             self.export_gif(app, &o, dur, target, &part).map(|()| None)
         } else if o.picks.is_empty() {
-            self.export_video(app, &o, dur, target, &part).map(|()| None)
+            self.export_video(app, &o, dur, target, &part, 3).map(|()| None)
         } else {
-            self.export_best(app, &o, dur, target, &part).map(Some)
+            self.export_auto(app, &o, dur, target, &part).map(Some)
         };
         match result {
             Ok(picked) => {
@@ -308,14 +314,15 @@ impl ClipState {
     /// Video export. With a size limit the first try is made to fit: two-pass on the CPU encoders (the
     /// first pass measures the clip, so the second spends bits where they're needed and lands on the size),
     /// and on a graphics card a peak cap equal to the average. A smaller retry stays only as a safety net.
-    /// With no limit, it encodes at about the recording's own bitrate (`max_video_kbps`).
-    fn export_video(&self, app: &OnProgress, o: &ClipOpts, dur: f64, target: u64, part: &Path) -> Result<(), String> {
+    /// With no limit, it encodes at about the recording's own bitrate (`max_video_kbps`). `tries` is how
+    /// many tries it may make.
+    fn export_video(&self, app: &OnProgress, o: &ClipOpts, dur: f64, target: u64, part: &Path, tries: u32) -> Result<(), String> {
         let hw = encoders::detect().hw(o.format).map(str::to_owned);
         let limited = target > 0;
         let mut kbps = start_video_kbps(o, dur, target);
         let dir = clip_dir();
-        for attempt in 1..=3u32 {
-            self.next_try(limited && attempt < 3);
+        for attempt in 1..=tries {
+            self.next_try(limited && attempt < tries);
             let b = kbps.round() as u64;
             if let Some(name) = hw.as_deref() {
                 let a = [input_args(o, dur, true), hw_encoder_args(name, b, limited), output_args(o, part)].concat();
@@ -337,7 +344,7 @@ impl ClipState {
             }
             let size = std::fs::metadata(part).map_or(0, |m| m.len());
             // over the limit after the last try: keep it (the app shows how much over)
-            if !limited || size <= target || attempt == 3 || kbps <= MIN_KBPS {
+            if !limited || size <= target || attempt == tries || kbps <= MIN_KBPS {
                 return Ok(());
             }
             kbps = retry_kbps(kbps, target, size);
@@ -345,46 +352,54 @@ impl ClipState {
         Ok(())
     }
 
-    /// Auto with a max size: exports the clip at each size and frame rate in `picks`, scores each against
-    /// the original with VMAF, and keeps the one that scores highest. One that came out over the max size
-    /// only wins if none fit. Returns the size, frame rate and score it kept.
-    fn export_best(&self, app: &OnProgress, o: &ClipOpts, dur: f64, target: u64, part: &Path) -> Result<(u32, f64, f64), String> {
-        let tries: Vec<PathBuf> = (0..o.picks.len()).map(|k| part.with_extension(format!("{k}.part"))).collect();
+    /// Auto with a max size: encodes samples of the clip at each size and frame rate in `picks`, largest
+    /// first, with the export's own settings and bitrate, and scores them against the original with VMAF.
+    /// It stops once a size scores lower than the one before, as smaller ones only score lower from there,
+    /// then exports the whole clip once at the size that scored highest. Returns that size, its frame rate
+    /// and its samples' score.
+    fn export_auto(&self, app: &OnProgress, o: &ClipOpts, dur: f64, target: u64, part: &Path) -> Result<(u32, f64, f64), String> {
+        let spans = lc::sample_spans(dur, sample_bytes(o, dur).as_deref());
+        let total: f64 = spans.iter().map(|s| s.1).sum();
+        let at = |&(h, f, cap): &(u32, f64, Option<f64>)| ClipOpts {
+            height: (h < o.src_height).then_some(h),
+            fps: ((f - o.src_fps).abs() > 0.01).then_some(f),
+            max_video_kbps: cap,
+            picks: vec![],
+            ..o.clone()
+        };
+        // the bar: testing first, then the export. Encoding and scoring a sample is about 3 times the
+        // work of encoding it.
         let n = o.picks.len() as f64;
-        let mut scored = vec![];
-        let mut each = || -> Result<(), String> {
-            for (k, (&(h, f, cap), file)) in o.picks.iter().zip(&tries).enumerate() {
-                let c = ClipOpts {
-                    height: (h < o.src_height).then_some(h),
-                    fps: ((f - o.src_fps).abs() > 0.01).then_some(f),
-                    max_video_kbps: cap,
-                    picks: vec![],
-                    ..o.clone()
-                };
-                // each size fills an equal share of the bar: 70% of it encoding, 30% scoring
-                let lo = k as f64 / n;
-                self.set_bar(Bar::part(lo, lo + 0.7 / n));
-                self.export_video(app, &c, dur, target, file)?;
-                self.set_bar(Bar::part(lo + 0.7 / n, (k as f64 + 1.0) / n));
-                let score = self.vmaf(app, o, dur, file)?;
-                let fits = target == 0 || std::fs::metadata(file).is_ok_and(|m| m.len() <= target);
-                scored.push((fits, score, k));
+        let test = n * total * 3.0 / (n * total * 3.0 + dur);
+        let step = test / n / spans.len() as f64;
+        let mut best: Option<(f64, usize)> = None;
+        for (k, pick) in o.picks.iter().enumerate() {
+            let mut sum = 0.0;
+            for (j, &(s, d)) in spans.iter().enumerate() {
+                // a sample at the same bitrate as the whole clip
+                let c = ClipOpts { start: o.start + s, end: o.start + s + d, max_mb: o.max_mb * d / dur, ..at(pick) };
+                let file = part.with_extension(format!("sample{j}.part"));
+                let lo = step * (k * spans.len() + j) as f64;
+                self.set_bar(Bar::part(lo, lo + step / 3.0));
+                let r = self.export_video(app, &c, d, (target as f64 * d / dur) as u64, &file, 1).and_then(|()| {
+                    self.set_bar(Bar::part(lo + step / 3.0, lo + step));
+                    self.vmaf(app, &c, d, &file)
+                });
+                let _ = std::fs::remove_file(&file);
+                sum += r? * d;
             }
-            Ok(())
-        };
-        let res = each();
-        let best = scored.iter().copied().max_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)).then(b.2.cmp(&a.2)));
-        let kept = match (res, best) {
-            (Ok(()), Some((_, score, k))) => {
-                std::fs::rename(&tries[k], part).map(|()| (o.picks[k].0, o.picks[k].1, score)).map_err(|e| e.to_string())
+            let score = sum / total;
+            match best {
+                Some((b, _)) if score < b => break,
+                _ => best = Some((score, k)),
             }
-            (Ok(()), None) => Err("Nothing to export".into()),
-            (Err(e), _) => Err(e),
-        };
-        for t in &tries {
-            let _ = std::fs::remove_file(t);
         }
-        kept
+        let (score, k) = best.ok_or("Nothing to export")?;
+        let (h, f, _) = o.picks[k];
+        app(Progress::Picked(h));
+        self.set_bar(Bar::part(test, 1.0));
+        self.export_video(app, &at(&o.picks[k]), dur, target, part, 3)?;
+        Ok((h, f, score))
     }
 
     /// VMAF's score (0 to 100) for an export of the clip, against the original.
@@ -403,9 +418,11 @@ impl ClipState {
         *self.bar.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = b;
     }
 
+    /// A GIF at `height` and `fps`. With a max size, a GIF that came out over is made again smaller, at
+    /// the same frame rate.
     fn export_gif(&self, app: &OnProgress, o: &ClipOpts, dur: f64, target: u64, part: &Path) -> Result<(), String> {
-        let mut h = o.height.unwrap_or(o.src_height.min(480)).max(64);
-        let mut fps = o.fps.unwrap_or(20.0).max(4.0);
+        let mut h = o.height.unwrap_or(o.src_height).max(64);
+        let fps = o.fps.unwrap_or(20.0).max(4.0);
         for attempt in 1..=6 {
             self.next_try(target > 0 && attempt < 6);
             self.run(app, gif_args(o, dur, h, fps, part), &Pass { gif: true, ..Pass::whole(dur) })?;
@@ -413,8 +430,8 @@ impl ClipState {
             if target == 0 || size <= target {
                 return Ok(());
             }
-            match gif_next(h, fps, size, target, o.fps_locked) {
-                Some(next) => (h, fps) = next,
+            match gif_next(h, size, target) {
+                Some(next) => h = next,
                 None => break,
             }
         }
@@ -539,14 +556,15 @@ fn input_args(o: &ClipOpts, dur: f64, with_audio: bool) -> Vec<String> {
 }
 
 /// Scores an export against the same stretch of the original with VMAF's default model (vmaf_v0.6.1,
-/// made for a 1080p TV at three times its height). As Netflix does to compare sizes, the export is scaled
-/// back to the original's height (bicubic) first, and brought back to its frame rate by repeating frames,
-/// so a smaller size or lower frame rate counts against it as it would on screen.
+/// made for a 1080p TV at three times its height). As Netflix does to compare sizes, both are scaled to
+/// the original's height (bicubic) first, at most 1080p, the size the model was made for, and the export
+/// is brought back to the original's frame rate by repeating frames, so a smaller size or lower frame
+/// rate counts against it as it would on screen.
 fn vmaf_args(o: &ClipOpts, dur: f64, export: &Path, log: &str, threads: usize) -> Vec<String> {
     let mut a = sv(&["-hide_banner", "-nostdin", "-y", "-loglevel", "error", "-progress", "pipe:1", "-stats_period", "0.25", "-nostats"]);
     a.extend(["-i".into(), export.to_string_lossy().into_owned()]);
     a.extend(["-ss".into(), fmt_t(o.start), "-t".into(), fmt_t(dur), "-i".into(), o.path.clone()]);
-    let h = o.src_height;
+    let h = o.src_height.min(1080);
     let fps = if o.src_fps > 0.0 { format!(",fps={}", o.src_fps) } else { String::new() };
     let to = |i, label| {
         format!("[{i}:v]setpts=PTS-STARTPTS,scale=-2:{h}:flags=bicubic{},format=yuv420p[{label}]", if i == 0 { &fps } else { "" })
@@ -647,20 +665,35 @@ fn gif_args(o: &ClipOpts, dur: f64, h: u32, fps: f64, part: &Path) -> Vec<String
     a
 }
 
-/// GIF height and frame rate for the next try after one came out at `size` bytes against `target`, or
-/// None when nothing smaller is worth trying. GIF size scales roughly with pixel count and frame count.
-/// Auto starts at 20 fps and steps straight to 10: both are whole hundredths of a second per frame
-/// (GIF's timing unit) and divide 60 fps evenly, so motion stays smooth.
-fn gif_next(h: u32, fps: f64, size: u64, target: u64, fps_locked: bool) -> Option<(u32, f64)> {
-    let ratio = target as f64 / size as f64 * 0.92;
-    let s = ratio.sqrt();
-    let lower = [10.0].into_iter().find(|&x| x < fps - 0.5);
-    let (h, fps) = match lower.filter(|_| s < 0.8 && !fps_locked) {
-        Some(next) => ((f64::from(h) * (ratio * fps / next).sqrt().min(1.0)) as u32, next),
-        None => ((f64::from(h) * s) as u32, fps),
-    };
-    let h = (h / 2 * 2).max(64);
-    (h > 64 || (fps > 10.5 && !fps_locked)).then_some((h, fps))
+/// GIF height for the next try after one came out at `size` bytes against `target`, or None when it's
+/// already the smallest. GIF size grows with the square of the height.
+fn gif_next(h: u32, size: u64, target: u64) -> Option<u32> {
+    let next = ((f64::from(h) * (target as f64 / size as f64 * 0.92).sqrt()) as u32 / 2 * 2).max(64);
+    (h > 64).then_some(next)
+}
+
+/// Bytes of video the original spends on each 2 seconds of the clip, read from its packets without
+/// decoding them. None when the file can't be read.
+fn sample_bytes(o: &ClipOpts, dur: f64) -> Option<Vec<u64>> {
+    let mut input = crate::av::Input::open(&o.path).ok()?;
+    let (v, base, origin) = (input.video, input.base(input.video), input.origin);
+    let mut bytes = vec![0u64; (dur / lc::SAMPLE_S).ceil() as usize];
+    input.seek(o.start);
+    while let Some(p) = input.read() {
+        if p.stream() != v {
+            continue;
+        }
+        let Some(ts) = p.ts() else { continue };
+        let t = ts as f64 * base - origin - o.start;
+        if t >= dur {
+            break;
+        }
+        if t >= 0.0 {
+            let k = ((t / lc::SAMPLE_S) as usize).min(bytes.len() - 1);
+            bytes[k] += p.size() as u64;
+        }
+    }
+    Some(bytes)
 }
 
 #[cfg(test)]
@@ -679,7 +712,6 @@ mod tests {
             audio: vec![0],
             src_height: 1080,
             max_video_kbps: None,
-            fps_locked: false,
             audio_kbps: 128.0,
             picks: vec![],
             src_fps: 60.0,
@@ -700,6 +732,9 @@ mod tests {
         let log = r#"{"version": "3.2.1", "pooled_metrics": {"vmaf": {"min": 80.1, "max": 99.0, "mean": 93.25}}}"#;
         assert_eq!(vmaf_mean(log), Some(93.25));
         assert_eq!(vmaf_mean("{}"), None);
+        // scored at 1080p at most, the size VMAF's model was made for
+        let a = joined(&vmaf_args(&ClipOpts { src_height: 2160, ..opts() }, 20.0, Path::new("c"), "v.json", 8));
+        assert!(a.contains("scale=-2:1080:flags=bicubic,fps=60") && !a.contains("2160"), "{a}");
     }
 
     #[test]
@@ -720,7 +755,6 @@ mod tests {
         .unwrap();
         assert_eq!(o.format, Format::Hevc);
         assert_eq!(o.height, Some(720));
-        assert!(!o.fps_locked);
         assert!((o.audio_kbps - 128.0).abs() < f64::EPSILON);
     }
 
@@ -841,33 +875,14 @@ mod tests {
     }
 
     #[test]
-    fn gif_next_drops_to_10_fps_when_far_over() {
-        // 4× over: 20 fps → 10, and the height shrinks by what's left
-        let (h, fps) = gif_next(480, 20.0, 4_000_000, 1_000_000, false).unwrap();
-        assert!((fps - 10.0).abs() < f64::EPSILON);
-        assert_eq!(h, (480.0 * (0.25f64 * 0.92 * 2.0).sqrt()) as u32 / 2 * 2);
-    }
-
-    #[test]
-    fn gif_next_keeps_a_picked_frame_rate() {
-        let (h, fps) = gif_next(480, 20.0, 4_000_000, 1_000_000, true).unwrap();
-        assert!((fps - 20.0).abs() < f64::EPSILON);
-        assert_eq!(h, (480.0 * (0.25f64 * 0.92).sqrt()) as u32 / 2 * 2);
-    }
-
-    #[test]
-    fn gif_next_only_shrinks_when_slightly_over() {
-        let (h, fps) = gif_next(480, 20.0, 1_100_000, 1_000_000, false).unwrap();
-        assert!((fps - 20.0).abs() < f64::EPSILON);
-        assert!(h < 480 && h % 2 == 0);
-    }
-
-    #[test]
-    fn gif_next_stops_at_the_smallest_size() {
-        assert_eq!(gif_next(70, 10.0, 10_000_000, 1_000_000, false), None);
-        assert_eq!(gif_next(70, 20.0, 10_000_000, 1_000_000, true), None);
-        // at 64 px but still above 10 fps, with the frame rate free to drop: one more try
-        assert_eq!(gif_next(66, 20.0, 1_100_000, 1_000_000, false), Some((64, 20.0)));
+    fn gif_next_shrinks_by_how_far_over_it_was() {
+        // 4× over: half the height, with 8% to spare
+        assert_eq!(gif_next(480, 4_000_000, 1_000_000), Some((480.0 * (0.25f64 * 0.92).sqrt()) as u32 / 2 * 2));
+        let h = gif_next(480, 1_100_000, 1_000_000).unwrap();
+        assert!(h < 480 && h.is_multiple_of(2));
+        // the smallest it goes
+        assert_eq!(gif_next(70, 10_000_000, 1_000_000), Some(64));
+        assert_eq!(gif_next(64, 10_000_000, 1_000_000), None);
     }
 
     #[test]
@@ -959,14 +974,17 @@ mod exports {
             audio,
             src_height: 360,
             max_video_kbps: Some(400.0),
-            fps_locked: false,
             audio_kbps: 96.0,
             picks: vec![],
             src_fps: 30.0,
         };
         let last = Arc::new(Mutex::new(0.0f64));
         let seen = last.clone();
-        let progress: OnProgress = Arc::new(move |p| *seen.lock().unwrap() = p);
+        let progress: OnProgress = Arc::new(move |p| {
+            if let Progress::Bar(p) = p {
+                *seen.lock().unwrap() = p;
+            }
+        });
         let done = ClipState::default().export(&progress, o).unwrap_or_else(|e| panic!("{name} {format:?}: {e}"));
         let p = *last.lock().unwrap();
         (done, p)
@@ -994,40 +1012,56 @@ mod exports {
         let _ = std::fs::remove_file(&done.path);
     }
 
-    /// Auto with a max size: each size is exported and scored, the best is kept, and the others are gone.
-    #[test]
-    #[ignore = "runs ffmpeg.exe"]
-    fn export_auto_keeps_the_size_vmaf_scores_highest() {
-        let _turn = ONE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let p = probe::probe(&media("alpha.mp4")).expect("the clip reads");
+    /// Auto with a max size: options for a clip of the test video at its own size and half of it.
+    fn auto_opts(path: String, start: f64, end: f64, max_mb: f64) -> ClipOpts {
+        let p = probe::probe(&path).expect("the clip reads");
         let v = p.tracks.iter().find(|t| t.kind == "Video").expect("a video track");
         let (h, fps) = (u32::try_from(v.height.expect("a height")).expect("a sane height"), v.fps.expect("a frame rate"));
-        let o = ClipOpts {
-            path: media("alpha.mp4"),
-            start: 0.5,
-            end: 2.5,
-            max_mb: 0.2,
+        ClipOpts {
+            path,
+            start,
+            end,
+            max_mb,
             format: Format::H264,
             height: None,
             fps: None,
             audio: vec![],
             src_height: h,
             max_video_kbps: None,
-            fps_locked: false,
             audio_kbps: 128.0,
             picks: vec![(h, fps, None), (h / 2 / 2 * 2, fps, None)],
             src_fps: fps,
-        };
-        let last = Arc::new(Mutex::new(0.0f64));
-        let seen = last.clone();
-        let progress: OnProgress = Arc::new(move |p| *seen.lock().unwrap() = p);
-        let done = ClipState::default().export(&progress, o.clone()).unwrap_or_else(|e| panic!("{e}"));
+        }
+    }
+
+    /// Runs an export, with what it reported.
+    fn run_export(o: ClipOpts) -> (ClipDone, Vec<Progress>) {
+        let seen = Arc::new(Mutex::new(vec![]));
+        let s2 = seen.clone();
+        let progress: OnProgress = Arc::new(move |p| s2.lock().unwrap().push(p));
+        let done = ClipState::default().export(&progress, o).unwrap_or_else(|e| panic!("{e}"));
+        let seen = seen.lock().unwrap().clone();
+        (done, seen)
+    }
+
+    /// Auto with a max size: samples at each size are scored, the clip is exported once at the best,
+    /// and no sample files are left.
+    #[test]
+    #[ignore = "runs ffmpeg.exe"]
+    fn export_auto_exports_at_the_size_its_samples_score_highest() {
+        let _turn = ONE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let o = auto_opts(media("alpha.mp4"), 0.5, 2.5, 0.2);
+        let (done, seen) = run_export(o.clone());
         let (ph, pf, score) = done.picked.expect("a size was picked");
         assert!(o.picks.iter().any(|(h, f, _)| (*h, *f) == (ph, pf)), "{ph}p {pf}");
         assert!((0.0..=100.0).contains(&score) && score > 20.0, "VMAF {score}");
-        assert!(*last.lock().unwrap() > 0.9);
+        // it said which size before exporting it, and the bar reached the end
+        assert!(seen.contains(&Progress::Picked(ph)), "{seen:?}");
+        assert!(seen.iter().any(|p| matches!(p, Progress::Bar(b) if *b > 0.9)), "{seen:?}");
         let out = probe::probe(&done.path).expect("the clip reads back");
         assert_eq!(out.tracks.iter().find(|t| t.kind == "Video").and_then(|t| t.height), Some(u64::from(ph)));
+        let d = out.duration.unwrap_or(0.0);
+        assert!((d - 2.0).abs() < 0.2, "{d} s long");
         assert!(done.size <= 200_000, "{} bytes", done.size);
         let left: Vec<_> = std::fs::read_dir(clip_dir())
             .into_iter()
@@ -1038,6 +1072,49 @@ mod exports {
             .collect();
         assert!(left.is_empty(), "{left:?}");
         let _ = std::fs::remove_file(&done.path);
+    }
+
+    /// Checks Auto's samples against exporting and scoring the whole clip at every size: the size the
+    /// samples pick scores within 2 VMAF points of the best one on the whole clip. Run by hand, on a
+    /// 12-second test pattern so there are three samples.
+    #[test]
+    #[ignore = "runs ffmpeg.exe for a few minutes"]
+    fn auto_samples_pick_about_what_scoring_the_whole_clip_would() {
+        let _turn = ONE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _ = std::fs::create_dir_all(clip_dir());
+        let src = clip_dir().join("pattern.mp4");
+        let made = process::ffmpeg()
+            .args(["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=30:duration=12"])
+            .args(["-c:v", "libx264", "-crf", "16"])
+            .arg(&src)
+            .status()
+            .expect("ffmpeg runs");
+        assert!(made.success());
+        let o = auto_opts(src.to_string_lossy().into_owned(), 0.0, 12.0, 0.3);
+        let picks = vec![(720, 30.0, None), (480, 30.0, None), (360, 30.0, None)];
+        let o = ClipOpts { picks: picks.clone(), ..o };
+        let (done, _) = run_export(o.clone());
+        let (ph, ..) = done.picked.expect("a size was picked");
+        let _ = std::fs::remove_file(&done.path);
+        // the whole clip at each size
+        let st = ClipState::default();
+        let quiet: OnProgress = Arc::new(|_| {});
+        let full: Vec<(u32, f64)> = picks
+            .iter()
+            .map(|&(h, _, cap)| {
+                let c = ClipOpts { height: (h < 720).then_some(h), fps: None, max_video_kbps: cap, picks: vec![], ..o.clone() };
+                let file = clip_dir().join(format!("whole{h}.mp4.part"));
+                st.export_video(&quiet, &c, 12.0, 300_000, &file, 3).expect("exports");
+                let v = st.vmaf(&quiet, &c, 12.0, &file).expect("scores");
+                let _ = std::fs::remove_file(&file);
+                (h, v)
+            })
+            .collect();
+        let _ = std::fs::remove_file(&src);
+        let best = full.iter().map(|x| x.1).fold(0.0, f64::max);
+        let got = full.iter().find(|x| x.0 == ph).expect("a picked size").1;
+        println!("samples picked {ph}p; whole clip scores {full:?}");
+        assert!(got >= best - 2.0, "samples picked {ph}p at {got}, best {best}: {full:?}");
     }
 
     #[test]

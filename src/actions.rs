@@ -39,33 +39,37 @@ impl App {
         let n = lc::parse_mb(&self.mb);
         self.keep("clipMb", n);
         self.clip.err.clear();
+        self.drop_unfit_size();
     }
 
     pub fn set_format(&mut self, now: Format) {
         let was = self.fmt();
         self.keep("clipFormat", now);
         if (was == Format::Gif) != (now == Format::Gif) {
-            // GIF and video frame rates don't carry over either
-            self.clip.fps = None;
-            let res = self.clip.res.take();
-            let auto = self.plan().h;
-            self.clip.res = lc::res_after_format(was, now, res, self.source().h, auto);
+            // GIF and video sizes and frame rates differ, so they go back to their defaults
+            (self.clip.res, self.clip.fps) = (None, None);
         }
         self.clip.err.clear();
         self.audio_apply();
     }
 
-    /// Customize starts from what Auto picked, so nothing changes until you pick something else; Auto
-    /// puts resolution, frame rate and audio back to automatic.
-    pub fn flip_custom(&mut self) {
-        if self.custom() {
-            (self.clip.res, self.clip.fps, self.clip.tracks) = (None, None, None);
-            self.audio_apply();
-        } else {
-            let p = self.plan();
-            (self.clip.res, self.clip.fps) = (Some(p.h), Some(p.f));
+    pub fn set_clip_fps(&mut self, f: f64) {
+        self.clip.fps = Some(f);
+        self.drop_unfit_size();
+        self.back_to_form();
+    }
+
+    /// Picks a resolution; None for Auto.
+    pub fn set_clip_res(&mut self, h: Option<u32>) {
+        self.clip.res = h;
+        self.back_to_form();
+    }
+
+    /// A GIF size you picked that no longer fits the max size goes back to Auto.
+    fn drop_unfit_size(&mut self) {
+        if self.fmt() == Format::Gif && self.clip.res.is_some_and(|h| !lc::gif_fits(&self.plan_in(), h)) {
+            self.clip.res = None;
         }
-        self.clip.err.clear();
     }
 
     pub fn toggle_clip_track(&mut self, i: usize) {

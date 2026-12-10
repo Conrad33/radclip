@@ -100,8 +100,8 @@ pub struct ClipUi {
     pub saved: Option<String>,
     /// height, rate, format, length and size limit of the last export
     pub meta: Option<(u32, f64, Format, f64, f64)>,
-    /// the sizes and frame rates the export in progress tries, when Auto compares them
-    pub picks: Vec<(u32, f64)>,
+    /// Auto is testing samples to pick the resolution, before exporting
+    pub testing: bool,
     pub still: Option<Image>,
     /// the same still's pixels, for the picture under the pointer while it's dragged out
     pub still_px: Option<Pixels>,
@@ -161,7 +161,7 @@ pub enum Msg {
     Thumb(String, thumbs::ListThumb, Option<Pixels>),
     Sheet(String, Thumbs, Pixels),
     Encoders(Box<Encoders>),
-    Progress(f64),
+    Progress(clip::Progress),
     Exported(Result<ClipDone, String>),
     Update(Result<Option<UpdateInfo>, String>, bool),
     Installed(Result<(), String>),
@@ -1008,15 +1008,14 @@ impl App {
         }
     }
 
-    /// Whether any quality setting isn't Auto.
-    pub fn custom(&self) -> bool {
-        let audio = self.fmt() != Format::Gif && self.clip.tracks.as_ref().is_some_and(|t| *t != self.play_tracks());
-        self.clip.res.is_some() || self.clip.fps.is_some() || audio
-    }
-
     /// What an export with the current settings will produce.
     pub fn plan(&self) -> lc::Plan {
-        lc::plan(&lc::PlanIn {
+        lc::plan(&self.plan_in())
+    }
+
+    /// The current settings, for working out an export.
+    pub fn plan_in(&self) -> lc::PlanIn {
+        lc::PlanIn {
             fmt: self.fmt(),
             src: self.source(),
             len: self.clip.e - self.clip.s,
@@ -1025,7 +1024,7 @@ impl App {
             fps: self.clip.fps,
             audio: self.clip_tracks(),
             src_kbps: self.media.as_ref().and_then(|m| m.video_kbps),
-        })
+        }
     }
 
     /// Sets the clip's start or end to the frame on screen.
@@ -1068,7 +1067,7 @@ impl App {
         }
         self.reqs.push(Req::Still);
         self.clip.meta = Some((p.h, p.f, p.fmt, self.clip.e - self.clip.s, p.mb * 1e6));
-        self.clip.picks = p.picks.iter().map(|(h, f, _)| (*h, *f)).collect();
+        self.clip.testing = !p.picks.is_empty();
         (self.clip.busy, self.clip.pct) = (true, 0.0);
         self.clip.err.clear();
         let (tx, wake) = (self.tx.clone(), self.wake.clone());
@@ -1407,7 +1406,13 @@ impl App {
             }
             Msg::Sheet(p, t, px) if here(self, &p) => self.fresh.push((Fresh::Sheet(t), px)),
             Msg::Encoders(e) => (self.enc, self.enc_loading) = (Some(*e), false),
-            Msg::Progress(p) => self.clip.pct = p,
+            Msg::Progress(clip::Progress::Bar(p)) => self.clip.pct = p,
+            Msg::Progress(clip::Progress::Picked(h)) => {
+                self.clip.testing = false;
+                if let Some(m) = self.clip.meta.as_mut() {
+                    m.0 = h;
+                }
+            }
             Msg::Exported(r) => self.exported(r),
             Msg::Update(r, manual) => self.updated(r, manual),
             Msg::Installed(Ok(())) => {

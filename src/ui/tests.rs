@@ -83,6 +83,8 @@ fn the_clip_panel_opens_and_changes_format() {
     h.get_by_label("Clip").click();
     h.run_steps(2);
     assert_eq!(h.state().open, Open::Clip);
+    // the panel changes height once it knows whether ffmpeg.exe is there
+    until(&mut h, "the encoders", |a| a.enc.is_some());
     h.get_by_label("Export");
     h.get_by_role_and_label(Role::RadioButton, "GIF").click();
     h.run_steps(2);
@@ -195,4 +197,44 @@ fn the_finished_clip_drags_out_as_its_file() {
     h.run_steps(2);
     let drags: Vec<_> = h.state().reqs.iter().filter(|r| matches!(r, Req::DragClip(_))).collect();
     assert!(matches!(drags[..], [Req::DragClip(p)] if *p == path), "{drags:?}");
+}
+
+#[test]
+fn the_clip_panel_picks_a_frame_rate_and_a_resolution() {
+    let mut h = opened("alpha.mp4");
+    h.get_by_label("Clip").click();
+    h.run_steps(2);
+    // as if ffmpeg.exe were there, which shows the rows that need it
+    until(&mut h, "the encoders", |a| a.enc.is_some());
+    h.state_mut().enc = Some(crate::encoders::Encoders { ffmpeg: true, ..Default::default() });
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::RadioButton, "H.264").click();
+    h.run_steps(2);
+    let src = h.state().source();
+    let f = crate::logic::clip::fps_choices(src.fps, Format::H264)[1];
+    h.get_by_role_and_label(Role::RadioButton, &crate::logic::format::fps_str(f)).click();
+    h.run_steps(2);
+    assert_eq!(h.state().clip.fps, Some(f));
+    h.get_by_role_and_label(Role::RadioButton, &src.h.to_string()).click();
+    h.run_steps(2);
+    assert_eq!(h.state().clip.res, Some(src.h));
+    h.get_by_role_and_label(Role::RadioButton, "Auto").click();
+    h.run_steps(2);
+    assert_eq!(h.state().clip.res, None);
+    // a GIF starts from its own frame rate, and a size that wouldn't fit can't be picked
+    h.get_by_role_and_label(Role::RadioButton, "GIF").click();
+    h.run_steps(2);
+    assert_eq!((h.state().clip.fps, h.state().clip.res), (None, None));
+    h.state_mut().mb = "0.01".into();
+    h.state_mut().mb_changed();
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::RadioButton, "240").click();
+    h.run_steps(2);
+    assert_eq!(h.state().clip.res, None);
+    h.state_mut().mb.clear();
+    h.state_mut().mb_changed();
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::RadioButton, "240").click();
+    h.run_steps(2);
+    assert_eq!(h.state().clip.res, Some(240));
 }

@@ -1,18 +1,18 @@
 //! Clip export choices: resolution, frame rate and bitrate for a format and size limit.
 //!
-//! Auto sets the resolution and frame rate of an export.
+//! You pick the frame rate. It starts at the original's, at most 60 fps. The resolution is Auto or one
+//! you pick.
 //!
-//! With a max size, Auto works out the max bitrate: size ÷ length × 0.97 − 128 kbps for audio. It exports
-//! the clip at each resolution from the original's down to 360p, at that bitrate, and scores each export
-//! against the original with VMAF, Netflix's measure of how close a video looks to its source. It keeps
-//! the one that scores highest. The frame rate follows Apple's guidelines for streaming video: the
-//! original's at 720p and above, at most 30 fps below.
+//! With a max size, Auto works out the bitrate: size ÷ length × 0.97 − 128 kbps for audio. It encodes
+//! short samples of the clip at that bitrate at each resolution from the original's down to 360p, scores
+//! them against the original with VMAF, Netflix's measure of how close a video looks to its source, and
+//! exports the clip once at the resolution that scores highest. Without a max size, Auto keeps the
+//! original resolution.
 //!
-//! Without a max size, Auto keeps the original resolution and frame rate.
-//!
-//! GIFs start at 480p and 20 fps. To fit a max size, Auto lowers the frame rate to 10 fps, then the
-//! resolution. These values are RadClip's own, as no standard covers GIFs. GIF frame rates are limited to
-//! ones that play evenly, because GIF stores frame times in hundredths of a second.
+//! GIFs start at 20 fps. With a max size, Auto uses the highest resolution that fits, up to the
+//! original's, and a resolution that wouldn't fit can't be picked. Without one, Auto keeps the original
+//! resolution. GIF frame rates are limited to ones that play evenly, because GIF stores frame times in
+//! hundredths of a second.
 
 use crate::clip::{ClipOpts, Format};
 use crate::encoders::{CpuReason, Encoders, FormatEnc};
@@ -105,21 +105,32 @@ fn tables(h264: bool) -> (&'static Live, &'static Live) {
     if h264 { (&MIN_H264, &REC_H264) } else { (&MIN_NEW, &REC_NEW) }
 }
 
-/// What an export with a max size tries, largest first: each size from the source's down to 360p, or only
-/// the one you pick. The frame rate follows Apple's HLS ladder (developer.apple.com/documentation/
-/// http-live-streaming/hls-authoring-specification-for-apple-devices, read 2026-12-10), which keeps the
-/// source's rate at 540p and up and uses 30 fps below, up to 60 fps: with RadClip's sizes, the source's
-/// at 720p and up, at most 30 at 480p and below. A frame rate you pick is used at every size.
-fn candidates(i: &PlanIn) -> Vec<(u32, f64)> {
-    let (src_h, src_f) = (i.src.h, i.src.fps);
-    let hs: Vec<u32> = match i.res {
-        Some(r) => vec![r.min(src_h)],
-        None => res_choices(src_h).into_iter().filter(|h| *h >= 360 || *h == src_h).collect(),
-    };
-    let fs = fps_choices(src_f, i.fmt);
-    let at_most = |x: f64| fs.iter().copied().find(|f| *f <= x + 0.5).unwrap_or(x.min(src_f));
-    let (hi, lo) = (at_most(60.0), at_most(30.0));
-    hs.into_iter().map(|h| (h, i.fps.map_or(if h >= 720 { hi } else { lo }, |f| f.min(src_f)))).collect()
+/// The resolutions you can pick. Video: the original's and the standard ones down to 360p. GIF: the
+/// standard ones from 480p down, or the original's when it's smaller.
+pub fn res_options(src_h: u32, fmt: Format) -> Vec<u32> {
+    let l = res_choices(src_h);
+    if fmt == Format::Gif {
+        let small: Vec<u32> = l.iter().copied().filter(|h| *h <= 480).collect();
+        return if small.is_empty() { vec![src_h] } else { small };
+    }
+    l.into_iter().filter(|h| *h >= 360 || *h == src_h).collect()
+}
+
+/// The frame rate before you pick one. Video: the original's, or at most 60 fps, the most YouTube
+/// streams (support.google.com/youtube/answer/2853702), keeping every 2nd, 3rd… frame. GIF: 20 fps,
+/// RadClip's own choice, as no standard says what a GIF needs.
+pub fn default_fps(src_fps: f64, fmt: Format) -> f64 {
+    let l = fps_choices(src_fps, fmt);
+    let most = if fmt == Format::Gif { 20.0 } else { 60.0 };
+    l.iter().copied().find(|f| *f <= most + 0.5).unwrap_or(l[l.len() - 1])
+}
+
+/// What Auto tries with a max size, largest first: each size you could pick, at your frame rate.
+fn candidates(i: &PlanIn, f: f64) -> Vec<(u32, f64)> {
+    match i.res {
+        Some(r) => vec![(r.min(i.src.h), f)],
+        None => res_options(i.src.h, i.fmt).into_iter().map(|h| (h, f)).collect(),
+    }
 }
 
 /// Frame rates you can pick: the source's own rate and the ones that keep every 2nd, 3rd… frame, so
@@ -186,10 +197,11 @@ pub struct Plan {
     pub low: bool,
     pub audio: Vec<usize>,
     pub audio_kbps: f64,
-    pub fps_locked: bool,
+    /// a GIF made smaller until it fits the max size (Auto), not one at a size you picked
+    pub shrink: bool,
     /// upper limit for the video bitrate, kbps
     pub cap: Option<f64>,
-    /// with a max size and Auto: the sizes and frame rates to export and score, each with its cap
+    /// with a max size and Auto: the sizes and frame rates to sample and score, each with its cap
     pub picks: Vec<(u32, f64, Option<f64>)>,
 }
 
@@ -202,6 +214,7 @@ pub fn plan(i: &PlanIn) -> Plan {
     if i.fmt == Format::Gif {
         return plan_gif(i, dur, mb);
     }
+    let f = i.fps.map_or_else(|| default_fps(src_f, i.fmt), |f| f.min(src_f));
     let aud = if i.audio.is_empty() { 0.0 } else { AUDIO_K };
     let (min, rec) = tables(i.fmt == Format::H264);
     let src_rec = tables(!(i.src.codec.contains("HEVC") || i.src.codec == "AV1")).1;
@@ -220,7 +233,7 @@ pub fn plan(i: &PlanIn) -> Plan {
         low,
         audio: i.audio.clone(),
         audio_kbps: AUDIO_K,
-        fps_locked: false,
+        shrink: false,
         cap,
         picks: vec![],
     };
@@ -228,13 +241,12 @@ pub fn plan(i: &PlanIn) -> Plan {
         // full resolution and frame rate (or your picks) at about the recording's own bitrate, or
         // YouTube's recommended one when the file doesn't say
         let h = i.res.map_or(i.src.h, |r| r.min(i.src.h));
-        let f = i.fps.map_or(src_f, |f| f.min(src_f));
         let vk = cap_at(h, f).unwrap_or_else(|| live(rec, f64::from(h), f));
         return out(h, f, (vk + aud) * 1000.0 / 8.0 * dur, false, Some(vk));
     }
     let vk = (max_b * 8.0 / 1000.0 / dur * 0.97 - aud).max(30.0);
-    // each candidate is exported and scored with VMAF; the plan shows the largest
-    let cands = candidates(i);
+    // samples at each candidate are scored with VMAF; the plan shows the largest
+    let cands = candidates(i, f);
     let (h, f) = cands[0];
     let picks = if cands.len() > 1 { cands.iter().map(|&(h, f)| (h, f, cap_at(h, f))).collect() } else { vec![] };
     let cap = cap_at(h, f);
@@ -244,59 +256,97 @@ pub fn plan(i: &PlanIn) -> Plan {
     Plan { picks, ..out(h, f, (used + aud) * 1000.0 / 8.0 * dur * 1.01, low, cap) }
 }
 
-fn plan_gif(i: &PlanIn, dur: f64, mb: f64) -> Plan {
+/// A GIF's estimated size in bytes: about 0.1 bytes a pixel a frame, RadClip's own measure. The export
+/// checks the real size and makes the GIF smaller if it's over.
+fn gif_bytes(i: &PlanIn, h: u32, f: f64, dur: f64) -> f64 {
+    let ar = f64::from(i.src.w) / f64::from(i.src.h.max(1));
+    f64::from(h) * f64::from(h) * ar * f * dur * 0.1
+}
+
+/// The GIF frame rate for a pick: the nearest one that plays evenly at or under it.
+fn gif_fps(i: &PlanIn) -> f64 {
     let rates = gif_rates(i.src.fps);
-    let last = rates[rates.len() - 1];
-    let max_b = mb * 1e6;
-    let ar = f64::from(i.src.w) / f64::from(i.src.h);
-    // 480p and 20 fps to start, and to fit, 10 fps before a smaller picture: RadClip's own choices,
-    // as no standard says what a GIF needs
-    let h0 = i.res.unwrap_or(480).min(i.src.h);
-    let want = i.fps.unwrap_or(20.0);
-    let f0 = rates.iter().copied().find(|x| *x <= want).unwrap_or(last);
-    let est = |h: u32, f: f64| f64::from(h) * f64::from(h) * ar * f * dur * 0.1;
-    let (mut h, mut f) = (h0, f0);
-    // to fit: Auto drops the frame rate from 20 straight to 10 and then the resolution; a picked rate stays
-    if max_b > 0.0 {
-        for _ in 0..20 {
-            if est(h, f) <= max_b * 0.92 {
-                break;
-            }
-            if i.fps.is_none() && f > 10.0 && rates.contains(&10.0) && h <= 360 {
-                f = 10.0;
-            } else if h > 64 {
-                h = (((f64::from(h) * 0.85 / 2.0).round() * 2.0) as u32).max(64);
-            } else {
-                break;
-            }
+    let want = i.fps.unwrap_or_else(|| default_fps(i.src.fps, Format::Gif));
+    rates.iter().copied().find(|x| *x <= want + 0.01).unwrap_or(rates[rates.len() - 1])
+}
+
+/// Whether a GIF at height `h` is expected to fit the max size, with 8% to spare.
+pub fn gif_fits(i: &PlanIn, h: u32) -> bool {
+    i.mb <= 0.0 || gif_bytes(i, h.min(i.src.h), gif_fps(i), i.len.max(0.05)) <= i.mb * 1e6 * 0.92
+}
+
+fn plan_gif(i: &PlanIn, dur: f64, mb: f64) -> Plan {
+    let f = gif_fps(i);
+    let picked = i.res.map(|r| r.min(i.src.h)).filter(|h| gif_fits(i, *h));
+    let h = picked.unwrap_or_else(|| {
+        if mb <= 0.0 {
+            return i.src.h;
         }
+        // size grows with the square of the height: the height whose estimate fits
+        let fit = (mb * 1e6 * 0.92 / gif_bytes(i, 1, f, dur)).sqrt();
+        ((fit.min(f64::from(i.src.h)) / 2.0).floor() as u32 * 2).max(64)
+    });
+    let est = gif_bytes(i, h, f, dur);
+    Plan {
+        fmt: i.fmt,
+        h,
+        f,
+        est: if mb > 0.0 { est.min(mb * 1e6) } else { est },
+        mb,
+        low: false,
+        audio: vec![],
+        audio_kbps: AUDIO_K,
+        shrink: picked.is_none(),
+        cap: None,
+        picks: vec![],
     }
-    let low = max_b > 0.0 && (f64::from(h) < f64::from(h0) * 0.75 || f < f0 * 0.6);
-    let e = est(h, f);
-    let e = if max_b > 0.0 { e.min(max_b.max(e * 0.5)) } else { e };
-    Plan { fmt: i.fmt, h, f, est: e, mb, low, audio: vec![], audio_kbps: 128.0, fps_locked: i.fps.is_some(), cap: None, picks: vec![] }
 }
 
 /// The export's options. Height and frame rate are only set when they change from the source (GIF
-/// always sets both).
+/// always sets both). A GIF at a size you picked keeps it, so it has no size to shrink to.
 pub fn export_opts(path: &str, (s, e): (f64, f64), src: &Source, p: &Plan) -> ClipOpts {
     let gif = p.fmt == Format::Gif;
     ClipOpts {
         path: path.into(),
         start: s,
         end: e,
-        max_mb: p.mb,
+        max_mb: if gif && !p.shrink { 0.0 } else { p.mb },
         format: p.fmt,
         height: (gif || p.h < src.h).then_some(p.h),
         fps: (gif || (p.f - src.fps).abs() > 0.01).then_some(p.f),
         audio: p.audio.iter().map(|i| *i as u32).collect(),
         src_height: src.h,
         max_video_kbps: p.cap,
-        fps_locked: p.fps_locked,
         audio_kbps: p.audio_kbps,
         picks: p.picks.clone(),
         src_fps: src.fps,
     }
+}
+
+/// How long each of Auto's samples is, seconds.
+pub const SAMPLE_S: f64 = 2.0;
+
+/// Where Auto's samples of a clip are, as (start, length) in seconds from the clip's start. A clip up to
+/// 8 s is one sample. A longer one gets three 2-second samples, picked by the bytes the original spends
+/// on each 2 seconds, which is how hard they are to encode: the hardest, the one a quarter of the way
+/// down, and the median. They lean to the hard parts, where a small size shows first. Without the
+/// bytes, the samples are spread evenly.
+pub fn sample_spans(len: f64, bytes: Option<&[u64]>) -> Vec<(f64, f64)> {
+    if len <= 8.0 {
+        return vec![(0.0, len)];
+    }
+    let n = (len / SAMPLE_S).floor() as usize;
+    let mut ks = match bytes.filter(|b| b.len() >= n && b[..n].iter().any(|x| *x > 0)) {
+        Some(b) => {
+            let mut order: Vec<usize> = (0..n).collect();
+            order.sort_by_key(|k| std::cmp::Reverse(b[*k]));
+            vec![order[0], order[n / 4], order[n / 2]]
+        }
+        None => vec![n / 6, n / 2, n * 5 / 6],
+    };
+    ks.sort_unstable();
+    ks.dedup();
+    ks.into_iter().map(|k| (k as f64 * SAMPLE_S, SAMPLE_S)).collect()
 }
 
 /// The max size box's number, accepting a comma as the decimal mark; 0 when it isn't a number.
@@ -315,15 +365,6 @@ pub fn nearest(opts: &[f64], val: f64) -> usize {
 /// A clip's length: tenths of a second under a minute (9.6 s), else 1:05.3.
 pub fn len_text(len: f64) -> String {
     if len < 60.0 { format!("{len:.1} s") } else { fmt3(len) }
-}
-
-/// The resolution setting after switching format: a picked size doesn't carry over between GIF and
-/// video. None keeps the setting.
-pub fn res_after_format(was: Format, now: Format, res: Option<u32>, src_h: u32, auto_h: u32) -> Option<u32> {
-    if (was == Format::Gif) == (now == Format::Gif) || res.is_none() {
-        return None;
-    }
-    Some(if now == Format::Gif { src_h.min(480) } else { auto_h })
 }
 
 /// ffmpeg's last line for a failed export, kept short. None when it was cancelled.
@@ -349,21 +390,6 @@ fn fmt_enc(e: &Encoders, f: Format) -> &FormatEnc {
         Format::Hevc => &e.hevc,
         _ => &e.av1,
     }
-}
-
-/// Where a format will be encoded: (graphics card?, warn?, hover text).
-pub fn enc_info(enc: Option<&Encoders>, f: Format) -> Option<(bool, bool, String)> {
-    let e = enc.filter(|e| e.ffmpeg && f != Format::Gif)?;
-    let x = fmt_enc(e, f);
-    if x.hw.is_some() {
-        return Some((true, false, "Using your graphics card".into()));
-    }
-    Some(match x.reason {
-        // a card that's there but failed is the one case the user can fix, so it's marked
-        Some(CpuReason::Failed) => (false, true, "Your graphics card didn't respond. See Diagnostics in About.".into()),
-        Some(CpuReason::Unsupported) => (false, false, format!("Your graphics card doesn't support {}", name(f))),
-        _ => (false, false, "No compatible graphics card".into()),
-    })
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -483,49 +509,74 @@ mod tests {
     }
 
     #[test]
-    fn a_max_size_tries_each_size_at_apples_frame_rates() {
+    fn your_frame_rate_and_auto_sizes() {
+        assert_eq!(default_fps(60., Format::H264), 60.);
+        // above 60 fps: the highest rate at 60 or under that keeps every 2nd, 3rd… frame
+        assert_eq!(default_fps(144., Format::H264), 48.);
+        assert_eq!(default_fps(120., Format::Av1), 60.);
+        assert_eq!(default_fps(60., Format::Gif), 20.);
+        assert_eq!(default_fps(8., Format::Gif), 8.);
+        assert_eq!(res_options(1080, Format::H264), [1080, 720, 480, 360]);
+        assert_eq!(res_options(1080, Format::Gif), [480, 360, 240]);
+        assert_eq!(res_options(200, Format::Gif), [200]);
         let picks = |i: PlanIn| plan(&i).picks.iter().map(|(h, f, _)| (*h, *f)).collect::<Vec<_>>();
-        assert_eq!(picks(PlanIn { mb: 10., ..base() }), [(1080, 60.), (720, 60.), (480, 30.), (360, 30.)]);
+        assert_eq!(picks(PlanIn { mb: 10., ..base() }), [(1080, 60.), (720, 60.), (480, 60.), (360, 60.)]);
         let p = plan(&PlanIn { mb: 10., ..base() });
         assert_eq!((p.h, p.f), (1080, 60.));
-        // above 60 fps: the highest rate at 60 or under that keeps every 2nd, 3rd… frame, as Apple's ladder stops at 60
+        // your frame rate at every size
+        assert!(picks(PlanIn { mb: 10., fps: Some(30.), ..base() }).iter().all(|(_, f)| *f == 30.));
         let src = Source { fps: 144., ..base().src };
-        assert_eq!(picks(PlanIn { mb: 10., src: src.clone(), ..base() })[..2], [(1080, 48.), (720, 48.)]);
-        let src = Source { fps: 120., ..src };
-        assert_eq!(picks(PlanIn { mb: 10., src, ..base() })[1..3], [(720, 60.), (480, 30.)]);
-        // a picked frame rate stays at every size
-        assert!(picks(PlanIn { mb: 10., fps: Some(60.), ..base() }).iter().all(|(_, f)| *f == 60.));
+        assert!(picks(PlanIn { mb: 10., src, ..base() }).iter().all(|(_, f)| *f == 48.));
         // a picked size is the only one, so nothing is compared
         let p = plan(&PlanIn { mb: 10., res: Some(480), ..base() });
-        assert_eq!((p.h, p.f, p.picks.len()), (480, 30., 0));
+        assert_eq!((p.h, p.f, p.picks.len()), (480, 60., 0));
         let p = plan(&PlanIn { mb: 1., len: 60., res: Some(2160), fps: Some(120.), ..base() });
         assert_eq!((p.h, p.f), (1080, 60.));
-        // no max size: nothing to compare
-        assert_eq!(plan(&base()).picks, []);
+        // no max size: the original's size, nothing to compare
+        let p = plan(&PlanIn { fps: Some(30.), ..base() });
+        assert_eq!((p.h, p.f, p.picks.len()), (1080, 30., 0));
         let o = export_opts("a", (0., 30.), &base().src, &plan(&PlanIn { mb: 10., ..base() }));
         assert_eq!((o.picks.len(), o.src_fps), (4, 60.));
     }
 
     #[test]
+    fn samples() {
+        assert_eq!(sample_spans(6., None), [(0., 6.)]);
+        assert_eq!(sample_spans(30., None), [(4., 2.), (14., 2.), (24., 2.)]);
+        // the hardest 2 seconds, a quarter of the way down, and the median
+        let b = [5, 9, 1, 7, 3, 8, 2, 6, 4, 0];
+        assert_eq!(sample_spans(20., Some(&b)), [(2., 2.), (6., 2.), (16., 2.)]);
+        // nothing measured: spread evenly
+        assert_eq!(sample_spans(20., Some(&[0; 10])), sample_spans(20., None));
+    }
+
+    #[test]
     fn gifs() {
-        let g = |mb, fps| plan(&PlanIn { fmt: Format::Gif, len: 5., mb, fps, ..base() });
-        let p = g(5., None);
-        assert_eq!((p.h, p.f, p.low, p.fps_locked), (480, 20., false, false));
-        let p = g(2., None);
-        assert_eq!((p.h, p.f, p.low), (346, 10., true));
-        let p = g(2., Some(20.));
-        assert!(p.f == 20. && p.fps_locked && p.h < 346);
-        let o = export_opts("a", (0., 5.), &base().src, &p);
-        assert_eq!((o.height, o.fps, o.max_video_kbps), (Some(p.h), Some(20.), None));
+        let g = |mb, res| PlanIn { fmt: Format::Gif, len: 5., mb, res, ..base() };
+        // no max size: the original's size at 20 fps
+        let p = plan(&g(0., None));
+        assert_eq!((p.h, p.f, p.shrink), (1080, 20., true));
+        // a max size: the highest that fits
+        let p = plan(&g(5., None));
+        assert!(p.h > 360 && p.h < 1080 && p.h.is_multiple_of(2) && p.est <= 5e6, "{}p", p.h);
+        assert!(gif_fits(&g(5., None), p.h) && !gif_fits(&g(5., None), p.h + 20));
+        // a picked size that fits is kept; one that doesn't falls back to Auto
+        let p = plan(&g(5., Some(240)));
+        assert_eq!((p.h, p.shrink), (240, false));
+        assert_eq!(plan(&g(0.5, Some(480))), plan(&g(0.5, None)));
+        // your frame rate stays; a smaller picture makes up for it
+        let fast = plan(&PlanIn { fps: Some(50.), ..g(5., None) });
+        assert!(fast.f == 50. && fast.h < plan(&g(5., None)).h);
+        let o = export_opts("a", (0., 5.), &base().src, &fast);
+        assert_eq!((o.height, o.fps, o.max_mb, o.max_video_kbps), (Some(fast.h), Some(50.), 5., None));
+        // a picked size isn't shrunk to fit
+        assert_eq!(export_opts("a", (0., 5.), &base().src, &plan(&g(5., Some(240)))).max_mb, 0.);
     }
 
     #[test]
     fn export_options() {
         let o = export_opts("a", (1., 11.), &base().src, &plan(&base()));
         assert_eq!((o.height, o.fps, o.max_mb, o.audio_kbps), (None, None, 0., 128.));
-        assert_eq!(res_after_format(Format::H264, Format::Gif, Some(1080), 1440, 1080), Some(480));
-        assert_eq!(res_after_format(Format::Gif, Format::Av1, Some(480), 1440, 1080), Some(1080));
-        assert_eq!(res_after_format(Format::H264, Format::Av1, Some(720), 1440, 1080), None);
     }
 
     #[test]
