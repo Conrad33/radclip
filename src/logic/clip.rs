@@ -1,6 +1,6 @@
 //! Clip export choices: resolution, frame rate and bitrate for a format and size limit.
 //!
-//! Auto picks by published standards, so its choices aren't a matter of taste:
+//! Auto's choices come from published sources where there are any:
 //! - Video with a max size: the budget is the size over the length, less 128 kbps audio. Auto picks the
 //!   largest resolution whose YouTube live minimum bitrate fits (`MIN_*`). A live encoder gets one pass
 //!   in real time and an export gets as long as it needs, so the export looks at least as good.
