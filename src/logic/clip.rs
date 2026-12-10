@@ -2,10 +2,11 @@
 //!
 //! Auto sets the resolution and frame rate of an export.
 //!
-//! With a max size, Auto works out the max bitrate: size ÷ length × 0.97 − 128 kbps for audio. Each
-//! resolution and frame rate needs a minimum bitrate to look clean. Below it, the picture turns blocky.
-//! Auto picks the quality with the highest minimum that the max bitrate meets, using YouTube's table for
-//! live streams. Like that table, it uses 60 fps only at 720p and above, and nothing smaller than 360p.
+//! With a max size, Auto works out the max bitrate: size ÷ length × 0.97 − 128 kbps for audio. It exports
+//! the clip at each resolution from the original's down to 360p, at that bitrate, and scores each export
+//! against the original with VMAF, Netflix's measure of how close a video looks to its source. It keeps
+//! the one that scores highest. The frame rate follows Apple's guidelines for streaming video: the
+//! original's at 720p and above, at most 30 fps below.
 //!
 //! Without a max size, Auto keeps the original resolution and frame rate.
 //!
@@ -104,35 +105,21 @@ fn tables(h264: bool) -> (&'static Live, &'static Live) {
     if h264 { (&MIN_H264, &REC_H264) } else { (&MIN_NEW, &REC_NEW) }
 }
 
-/// What Auto can export with a max size, most demanding first: the sizes from the source's down to 360p
-/// (YouTube's smallest), each at the source's frame rate and at 30 fps, with more than 30 fps only from
-/// 720p up, as YouTube lists them. A size or frame rate you pick is the only one tried.
-fn options(i: &PlanIn, min: &Live) -> Vec<(u32, f64)> {
+/// What an export with a max size tries, largest first: each size from the source's down to 360p, or only
+/// the one you pick. The frame rate follows Apple's HLS ladder (developer.apple.com/documentation/
+/// http-live-streaming/hls-authoring-specification-for-apple-devices, read 2026-12-10), which keeps the
+/// source's rate at 540p and up and uses 30 fps below, up to 60 fps: with RadClip's sizes, the source's
+/// at 720p and up, at most 30 at 480p and below. A frame rate you pick is used at every size.
+fn candidates(i: &PlanIn) -> Vec<(u32, f64)> {
     let (src_h, src_f) = (i.src.h, i.src.fps);
     let hs: Vec<u32> = match i.res {
         Some(r) => vec![r.min(src_h)],
         None => res_choices(src_h).into_iter().filter(|h| *h >= 360 || *h == src_h).collect(),
     };
-    let rates = if let Some(f) = i.fps {
-        vec![f.min(src_f)]
-    } else {
-        let fs = fps_choices(src_f, i.fmt);
-        let at_most = |x: f64| fs.iter().copied().find(|f| *f <= x + 0.5).unwrap_or(src_f);
-        let (hi, lo) = (at_most(60.0), at_most(30.0));
-        if (hi - lo).abs() < 0.01 { vec![hi] } else { vec![hi, lo] }
-    };
-    let mut l: Vec<(u32, f64)> = hs
-        .iter()
-        .flat_map(|h| {
-            let ok: Vec<f64> = rates.iter().copied().filter(|f| i.fps.is_some() || *h >= 720 || *f <= 30.5).collect();
-            let ok = if ok.is_empty() { vec![rates[rates.len() - 1]] } else { ok };
-            ok.into_iter().map(move |f| (*h, f))
-        })
-        .collect();
-    let need = |(h, f): (u32, f64)| live(min, f64::from(h), f);
-    // ties cost the same, so the higher frame rate, then the larger size
-    l.sort_by(|a, b| need(*b).total_cmp(&need(*a)).then(b.1.total_cmp(&a.1)).then(b.0.cmp(&a.0)));
-    l
+    let fs = fps_choices(src_f, i.fmt);
+    let at_most = |x: f64| fs.iter().copied().find(|f| *f <= x + 0.5).unwrap_or(x.min(src_f));
+    let (hi, lo) = (at_most(60.0), at_most(30.0));
+    hs.into_iter().map(|h| (h, i.fps.map_or(if h >= 720 { hi } else { lo }, |f| f.min(src_f)))).collect()
 }
 
 /// Frame rates you can pick: the source's own rate and the ones that keep every 2nd, 3rd… frame, so
@@ -202,6 +189,8 @@ pub struct Plan {
     pub fps_locked: bool,
     /// upper limit for the video bitrate, kbps
     pub cap: Option<f64>,
+    /// with a max size and Auto: the sizes and frame rates to export and score, each with its cap
+    pub picks: Vec<(u32, f64, Option<f64>)>,
 }
 
 pub fn plan(i: &PlanIn) -> Plan {
@@ -222,8 +211,19 @@ pub fn plan(i: &PlanIn) -> Plan {
         let vk = i.src_kbps?;
         Some((vk * live(rec, f64::from(h), f) / live(src_rec, src_h, src_f) * 1.15).max(300.0))
     };
-    let out =
-        |h, f, est, low, cap| Plan { fmt: i.fmt, h, f, est, mb, low, audio: i.audio.clone(), audio_kbps: AUDIO_K, fps_locked: false, cap };
+    let out = |h, f, est, low, cap| Plan {
+        fmt: i.fmt,
+        h,
+        f,
+        est,
+        mb,
+        low,
+        audio: i.audio.clone(),
+        audio_kbps: AUDIO_K,
+        fps_locked: false,
+        cap,
+        picks: vec![],
+    };
     if no_limit {
         // full resolution and frame rate (or your picks) at about the recording's own bitrate, or
         // YouTube's recommended one when the file doesn't say
@@ -233,15 +233,15 @@ pub fn plan(i: &PlanIn) -> Plan {
         return out(h, f, (vk + aud) * 1000.0 / 8.0 * dur, false, Some(vk));
     }
     let vk = (max_b * 8.0 / 1000.0 / dur * 0.97 - aud).max(30.0);
-    // the most demanding option whose YouTube minimum the max bitrate meets, else the least demanding
-    let opts = options(i, min);
-    let need = |h: u32, f: f64| live(min, f64::from(h), f);
-    let (h, f) = opts.iter().copied().find(|(h, f)| vk >= need(*h, *f)).unwrap_or(opts[opts.len() - 1]);
+    // each candidate is exported and scored with VMAF; the plan shows the largest
+    let cands = candidates(i);
+    let (h, f) = cands[0];
+    let picks = if cands.len() > 1 { cands.iter().map(|&(h, f)| (h, f, cap_at(h, f))).collect() } else { vec![] };
     let cap = cap_at(h, f);
     let used = cap.map_or(vk, |c| vk.min(c));
-    // low quality: the size limit (not the source) leaves less than YouTube's minimum
-    let low = cap.is_none_or(|c| vk < c) && vk < need(h, f);
-    out(h, f, (used + aud) * 1000.0 / 8.0 * dur * 1.01, low, cap)
+    // low quality: the size limit (not the source) leaves less than YouTube's lowest minimum, for 360p
+    let low = cap.is_none_or(|c| vk < c) && vk < live(min, 360.0, 30.0);
+    Plan { picks, ..out(h, f, (used + aud) * 1000.0 / 8.0 * dur * 1.01, low, cap) }
 }
 
 fn plan_gif(i: &PlanIn, dur: f64, mb: f64) -> Plan {
@@ -274,7 +274,7 @@ fn plan_gif(i: &PlanIn, dur: f64, mb: f64) -> Plan {
     let low = max_b > 0.0 && (f64::from(h) < f64::from(h0) * 0.75 || f < f0 * 0.6);
     let e = est(h, f);
     let e = if max_b > 0.0 { e.min(max_b.max(e * 0.5)) } else { e };
-    Plan { fmt: i.fmt, h, f, est: e, mb, low, audio: vec![], audio_kbps: 128.0, fps_locked: i.fps.is_some(), cap: None }
+    Plan { fmt: i.fmt, h, f, est: e, mb, low, audio: vec![], audio_kbps: 128.0, fps_locked: i.fps.is_some(), cap: None, picks: vec![] }
 }
 
 /// The export's options. Height and frame rate are only set when they change from the source (GIF
@@ -294,6 +294,8 @@ pub fn export_opts(path: &str, (s, e): (f64, f64), src: &Source, p: &Plan) -> Cl
         max_video_kbps: p.cap,
         fps_locked: p.fps_locked,
         audio_kbps: p.audio_kbps,
+        picks: p.picks.clone(),
+        src_fps: src.fps,
     }
 }
 
@@ -464,8 +466,6 @@ mod tests {
 
     #[test]
     fn fits_the_limit() {
-        let p = plan(&PlanIn { fmt: Format::Av1, mb: 10., ..base() });
-        assert_eq!((p.h, p.f, p.audio_kbps, p.low), (720, 60., 128., false));
         for fmt in [Format::H264, Format::Hevc, Format::Av1] {
             for mb in [1., 4., 8., 25., 100.] {
                 for len in [5., 30., 300.] {
@@ -475,43 +475,35 @@ mod tests {
                 }
             }
         }
-        let p = plan(&PlanIn { mb: 1., len: 300., ..base() });
-        assert_eq!((p.h, p.f, p.audio_kbps), (360, 30., 128.));
-        let p = plan(&PlanIn { mb: 1., len: 60., ..base() });
-        assert_eq!((p.h, p.f, p.low), (360, 30., true));
+        let p = plan(&PlanIn { mb: 10., ..base() });
+        assert_eq!((p.audio_kbps, p.low), (128., false));
+        // 1 MB for a minute leaves 5 kbps: under YouTube's 400 for 360p
+        assert!(plan(&PlanIn { mb: 1., len: 60., ..base() }).low);
+        assert!(!plan(&PlanIn { mb: 1., len: 10., ..base() }).low);
+    }
+
+    #[test]
+    fn a_max_size_tries_each_size_at_apples_frame_rates() {
+        let picks = |i: PlanIn| plan(&i).picks.iter().map(|(h, f, _)| (*h, *f)).collect::<Vec<_>>();
+        assert_eq!(picks(PlanIn { mb: 10., ..base() }), [(1080, 60.), (720, 60.), (480, 30.), (360, 30.)]);
+        let p = plan(&PlanIn { mb: 10., ..base() });
+        assert_eq!((p.h, p.f), (1080, 60.));
+        // above 60 fps: the highest rate at 60 or under that keeps every 2nd, 3rd… frame, as Apple's ladder stops at 60
+        let src = Source { fps: 144., ..base().src };
+        assert_eq!(picks(PlanIn { mb: 10., src: src.clone(), ..base() })[..2], [(1080, 48.), (720, 48.)]);
+        let src = Source { fps: 120., ..src };
+        assert_eq!(picks(PlanIn { mb: 10., src, ..base() })[1..3], [(720, 60.), (480, 30.)]);
+        // a picked frame rate stays at every size
+        assert!(picks(PlanIn { mb: 10., fps: Some(60.), ..base() }).iter().all(|(_, f)| *f == 60.));
+        // a picked size is the only one, so nothing is compared
+        let p = plan(&PlanIn { mb: 10., res: Some(480), ..base() });
+        assert_eq!((p.h, p.f, p.picks.len()), (480, 30., 0));
         let p = plan(&PlanIn { mb: 1., len: 60., res: Some(2160), fps: Some(120.), ..base() });
         assert_eq!((p.h, p.f), (1080, 60.));
-        let fit = |audio| {
-            let p = plan(&PlanIn { mb: 3.95, len: 10., audio, ..base() });
-            (p.h, p.f)
-        };
-        assert_eq!((fit(vec![0]), fit(vec![])), ((480, 30.), (720, 60.)));
-    }
-
-    #[test]
-    fn the_most_demanding_row_that_fits() {
-        // 30 s of 1080p60 in H.264; the max bitrate is the MB × 8000 ÷ 30 × 0.97 − 128
-        let at = |mb| {
-            let p = plan(&PlanIn { mb, ..base() });
-            (p.h, p.f)
-        };
-        assert_eq!(at(25.), (1080, 60.)); // 6339 kbps: 1080p60 needs 6000
-        assert_eq!(at(21.8), (1080, 30.)); // 5685: 1080p30 needs 5000, before 720p60's 3000
-        assert_eq!(at(15.), (720, 60.)); // 3752
-        assert_eq!(at(8.2), (480, 30.)); // 1993: 480p is 30 fps only
-        // a picked frame rate stays
-        let p = plan(&PlanIn { mb: 8.2, fps: Some(60.), ..base() });
-        assert_eq!((p.h, p.f), (480, 60.));
-    }
-
-    #[test]
-    fn hevc_and_av1_fit_more_than_h264_and_the_same_as_each_other() {
-        // 30 s of 1080p60 in 18 MB: 4.5 Mbps for the video, under H.264's 6 for 1080p60 but over HEVC's 4
-        let at = |fmt| {
-            let p = plan(&PlanIn { fmt, mb: 18., ..base() });
-            (p.h, p.f)
-        };
-        assert_eq!([at(Format::H264), at(Format::Hevc), at(Format::Av1)], [(720, 60.), (1080, 60.), (1080, 60.)]);
+        // no max size: nothing to compare
+        assert_eq!(plan(&base()).picks, []);
+        let o = export_opts("a", (0., 30.), &base().src, &plan(&PlanIn { mb: 10., ..base() }));
+        assert_eq!((o.picks.len(), o.src_fps), (4, 60.));
     }
 
     #[test]

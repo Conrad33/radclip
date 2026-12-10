@@ -161,7 +161,12 @@ fn quality(ui: &mut Ui, app: &mut App, r: Rect, plan: &lc::Plan, custom: bool, t
     let p = ui.painter().clone();
     fill(&p, r, 12.0, rgba(0xffffff0d));
     let (x, iw) = (r.min.x + 14.0, r.width() - 28.0);
-    let big = format!("{}p · {} fps", plan.h, lf::fps_str(plan.f));
+    // Auto with a max size compares sizes when exporting
+    let big = if plan.picks.is_empty() {
+        format!("{}p · {} fps", plan.h, lf::fps_str(plan.f))
+    } else {
+        format!("Best of {} sizes", plan.picks.len())
+    };
     let bw = width(ui.ctx(), &big, bold(22.0));
     left(&p, &big, rect(x, r.min.y + 10.0, bw + 4.0, 30.0), bold(22.0), INK);
     let (s, bg, ink) = if custom { ("CUSTOM", rgba(0xffffff24), rgba(0xe8e8e8ff)) } else { ("AUTO", rgba(0x3ea6ff2e), rgba(0x7cc0ffff)) };
@@ -170,12 +175,18 @@ fn quality(ui: &mut Ui, app: &mut App, r: Rect, plan: &lc::Plan, custom: bool, t
     mid(&p, s, b, bold(11.0), ink);
     if !custom {
         let t = match (plan.fmt == Format::Gif, plan.mb > 0.0) {
-            (false, true) => "Picks the best quality for this size, following YouTube's guidelines",
-            (false, false) => "Keeps the original quality, at about the original's bitrate",
-            (true, true) => "Picks the size and frame rate to fit the max size",
-            (true, false) => "Uses RadClip's default size and frame rate for GIFs",
+            (false, true) => match (plan.picks.first(), plan.picks.last()) {
+                (Some(top), Some(end)) => format!(
+                    "Exports each size from {}p to {}p, scores each against the original with VMAF, and keeps the best",
+                    top.0, end.0
+                ),
+                _ => "Fits the max size at this size".into(),
+            },
+            (false, false) => "Keeps the original quality, at about the original's bitrate".into(),
+            (true, true) => "Picks the size and frame rate to fit the max size".into(),
+            (true, false) => "Uses RadClip's default size and frame rate for GIFs".into(),
         };
-        tip(&ui.interact(b, Id::unique("auto"), Sense::hover()), (t, ""));
+        tip(&ui.interact(b, Id::unique("auto"), Sense::hover()), (&t, ""));
     }
     let est = format!("{}{}", if plan.mb > 0.0 { "" } else { "About " }, lf::mb_str(plan.est));
     left(&p, &est, rect(x, r.min.y + 44.0, iw, 20.0), text(13.0), SOFT);
@@ -253,7 +264,13 @@ fn exporting(ui: &mut Ui, app: &mut App, r: Rect) {
     let s = if pct > 0.0 { format!("Exporting · {pct:.0}%") } else { "Exporting".into() };
     left(&p, &s, rect(r.min.x, r.min.y + 14.0, r.width() - 90.0, 20.0), bold(13.0), INK);
     if let Some((h, f, fmt, ..)) = app.clip.meta {
-        let mut s = format!("{h}p · {} fps · {}", lf::fps_str(f), lc::name(fmt));
+        // comparing sizes: the one being exported or scored, by how far the bar is
+        let n = app.clip.picks.len();
+        let (h, f, of) = match app.clip.picks.get(((app.clip.pct * n as f64) as usize).min(n.saturating_sub(1))) {
+            Some(&(h, f)) => (h, f, format!(" · {} of {n}", ((app.clip.pct * n as f64) as usize).min(n - 1) + 1)),
+            None => (h, f, String::new()),
+        };
+        let mut s = format!("{h}p · {} fps{of} · {}", lf::fps_str(f), lc::name(fmt));
         let enc = lc::enc_info(app.enc.as_ref(), fmt);
         if enc.is_some() {
             s.push_str(" · ");
@@ -291,9 +308,11 @@ fn finished(ui: &mut Ui, app: &mut App, x: f32, mut y: f32, iw: f32, over: f64) 
         app.drag_clip();
     }
     let (Some(last), Some((h, f, _, len, _))) = (app.clip.last.clone(), app.clip.meta) else { return };
-    let (name, sub) = match &app.clip.saved {
-        Some(s) => (lf::base_of(s).to_string(), format!("Saved to {}", lf::base_of(lf::dir_of(s)))),
-        None => (lf::base_of(&last.path).to_string(), format!("{h}p · {} fps · {}", lf::fps_str(f), lc::len_text(len))),
+    let (name, sub) = if let Some(s) = &app.clip.saved {
+        (lf::base_of(s).to_string(), format!("Saved to {}", lf::base_of(lf::dir_of(s))))
+    } else {
+        let score = last.picked.map_or_else(String::new, |(.., v)| format!(" · VMAF {v:.0}"));
+        (lf::base_of(&last.path).to_string(), format!("{h}p · {} fps · {}{score}", lf::fps_str(f), lc::len_text(len)))
     };
     left(&p, &name, rect(x + 116.0, y + 14.0, iw - 126.0, 20.0), bold(13.0), INK);
     left(&p, &sub, rect(x + 116.0, y + 35.0, iw - 126.0, 18.0), text(12.5), SOFT);

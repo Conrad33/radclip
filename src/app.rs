@@ -100,6 +100,8 @@ pub struct ClipUi {
     pub saved: Option<String>,
     /// height, rate, format, length and size limit of the last export
     pub meta: Option<(u32, f64, Format, f64, f64)>,
+    /// the sizes and frame rates the export in progress tries, when Auto compares them
+    pub picks: Vec<(u32, f64)>,
     pub still: Option<Image>,
     /// the same still's pixels, for the picture under the pointer while it's dragged out
     pub still_px: Option<Pixels>,
@@ -1066,6 +1068,7 @@ impl App {
         }
         self.reqs.push(Req::Still);
         self.clip.meta = Some((p.h, p.f, p.fmt, self.clip.e - self.clip.s, p.mb * 1e6));
+        self.clip.picks = p.picks.iter().map(|(h, f, _)| (*h, *f)).collect();
         (self.clip.busy, self.clip.pct) = (true, 0.0);
         self.clip.err.clear();
         let (tx, wake) = (self.tx.clone(), self.wake.clone());
@@ -1082,6 +1085,10 @@ impl App {
         self.clip.busy = false;
         match r {
             Ok(d) => {
+                // Auto compared sizes: the panel shows the one it kept
+                if let (Some((h, f, _)), Some(m)) = (d.picked, self.clip.meta.as_mut()) {
+                    (m.0, m.1) = (h, f);
+                }
                 (self.clip.last, self.clip.saved, self.clip.done, self.clip.copied) = (Some(d), None, true, None);
             }
             Err(e) => self.clip.err = lc::export_error(&e).unwrap_or_default(),

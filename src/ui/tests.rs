@@ -178,8 +178,11 @@ fn the_finished_clip_drags_out_as_its_file() {
     let path = media("bravo.mp4");
     {
         let c = &mut h.state_mut().clip;
-        (c.done, c.last, c.meta) =
-            (true, Some(crate::clip::ClipDone { path: path.clone(), size: 11272 }), Some((180, 30.0, Format::H264, 2.0, 0.0)));
+        (c.done, c.last, c.meta) = (
+            true,
+            Some(crate::clip::ClipDone { path: path.clone(), size: 11272, picked: None }),
+            Some((180, 30.0, Format::H264, 2.0, 0.0)),
+        );
     }
     h.run_steps(2);
     let at = h.get_by_label("Finished clip").rect().center();
