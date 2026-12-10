@@ -553,14 +553,14 @@ fn vmaf_args(o: &ClipOpts, dur: f64, export: &Path, log: &str, threads: usize) -
     a.extend(["-ss".into(), fmt_t(o.start), "-t".into(), fmt_t(dur), "-i".into(), o.path.clone()]);
     let h = o.src_height.min(1080);
     let fps = if o.src_fps > 0.0 { format!(",fps={}", o.src_fps) } else { String::new() };
-    let to = |i, label| {
-        format!("[{i}:v]setpts=PTS-STARTPTS,scale=-2:{h}:flags=bicubic{},format=yuv420p[{label}]", if i == 0 { &fps } else { "" })
-    };
-    a.extend([
-        "-lavfi".into(),
-        format!("{};{};[d][r]libvmaf=log_fmt=json:log_path={log}:n_threads={threads}", to(0, "d"), to(1, "r")),
-        "-an".into(),
-    ]);
+    // the export is scaled to the original's exact size: from 854×480, -2 would give 1922 wide, not 1920
+    let graph = [
+        format!("[1:v]setpts=PTS-STARTPTS,scale=-2:{h}:flags=bicubic,format=yuv420p,split[r0][r]"),
+        format!("[0:v]setpts=PTS-STARTPTS{fps}[d0]"),
+        "[d0][r0]scale=rw:rh:flags=bicubic,format=yuv420p[d]".into(),
+        format!("[d][r]libvmaf=log_fmt=json:log_path={log}:n_threads={threads}"),
+    ];
+    a.extend(["-lavfi".into(), graph.join(";"), "-an".into()]);
     a.extend(sv(&["-f", "null", NULL_DEVICE]));
     a
 }
@@ -713,15 +713,15 @@ mod tests {
     fn vmaf_scores_the_export_against_the_same_stretch_of_the_original() {
         let a = joined(&vmaf_args(&opts(), 20.0, Path::new(r"C:\T\c.mp4.1.part"), "vmaf-1.json", 8));
         assert!(a.starts_with(r"-hide_banner") && a.contains(r"-i C:\T\c.mp4.1.part -ss 10.000 -t 20.000 -i D:\Videos\match.mkv"), "{a}");
-        assert!(a.contains("[0:v]setpts=PTS-STARTPTS,scale=-2:1080:flags=bicubic,fps=60,format=yuv420p[d]"), "{a}");
-        assert!(a.contains("[1:v]setpts=PTS-STARTPTS,scale=-2:1080:flags=bicubic,format=yuv420p[r]"), "{a}");
+        assert!(a.contains("[1:v]setpts=PTS-STARTPTS,scale=-2:1080:flags=bicubic,format=yuv420p,split[r0][r]"), "{a}");
+        assert!(a.contains("[0:v]setpts=PTS-STARTPTS,fps=60[d0];[d0][r0]scale=rw:rh:flags=bicubic,format=yuv420p[d]"), "{a}");
         assert!(a.contains("[d][r]libvmaf=log_fmt=json:log_path=vmaf-1.json:n_threads=8 -an -f null"), "{a}");
         let log = r#"{"version": "3.2.1", "pooled_metrics": {"vmaf": {"min": 80.1, "max": 99.0, "mean": 93.25}}}"#;
         assert_eq!(vmaf_mean(log), Some(93.25));
         assert_eq!(vmaf_mean("{}"), None);
         // scored at 1080p at most, the size VMAF's model was made for
         let a = joined(&vmaf_args(&ClipOpts { src_height: 2160, ..opts() }, 20.0, Path::new("c"), "v.json", 8));
-        assert!(a.contains("scale=-2:1080:flags=bicubic,fps=60") && !a.contains("2160"), "{a}");
+        assert!(a.contains("scale=-2:1080:flags=bicubic") && !a.contains("2160"), "{a}");
     }
 
     #[test]
@@ -1050,6 +1050,25 @@ mod exports {
             .collect();
         assert!(left.is_empty(), "{left:?}");
         let _ = std::fs::remove_file(&done.path);
+    }
+
+    /// A size whose width doesn't scale back exactly is still scored: 1080p at 480 is 854 wide, which
+    /// scales back to 1922, not 1920.
+    #[test]
+    #[ignore = "runs ffmpeg.exe"]
+    fn export_vmaf_scores_a_size_whose_width_rounds() {
+        let _turn = ONE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let o = auto_opts(media("magenta.mp4"), 0.0, 1.0, 0.2);
+        assert_eq!(o.src_height, 1080, "the test needs a 1920×1080 clip");
+        let c = ClipOpts { height: Some(480), picks: vec![], ..o };
+        let _ = std::fs::create_dir_all(clip_dir());
+        let file = clip_dir().join("rounds.mp4.part");
+        let (st, quiet): (ClipState, OnProgress) = (ClipState::default(), Arc::new(|_| {}));
+        st.export_video(&quiet, &c, 1.0, 0, &file, 1).expect("exports");
+        let score = st.vmaf(&quiet, &c, 1.0, &file);
+        let _ = std::fs::remove_file(&file);
+        let score = score.expect("scores");
+        assert!((0.0..=100.0).contains(&score), "VMAF {score}");
     }
 
     /// Checks Auto's samples against exporting and scoring the whole clip at every size: the size the
