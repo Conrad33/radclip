@@ -2,14 +2,18 @@
 //!
 //! Auto sets an export's resolution and frame rate for you.
 //!
-//! With a max size, it keeps the original's frame rate and picks the sharpest resolution that fits at
-//! that frame rate. The cutoff for each resolution is the lowest bitrate YouTube accepts for it at that
-//! frame rate, so the choice follows a published standard instead of a guess. If only a resolution below
-//! 480p fits, it also drops to 30 fps, since YouTube lists those sizes at 30 fps only. With no max size,
-//! it keeps the original's resolution and frame rate.
+//! A max size fixes how much data each second of video gets. Spread over too many pixels, that data runs
+//! out and the picture turns blocky, which looks worse than a smaller, clean one. So Auto picks the
+//! highest resolution that still gets enough data, and uses YouTube's minimum bitrate for each resolution
+//! as the line for "enough". It keeps the original's frame rate, so motion looks the same, and since
+//! more frames each second need more data, a higher frame rate raises that line. Below 480p there is so
+//! little data that each of 60 frames would be poor, so it drops to 30 fps, as YouTube does for those
+//! sizes. With no max size there is nothing to trade, so it keeps the original's resolution and frame rate.
 //!
-//! For GIFs, it starts at 480p and 20 fps, then lowers the frame rate and then the resolution until the
-//! GIF fits. No standard covers GIFs, so these are RadClip's own defaults.
+//! GIFs compress far worse than video, so they start small, at 480p and 20 fps. To fit a max size Auto
+//! lowers the frame rate to 10 fps first, then the resolution. No standard covers this, so these are
+//! RadClip's own choices. Frame rates are ones that divide evenly into hundredths of a second, the unit
+//! GIF stores frame times in, so every frame shows for the same time.
 
 use crate::clip::{ClipOpts, Format};
 use crate::encoders::{CpuReason, Encoders, FormatEnc};
