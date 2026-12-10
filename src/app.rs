@@ -931,10 +931,14 @@ impl App {
     pub fn clip_tracks(&self) -> Vec<usize> {
         if self.fmt() == Format::Gif { vec![] } else { self.clip.tracks.clone().unwrap_or_else(|| self.play_tracks()) }
     }
-    /// Plays the tracks that should be heard now: the clip's while its panel is open.
+    /// The tracks that should be heard now: the clip's while its panel is open. A GIF has no sound,
+    /// but the video keeps its own rather than going quiet.
+    pub fn heard_tracks(&self) -> Vec<usize> {
+        let clip = self.open == Open::Clip && self.fmt() != Format::Gif;
+        if clip { self.clip_tracks() } else { self.play_tracks() }
+    }
     pub fn audio_apply(&self) {
-        let t = if self.open == Open::Clip { self.clip_tracks() } else { self.play_tracks() };
-        self.engine.audio().set_tracks(&t);
+        self.engine.audio().set_tracks(&self.heard_tracks());
     }
 
     // ---------- panels ----------

@@ -258,10 +258,13 @@ fn the_speaker_in_the_clip_panel_picks_the_audio_tracks() {
     // the menu stays open, so a second track can be ticked too
     assert_ne!(h.state().clip_tracks(), had);
     h.get_by(track2);
-    // a GIF has no sound, so there's nothing to pick
+    assert_eq!(h.state().heard_tracks(), h.state().clip_tracks());
+    // a GIF has no sound, so there's nothing to pick, but the video doesn't go quiet
     h.key_press(egui::Key::Escape);
     h.run_steps(2);
     h.get_by_role_and_label(Role::RadioButton, "GIF").click();
     h.run_steps(2);
     assert!(h.query_by_label_contains("Audio:").is_none() && h.query_by_label("No sound").is_none());
+    assert_eq!(h.state().heard_tracks(), h.state().play_tracks());
+    assert_ne!(h.state().heard_tracks(), Vec::<usize>::new());
 }
