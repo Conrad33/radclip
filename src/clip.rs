@@ -328,7 +328,7 @@ impl ClipState {
 
     fn export_gif(&self, app: &OnProgress, o: &ClipOpts, dur: f64, target: u64, part: &Path) -> Result<(), String> {
         let mut h = o.height.unwrap_or(o.src_height.min(480)).max(64);
-        let mut fps = o.fps.unwrap_or(15.0).max(4.0);
+        let mut fps = o.fps.unwrap_or(20.0).max(4.0);
         for attempt in 1..=6 {
             self.next_try(target > 0 && attempt < 6);
             self.run(app, gif_args(o, dur, h, fps, part), &Pass { gif: true, ..Pass::whole(dur) })?;

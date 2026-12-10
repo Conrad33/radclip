@@ -169,10 +169,11 @@ fn quality(ui: &mut Ui, app: &mut App, r: Rect, plan: &lc::Plan, custom: bool, t
     fill(&p, b, 5.0, bg);
     mid(&p, s, b, bold(11.0), ink);
     if !custom {
-        let t = if plan.mb > 0.0 {
-            "Picks the best quality for this size, following YouTube's guidelines"
-        } else {
-            "Keeps the original quality, at about the original's bitrate"
+        let t = match (plan.fmt == Format::Gif, plan.mb > 0.0) {
+            (false, true) => "Picks the best quality for this size, following YouTube's guidelines",
+            (false, false) => "Keeps the original quality, at about the original's bitrate",
+            (true, true) => "Picks the size and frame rate to fit the max size",
+            (true, false) => "Uses RadClip's default size and frame rate for GIFs",
         };
         tip(&ui.interact(b, Id::unique("auto"), Sense::hover()), (t, ""));
     }

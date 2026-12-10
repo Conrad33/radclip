@@ -19,10 +19,15 @@ pub fn res_choices(src_h: u32) -> Vec<u32> {
     std::iter::once(src_h).chain([2160, 1440, 1080, 720, 480, 360, 240].into_iter().filter(|h| *h < src_h)).collect()
 }
 
-/// GIF stores frame delays in hundredths of a second, so only 100/n rates play evenly. Those up to the
-/// source's own rate (or the source's own, rounded, when it's below all of them).
+/* GIF frame rates. GIF stores each frame's delay in hundredths of a second (GIF89a, "Delay Time":
+https://www.w3.org/Graphics/GIF/spec-gif89a.txt), so only 100/n rates play evenly, and browsers slow
+delays under 2 hundredths down to 10 (https://learn.microsoft.com/en-us/archive/blogs/ieinternals/trivia-animated-gif-timing,
+https://bugzilla.mozilla.org/show_bug.cgi?id=125137), so 50 fps is the fastest. */
+const GIF_RATES: [f64; 5] = [50., 25., 20., 12.5, 10.];
+
+/// The GIF frame rates up to the source's own (or the source's own, rounded, when it's below all of them).
 pub fn gif_rates(sf: f64) -> Vec<f64> {
-    let l: Vec<f64> = [50., 25., 20., 15., 10.].into_iter().filter(|x| *x <= sf + 0.5).collect();
+    let l: Vec<f64> = GIF_RATES.into_iter().filter(|x| *x <= sf + 0.5).collect();
     if l.is_empty() { vec![sf.round()] } else { l }
 }
 
@@ -216,6 +221,8 @@ fn plan_gif(i: &PlanIn, dur: f64, mb: f64) -> Plan {
     let last = rates[rates.len() - 1];
     let max_b = mb * 1e6;
     let ar = f64::from(i.src.w) / f64::from(i.src.h);
+    // 480p and 20 fps to start, and to fit, 10 fps before a smaller picture: RadClip's own choices,
+    // as no standard says what a GIF needs
     let h0 = i.res.unwrap_or(480).min(i.src.h);
     let want = i.fps.unwrap_or(20.0);
     let f0 = rates.iter().copied().find(|x| *x <= want).unwrap_or(last);
@@ -408,7 +415,7 @@ mod tests {
 
     #[test]
     fn choices() {
-        assert_eq!(gif_rates(60.), [50., 25., 20., 15., 10.]);
+        assert_eq!(gif_rates(60.), [50., 25., 20., 12.5, 10.]);
         assert_eq!(gif_rates(8.), [8.]);
         assert_eq!(fps_choices(60., Format::H264), [60., 30., 20., 15.]);
         assert_eq!(fps_choices(59.94, Format::Av1), [59.94, 29.97, 19.98, 14.985]);
