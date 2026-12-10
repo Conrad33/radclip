@@ -1,15 +1,18 @@
 //! Clip export choices: resolution, frame rate and bitrate for a format and size limit.
 //!
-//! Auto sets an export's resolution and frame rate.
+//! Auto sets the resolution and frame rate of an export.
 //!
-//! A max size limits the data per second. Too many pixels for that data look blocky, worse than a
-//! smaller clean picture, so Auto picks the highest resolution that gets enough, using YouTube's minimum
-//! bitrates as the line. It keeps the frame rate, so motion looks the same, except below 480p, where 60
-//! frames would each get too little and it drops to 30. With no max size, it keeps the original.
+//! With a max size, Auto picks the highest resolution the size allows. A resolution needs a minimum
+//! bitrate to look clean. Below it, the picture turns blocky. Auto uses YouTube's minimum bitrates.
 //!
-//! GIFs compress poorly, so they start at 480p and 20 fps, and to fit drop to 10 fps, then shrink; these
-//! are RadClip's own choices. Frame rates divide evenly into hundredths of a second, GIF's unit for frame
-//! times, so frames show for equal times.
+//! Auto keeps the original frame rate. Below 480p, it lowers 60 fps to 30 fps. At those sizes the
+//! bitrate is too low for 60 clean frames per second.
+//!
+//! Without a max size, Auto keeps the original resolution and frame rate.
+//!
+//! GIFs start at 480p and 20 fps. To fit a max size, Auto lowers the frame rate to 10 fps, then the
+//! resolution. These values are RadClip's own, as no standard covers GIFs. GIF frame rates are limited to
+//! ones that play evenly, because GIF stores frame times in hundredths of a second.
 
 use crate::clip::{ClipOpts, Format};
 use crate::encoders::{CpuReason, Encoders, FormatEnc};
