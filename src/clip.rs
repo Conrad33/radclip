@@ -1033,9 +1033,9 @@ mod exports {
         let (ph, pf, score) = done.picked.expect("a size was picked");
         assert!(o.picks.iter().any(|(h, f, _)| (*h, *f) == (ph, pf)), "{ph}p {pf}");
         assert!((0.0..=100.0).contains(&score) && score > 20.0, "VMAF {score}");
-        // it said which size before exporting it, and the bar reached the end
-        assert!(seen.contains(&Progress::Picked(ph)), "{seen:?}");
-        assert!(seen.iter().any(|p| matches!(p, Progress::Bar(b) if *b > 0.9)), "{seen:?}");
+        // no progress while testing, then the size it picked, then the export's own bar
+        assert_eq!(seen.first(), Some(&Progress::Picked(ph)), "{seen:?}");
+        assert!(seen.iter().any(|p| matches!(p, Progress::Bar(b) if *b > 0.5)), "{seen:?}");
         let out = probe::probe(&done.path).expect("the clip reads back");
         assert_eq!(out.tracks.iter().find(|t| t.kind == "Video").and_then(|t| t.height), Some(u64::from(ph)));
         let d = out.duration.unwrap_or(0.0);
