@@ -55,7 +55,10 @@ fn main() {
     if let Some(pid) = relaunch.wait_pid {
         recover::wait_for(pid);
     }
-    if window::hand_over(path.as_deref()) {
+    // a file goes to the window used last, unless this copy was asked for a window of its own or is
+    // a restart after a failure
+    let new = args.iter().any(|a| a == "--new") || relaunch.cause.is_some();
+    if !new && window::hand_over(path.as_deref()) {
         return;
     }
     recover::install(&relaunch, path.clone());

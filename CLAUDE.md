@@ -10,7 +10,7 @@ Each module starts with a `//!` comment saying what it does.
 
 | Module | What it owns |
 | --- | --- |
-| `main.rs` | arguments, the single running copy, crash recovery, then `window::run` |
+| `main.rs` | arguments, handing a file to the window used last (each window is its own copy of the app), crash recovery, then `window::run` |
 | `window.rs` | the window, startup order, when to draw, input messages, what the app asks of Windows |
 | `exchange.rs` | files and pictures in and out: drag and drop both ways, the clipboard, open and save dialogs |
 | `first.rs` | what shows before the graphics device is ready: the first frame and the interface, painted with GDI |
