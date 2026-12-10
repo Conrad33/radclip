@@ -97,9 +97,51 @@ fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain([0]).collect()
 }
 
-/// Passes a path on to the copy of the app that's already running. False if there's none or it
-/// didn't take the path, so this copy should run.
+/// A window property holding when the window was last active, so a file opened from Explorer goes to
+/// the window used last.
+const USED: PCWSTR = w!("RadClip.used");
+
+fn mark_used(hwnd: HWND) {
+    let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as usize);
+    // SAFETY: a plain call; the property holds a number, not a handle, and goes with the window.
+    unsafe {
+        let _ = SetPropW(hwnd, USED, Some(HANDLE(ms as _)));
+    }
+}
+
+/// The RadClip window used last, in any copy of the app. One that has never been active counts as
+/// used before every other.
+fn last_used() -> Option<HWND> {
+    let mut best: Option<(usize, HWND)> = None;
+    let mut after = None;
+    // SAFETY: plain calls; a window that closes meanwhile only ends the search or reads as unused.
+    unsafe {
+        while let Ok(h) = FindWindowExW(None, after, CLASS, None) {
+            let t = GetPropW(h, USED).0 as usize;
+            if best.is_none_or(|(b, _)| t > b) {
+                best = Some((t, h));
+            }
+            after = Some(h);
+        }
+    }
+    best.map(|(_, h)| h)
+}
+
+/// Starts another copy of the app in a window of its own, with the video if there is one.
+pub fn new_window(path: Option<&str>) -> std::result::Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| format!("Couldn't open a new window: {e}"))?;
+    // SAFETY: a plain call; lets the new copy's window come to the front.
+    unsafe {
+        let _ = AllowSetForegroundWindow(ASFW_ANY);
+    }
+    std::process::Command::new(exe).args(path).arg("--new").spawn().map(drop).map_err(|e| format!("Couldn't open a new window: {e}"))
+}
+
+/// Passes a file on to the window used last, in a copy of the app that's already running. False if
+/// there's none or it didn't take the file, so this copy should run. With no file, this copy is a
+/// new window.
 pub fn hand_over(path: Option<&str>) -> bool {
+    let Some(path) = path else { return false };
     // SAFETY: plain calls; the mutex is kept for the life of the process, and the copied data outlives
     // the message.
     unsafe {
@@ -110,9 +152,9 @@ pub fn hand_over(path: Option<&str>) -> bool {
         }
         // it may still be making its window
         for _ in 0..60 {
-            if let Ok(h) = FindWindowW(CLASS, None) {
-                let full = path.map(|p| std::path::absolute(p).map_or_else(|_| p.to_string(), |p| p.to_string_lossy().into_owned()));
-                let data = wide(full.as_deref().unwrap_or(""));
+            if let Some(h) = last_used() {
+                let full = std::path::absolute(path).map_or_else(|_| path.to_string(), |p| p.to_string_lossy().into_owned());
+                let data = wide(&full);
                 let c = COPYDATASTRUCT { dwData: 1, cbData: (data.len() * 2) as u32, lpData: data.as_ptr() as _ };
                 let mut pid = 0;
                 GetWindowThreadProcessId(h, Some(&raw mut pid));
@@ -173,6 +215,8 @@ pub fn run(start: impl FnOnce(&mut App)) -> Result<()> {
         };
         RegisterClassExW(&raw const wc);
         let top = if app.prefs.on_top { WS_EX_TOPMOST } else { WINDOW_EX_STYLE(0) };
+        // another copy's window, for this one to step down from
+        let from = last_used();
         let hwnd = CreateWindowExW(
             WS_EX_APPWINDOW | top,
             CLASS,
@@ -189,7 +233,7 @@ pub fn run(start: impl FnOnce(&mut App)) -> Result<()> {
         )?;
         WINDOW.store(hwnd.0 as isize, Ordering::Relaxed);
         let scale = GetDpiForWindow(hwnd).max(96) as f32 / 96.0;
-        first_size(hwnd, scale);
+        first_size(hwnd, scale, from);
         let dark = BOOL::from(true);
         for a in [DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_TRANSITIONS_FORCEDISABLED] {
             let _ = DwmSetWindowAttribute(hwnd, a, (&raw const dark).cast(), 4);
@@ -277,10 +321,29 @@ fn monitor(hwnd: HWND) -> MONITORINFO {
     }
 }
 
-/// 1280×800 at the screen's scale, kept on the screen.
-fn first_size(hwnd: HWND, scale: f32) {
-    // SAFETY: window calls on the window's thread.
+/// 1280×800 at the screen's scale, kept on the screen; or, beside another window, stepped down from it.
+fn first_size(hwnd: HWND, scale: f32, from: Option<HWND>) {
+    // SAFETY: window calls on the window's thread, and reads of another window, which only fail if
+    // it's gone.
     unsafe {
+        // a new window steps down and right from the one used last, at its size, unless that one fills
+        // its screen
+        if let Some(f) = from.filter(|f| !IsZoomed(*f).as_bool() && !IsIconic(*f).as_bool()) {
+            let a = monitor(f).rcWork;
+            let mut r = RECT::default();
+            if GetWindowRect(f, &raw mut r).is_ok() {
+                let (w, h) = (r.right - r.left, r.bottom - r.top);
+                if w <= a.right - a.left && h <= a.bottom - a.top {
+                    let step = (32.0 * scale) as i32;
+                    let (mut x, mut y) = (r.left + step, r.top + step);
+                    if x + w > a.right || y + h > a.bottom {
+                        (x, y) = (a.left, a.top);
+                    }
+                    let _ = SetWindowPos(hwnd, None, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+                    return;
+                }
+            }
+        }
         let a = monitor(hwnd).rcWork;
         let mut r = RECT::default();
         let _ = GetWindowRect(hwnd, &raw mut r);
@@ -566,6 +629,12 @@ impl Host {
         if alt {
             return false;
         }
+        if ctrl && vk == VK_N {
+            if !repeat {
+                a.reqs.push(Req::NewWindow(None));
+            }
+            return true;
+        }
         let Some(u) = ui.as_mut() else { return false };
         u.modifiers(shift, ctrl, alt);
         let ek = key_of(vk.0);
@@ -833,6 +902,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
                 });
                 return done;
             }
+            WM_ACTIVATE if (w.0 & 0xffff) as u32 != WA_INACTIVE => mark_used(hwnd),
             WM_KILLFOCUS | WM_CAPTURECHANGED if msg == WM_KILLFOCUS => {
                 with(|h| {
                     h.app.win.drag = None;
@@ -952,6 +1022,9 @@ fn request(hwnd: HWND, r: Req) {
             }
             Req::Title(s) => {
                 let _ = SetWindowTextW(hwnd, &HSTRING::from(format!("{s} - RadClip")));
+            }
+            Req::NewWindow(path) => {
+                with(|h| h.app.spawn(move || Msg::NewWindow(new_window(path.as_deref()))));
             }
             Req::PickFile | Req::PickFolder => {
                 if let Some(p) = pick(hwnd, matches!(r, Req::PickFolder)) {

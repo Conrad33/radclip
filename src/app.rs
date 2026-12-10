@@ -53,6 +53,8 @@ pub enum Req {
     Title(String),
     PickFile,
     PickFolder,
+    /// another window, in a copy of the app of its own, with this video in it or none
+    NewWindow(Option<String>),
     SaveClip {
         from: String,
         to: String,
@@ -166,6 +168,8 @@ pub enum Msg {
     Cache(CacheInfo),
     /// another start of the app passed on its file (or nothing)
     Path(String),
+    /// a new window started, or why it didn't
+    NewWindow(Result<(), String>),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -1414,6 +1418,7 @@ impl App {
             }
             Msg::Cache(c) => self.about.cache = Some(c),
             Msg::Path(p) if !p.is_empty() => self.open_path(&p),
+            Msg::NewWindow(r) => self.fail(r),
             _ => {}
         }
     }

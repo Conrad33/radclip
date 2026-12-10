@@ -94,6 +94,44 @@ fn the_clip_panel_opens_and_changes_format() {
 }
 
 #[test]
+fn new_window_from_the_menu_and_up_next() {
+    let mut h = opened("alpha.mp4");
+    until(&mut h, "the folder", |a| a.list.files.len() > 1);
+    let new_windows = |h: &Harness<'_, App>| {
+        h.state().reqs.iter().filter_map(|r| if let Req::NewWindow(p) = r { Some(p.clone()) } else { None }).collect::<Vec<_>>()
+    };
+    // the video's menu: an empty window
+    let mid = egui::pos2(512.0, 250.0);
+    let button = |pressed| egui::Event::PointerButton {
+        pos: mid,
+        button: egui::PointerButton::Secondary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    h.event(egui::Event::PointerMoved(mid));
+    h.event(button(true));
+    h.event(button(false));
+    h.run_steps(2);
+    h.get_by_label("New window").click();
+    h.run_steps(2);
+    assert_eq!(new_windows(&h), [None]);
+    // Up next: a middle click, or its menu, opens the video in a window of its own
+    h.get_by_label("Up next").click();
+    h.run_steps(2);
+    let bravo = h.state().list.files.iter().find(|f| f.name == "bravo.mp4").map(|f| f.path.clone());
+    h.get_by_label("bravo.mp4").click_button(egui::PointerButton::Middle);
+    h.run_steps(2);
+    assert_eq!(new_windows(&h), [None, bravo.clone()]);
+    h.get_by_label("bravo.mp4").click_secondary();
+    h.run_steps(2);
+    h.get_by_label("Open in new window").click();
+    h.run_steps(2);
+    assert_eq!(new_windows(&h), [None, bravo.clone(), bravo]);
+    // this window keeps its own video
+    assert_eq!(h.state().cur().map(|f| f.name.as_str()), Some("alpha.mp4"));
+}
+
+#[test]
 fn search_narrows_up_next_and_enter_plays_the_first() {
     let mut h = opened("alpha.mp4");
     until(&mut h, "the folder", |a| a.list.files.len() > 1);

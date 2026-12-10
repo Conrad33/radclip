@@ -6,7 +6,7 @@ use super::info::when;
 use super::menus;
 use super::style::*;
 use super::widgets::*;
-use crate::app::{App, Open};
+use crate::app::{App, Open, Req};
 use crate::logic::{format as lf, playlist as pl};
 use egui::{Id, Rect, Role, Sense, Ui, WidgetInfo, pos2, vec2};
 
@@ -225,6 +225,8 @@ fn row(ui: &mut Ui, app: &mut App, i: usize, f: &pl::VideoFile, b: Rect) {
     focus_ring(&p, &resp);
     if resp.clicked() {
         app.load(i, true);
+    } else if resp.middle_clicked() {
+        app.reqs.push(Req::NewWindow(Some(f.path.clone())));
     }
     menus::item(&resp, app, i);
 }
