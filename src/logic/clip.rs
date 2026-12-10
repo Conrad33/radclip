@@ -1,19 +1,15 @@
 //! Clip export choices: resolution, frame rate and bitrate for a format and size limit.
 //!
-//! Auto sets an export's resolution and frame rate for you.
+//! Auto sets an export's resolution and frame rate.
 //!
-//! A max size fixes how much data each second of video gets. Spread over too many pixels, that data runs
-//! out and the picture turns blocky, which looks worse than a smaller, clean one. So Auto picks the
-//! highest resolution that still gets enough data, and uses YouTube's minimum bitrate for each resolution
-//! as the line for "enough". It keeps the original's frame rate, so motion looks the same, and since
-//! more frames each second need more data, a higher frame rate raises that line. Below 480p there is so
-//! little data that each of 60 frames would be poor, so it drops to 30 fps, as YouTube does for those
-//! sizes. With no max size there is nothing to trade, so it keeps the original's resolution and frame rate.
+//! A max size limits the data per second. Too many pixels for that data look blocky, worse than a
+//! smaller clean picture, so Auto picks the highest resolution that gets enough, using YouTube's minimum
+//! bitrates as the line. It keeps the frame rate, so motion looks the same, except below 480p, where 60
+//! frames would each get too little and it drops to 30. With no max size, it keeps the original.
 //!
-//! GIFs compress far worse than video, so they start small, at 480p and 20 fps. To fit a max size Auto
-//! lowers the frame rate to 10 fps first, then the resolution. No standard covers this, so these are
-//! RadClip's own choices. Frame rates are ones that divide evenly into hundredths of a second, the unit
-//! GIF stores frame times in, so every frame shows for the same time.
+//! GIFs compress poorly, so they start at 480p and 20 fps, and to fit drop to 10 fps, then shrink; these
+//! are RadClip's own choices. Frame rates divide evenly into hundredths of a second, GIF's unit for frame
+//! times, so frames show for equal times.
 
 use crate::clip::{ClipOpts, Format};
 use crate::encoders::{CpuReason, Encoders, FormatEnc};
