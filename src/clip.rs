@@ -62,7 +62,7 @@ impl Bar {
 
     /// A stage of a longer export, filling `lo` to `hi` of the whole bar.
     fn part(lo: f64, hi: f64) -> Self {
-        Bar { part: Some((lo, hi)), ..Bar::default() }
+        Bar { part: Some((lo, hi)), room: 1.0, ..Bar::default() }
     }
 }
 
@@ -704,8 +704,8 @@ mod tests {
 
     #[test]
     fn a_stage_fills_its_part_of_the_bar() {
+        // a stage moves without a try of its own, as scoring has none
         let mut bar = Bar::part(0.5, 0.75);
-        bar.next_try(false);
         assert_eq!(bar.at(0.0), None);
         assert_eq!(bar.at(0.5), Some(0.625));
         assert_eq!(bar.at(1.0), Some(0.75));
