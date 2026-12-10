@@ -1,4 +1,5 @@
-//! The clip panel: the range's length, format, frame rate, resolution, audio, max size, and exporting.
+//! The clip panel: the range's length, the audio tracks, format, frame rate, resolution, max size, and
+//! exporting.
 
 use super::bar::cover;
 use super::icons;
@@ -7,7 +8,7 @@ use super::widgets::*;
 use crate::app::{App, Open};
 use crate::clip::Format;
 use crate::logic::{audio as la, clip as lc, format as lf};
-use egui::{Context, Id, Rect, Role, Sense, Ui, WidgetInfo, pos2, vec2};
+use egui::{Id, Rect, Role, Sense, Ui, WidgetInfo, pos2, vec2};
 
 /// Where the controls start, after their labels.
 const LABEL: f32 = 88.0;
@@ -18,8 +19,6 @@ pub fn draw(ui: &mut Ui, app: &mut App) {
     let (busy, done) = (app.clip.busy, app.clip.done && !app.clip.busy);
     let no_ff = app.no_ffmpeg();
     let has_err = no_ff || !app.clip.err.is_empty();
-    let chips = if no_ff { vec![] } else { audio_chips(ui.ctx(), &audio_labels(app), pw - 32.0 - LABEL) };
-    let audio_h = chips.last().map_or(0.0, |c| c.max.y + 14.0);
     let over = app.clip.meta.zip(app.clip.last.as_ref()).map_or(0.0, |(m, l)| if m.4 > 0.0 { l.size as f64 - m.4 } else { 0.0 });
     // each part's height, with 14 between parts
     let body = if busy {
@@ -27,9 +26,9 @@ pub fn draw(ui: &mut Ui, app: &mut App) {
     } else if done {
         20.0 + 14.0 + 70.0 + 10.0 + 36.0 + if over > 0.0 { 26.0 } else { 0.0 }
     } else {
-        20.0 + 14.0 + 54.0 + if no_ff { 0.0 } else { 54.0 + 54.0 + audio_h } + if has_err { 80.0 } else { 0.0 } + 44.0
+        20.0 + 14.0 + 54.0 + if no_ff { 0.0 } else { 54.0 + 54.0 } + if has_err { 80.0 } else { 0.0 } + 44.0
     };
-    let ph = (body + 32.0).min(most);
+    let ph = (body + 32.0f32).min(most);
     let r = rect(w - 14.0 - pw, h - 112.0 - ph, pw, ph);
     panel(ui.painter(), r, 18.0, PANEL);
     block(ui, r, "clip");
@@ -45,13 +44,17 @@ pub fn draw(ui: &mut Ui, app: &mut App) {
                 _ => lc::len_text(app.clip.e - app.clip.s),
             };
             right(&p, &rt, rect(x, y, iw, 20.0), bold(13.0), SOFT);
+            if !busy && !done && !no_ff {
+                let lw = width(ui.ctx(), &rt, bold(13.0));
+                audio(ui, app, rect(x + iw - lw - 38.0, y - 4.0, 28.0, 28.0));
+            }
             y += 34.0;
             if busy {
                 exporting(ui, app, rect(x, y, iw, 60.0));
             } else if done {
                 finished(ui, app, x, y, iw, over);
             } else {
-                form(ui, app, x, y, iw, &chips, has_err, no_ff);
+                form(ui, app, x, y, iw, has_err, no_ff);
             }
         });
     });
@@ -66,25 +69,7 @@ fn audio_labels(app: &App) -> Vec<String> {
     app.track_info().iter().enumerate().map(|(i, t)| la::track_label(i, &la::track_text(t, i, dvr).0)).collect()
 }
 
-/// Where each track's checkbox goes, from the row's top left, wrapping onto more rows when they don't fit.
-fn audio_chips(ctx: &Context, labels: &[String], w: f32) -> Vec<Rect> {
-    let (mut x, mut y) = (0.0, 0.0);
-    labels
-        .iter()
-        .map(|l| {
-            let cw = (width(ctx, l, bold(13.0)) + 54.0).min(w);
-            if x > 0.0 && x + cw > w {
-                (x, y) = (0.0, y + 48.0);
-            }
-            let r = rect(x, y, cw, 40.0);
-            x += cw + 8.0;
-            r
-        })
-        .collect()
-}
-
-#[allow(clippy::too_many_arguments)]
-fn form(ui: &mut Ui, app: &mut App, x: f32, mut y: f32, iw: f32, chips: &[Rect], has_err: bool, no_ff: bool) {
+fn form(ui: &mut Ui, app: &mut App, x: f32, mut y: f32, iw: f32, has_err: bool, no_ff: bool) {
     let p = ui.painter().clone();
     let (cx, cw) = (x + LABEL, iw - LABEL);
     left(&p, "Format", rect(x, y, LABEL, 40.0), bold(13.0), SOFT);
@@ -113,11 +98,6 @@ fn form(ui: &mut Ui, app: &mut App, x: f32, mut y: f32, iw: f32, chips: &[Rect],
         left(&p, "Resolution", rect(x, y, LABEL, 40.0), bold(13.0), SOFT);
         resolution(ui, app, rect(cx, y, cw, 40.0), &plan);
         y += 54.0;
-        if !chips.is_empty() {
-            left(&p, "Audio", rect(x, y, LABEL, 40.0), bold(13.0), SOFT);
-            audio(ui, app, pos2(cx, y), chips);
-            y += chips.last().map_or(0.0, |c| c.max.y + 14.0);
-        }
     }
     if has_err {
         let b = rect(x, y, iw, 66.0);
@@ -178,27 +158,41 @@ fn resolution(ui: &mut Ui, app: &mut App, r: Rect, plan: &lc::Plan) {
     }
 }
 
-/// A checkbox for each audio track, with its details in the tooltip.
-fn audio(ui: &mut Ui, app: &mut App, at: egui::Pos2, chips: &[Rect]) {
-    let p = ui.painter().clone();
-    let tracks = app.track_info();
-    let (sel, dvr) = (app.clip_tracks(), app.shadowplay());
-    for (i, (t, c)) in tracks.iter().zip(chips).enumerate() {
-        let b = c.translate(at.to_vec2());
-        let (name, sub) = la::track_text(t, i, dvr);
-        let label = la::track_label(i, &name);
-        let on = sel.contains(&i);
-        let resp = ui.interact(b, Id::unique(("clip track", i)), Sense::click());
-        resp.widget_info(|| WidgetInfo::selected(Role::CheckBox, true, on, label.clone()));
-        fill(&p, b, 20.0, if resp.hovered() { rgba(0xffffff24) } else { rgba(0xffffff14) });
-        tickbox(&p, rect(b.min.x + 12.0, b.center().y - 9.0, 18.0, 18.0), on);
-        left(&p, &label, rect(b.min.x + 38.0, b.min.y, b.width() - 46.0, 40.0), bold(13.0), if on { INK } else { SOFT });
-        focus_ring(&p, &resp);
-        tip(&resp, (&sub, ""));
-        if resp.clicked() {
-            app.toggle_clip_track(i);
-        }
+/// A speaker button that opens a menu of the audio tracks, crossed out when none is ticked; its
+/// tooltip names the ticked ones. A GIF has no sound, and a video with no tracks has none to pick.
+fn audio(ui: &mut Ui, app: &mut App, b: Rect) {
+    let labels = audio_labels(app);
+    if labels.is_empty() {
+        return;
     }
+    let sel = app.clip_tracks();
+    let names: Vec<&str> = labels.iter().enumerate().filter(|(i, _)| sel.contains(i)).map(|(_, l)| l.as_str()).collect();
+    let what = if names.is_empty() { "No sound".to_string() } else { format!("Audio: {}", names.join(", ")) };
+    let id = Id::unique("audio menu");
+    let open = egui::Popup::is_id_open(ui.ctx(), id);
+    let icon = if names.is_empty() { icons::MUTED } else { icons::VOL };
+    let resp = button_at(ui, b, icon, 18.0, (&what, ""), open, false);
+    let (tracks, dvr) = (app.track_info(), app.shadowplay());
+    egui::Popup::menu(&resp).id(id).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+        for (i, t) in tracks.iter().enumerate() {
+            let sub = la::track_text(t, i, dvr).1;
+            let label = &labels[i];
+            let w = (width(ui.ctx(), label, bold(13.5)).max(width(ui.ctx(), &sub, text(12.0))) + 52.0).max(200.0);
+            let (r, row) = ui.allocate_exact_size(vec2(w, 48.0), Sense::click());
+            let on = sel.contains(&i);
+            row.widget_info(|| WidgetInfo::selected(Role::CheckBox, true, on, label.clone()));
+            let p = ui.painter();
+            if row.hovered() || row.has_focus() {
+                p.rect_filled(r, 8.0, rgba(0xffffff1a));
+            }
+            tickbox(p, rect(r.min.x + 8.0, r.center().y - 9.0, 18.0, 18.0), on);
+            left(p, label, rect(r.min.x + 36.0, r.min.y + 5.0, w - 40.0, 20.0), bold(13.5), INK);
+            left(p, &sub, rect(r.min.x + 36.0, r.min.y + 25.0, w - 40.0, 18.0), text(12.0), rgba(0x9a9a9aff));
+            if row.clicked() {
+                app.toggle_clip_track(i);
+            }
+        }
+    });
 }
 
 /// The max size box: a number of MB, or empty for no limit.

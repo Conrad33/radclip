@@ -238,3 +238,30 @@ fn the_clip_panel_picks_a_frame_rate_and_a_resolution() {
     h.run_steps(2);
     assert_eq!(h.state().clip.res, Some(240));
 }
+
+#[test]
+fn the_speaker_in_the_clip_panel_picks_the_audio_tracks() {
+    let mut h = opened("charlie.mp4");
+    h.get_by_label("Clip").click();
+    h.run_steps(2);
+    until(&mut h, "the encoders", |a| a.enc.is_some());
+    h.state_mut().enc = Some(crate::encoders::Encoders { ffmpeg: true, ..Default::default() });
+    h.get_by_role_and_label(Role::RadioButton, "H.264").click();
+    h.run_steps(2);
+    let had = h.state().clip_tracks();
+    h.get_by_label_contains("Audio:").click();
+    h.run_steps(2);
+    let track2 =
+        |n: &egui_kittest::kittest::AccessKitNode<'_>| n.role() == Role::CheckBox && n.label().is_some_and(|l| l.starts_with("Track 2"));
+    h.get_by(track2).click();
+    h.run_steps(2);
+    // the menu stays open, so a second track can be ticked too
+    assert_ne!(h.state().clip_tracks(), had);
+    h.get_by(track2);
+    // a GIF has no sound, so there's nothing to pick
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::RadioButton, "GIF").click();
+    h.run_steps(2);
+    assert!(h.query_by_label_contains("Audio:").is_none() && h.query_by_label("No sound").is_none());
+}
