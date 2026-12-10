@@ -2,9 +2,11 @@
 //!
 //! Auto sets an export's resolution and frame rate for you.
 //!
-//! With a max size, it picks the sharpest resolution that fits. The cutoff for each resolution is the
-//! lowest bitrate YouTube accepts for it, so the choice follows a published standard instead of a guess.
-//! With no max size, it keeps the original's resolution and frame rate.
+//! With a max size, it keeps the original's frame rate and picks the sharpest resolution that fits at
+//! that frame rate. The cutoff for each resolution is the lowest bitrate YouTube accepts for it at that
+//! frame rate, so the choice follows a published standard instead of a guess. If only a resolution below
+//! 480p fits, it also drops to 30 fps, since YouTube lists those sizes at 30 fps only. With no max size,
+//! it keeps the original's resolution and frame rate.
 //!
 //! For GIFs, it starts at 480p and 20 fps, then lowers the frame rate and then the resolution until the
 //! GIF fits. No standard covers GIFs, so these are RadClip's own defaults.
