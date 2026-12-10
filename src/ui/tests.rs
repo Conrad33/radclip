@@ -94,6 +94,18 @@ fn the_clip_panel_opens_and_changes_format() {
 }
 
 #[test]
+fn another_video_closes_the_clip_panel() {
+    let mut h = opened("alpha.mp4");
+    until(&mut h, "the folder", |a| a.list.files.len() > 1);
+    h.get_by_label("Clip").click();
+    h.run_steps(2);
+    assert_eq!(h.state().open, Open::Clip);
+    h.get_by_label("Next video").click();
+    until(&mut h, "bravo", |a| a.cur().is_some_and(|f| f.name == "bravo.mp4") && a.ready());
+    assert_eq!(h.state().open, Open::None);
+}
+
+#[test]
 fn new_window_from_the_menu_and_up_next() {
     let mut h = opened("alpha.mp4");
     until(&mut h, "the folder", |a| a.list.files.len() > 1);
