@@ -131,7 +131,7 @@ impl Input {
     }
 
     /// The video's own bitrate (kbps): its stream's, when the file says (FFmpeg works it out for MP4),
-    /// else the whole file's (its size over its length) less its audio. An audio track that doesn't say
+    /// else the file's size ÷ its length − its audio. An audio track that doesn't say
     /// counts as 128 kbps, the stereo AAC rate YouTube and Twitch recommend.
     pub fn video_kbps(&self) -> Option<f64> {
         let kbps = |stream: usize| {
