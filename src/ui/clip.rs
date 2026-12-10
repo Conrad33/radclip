@@ -288,8 +288,7 @@ fn finished(ui: &mut Ui, app: &mut App, x: f32, mut y: f32, iw: f32, over: f64) 
     let (name, sub) = if let Some(s) = &app.clip.saved {
         (lf::base_of(s).to_string(), format!("Saved to {}", lf::base_of(lf::dir_of(s))))
     } else {
-        let score = last.picked.map_or_else(String::new, |(.., v)| format!(" · VMAF {v:.0}"));
-        (lf::base_of(&last.path).to_string(), format!("{h}p · {} fps · {}{score}", lf::fps_str(f), lc::len_text(len)))
+        (lf::base_of(&last.path).to_string(), format!("{h}p · {} fps · {}", lf::fps_str(f), lc::len_text(len)))
     };
     left(&p, &name, rect(x + 116.0, y + 14.0, iw - 126.0, 20.0), bold(13.0), INK);
     left(&p, &sub, rect(x + 116.0, y + 35.0, iw - 126.0, 18.0), text(12.5), SOFT);
