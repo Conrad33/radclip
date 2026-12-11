@@ -46,6 +46,23 @@ macro_rules! owned {
     };
 }
 owned!(Packet, AVPacket, av_packet_alloc(), av_packet_free);
+
+/// A planar format the textures and the early picture take as it is: how many luma pixels each
+/// chroma sample covers across and down, and the bits in a sample.
+fn planar(format: AVPixelFormat) -> Option<(u32, u32, u32)> {
+    Some(match format {
+        AV_PIX_FMT_YUV420P | AV_PIX_FMT_YUVJ420P => (2, 2, 8),
+        AV_PIX_FMT_YUV422P | AV_PIX_FMT_YUVJ422P => (2, 1, 8),
+        AV_PIX_FMT_YUV444P | AV_PIX_FMT_YUVJ444P | AV_PIX_FMT_GBRP => (1, 1, 8),
+        AV_PIX_FMT_YUV420P10LE => (2, 2, 10),
+        AV_PIX_FMT_YUV422P10LE => (2, 1, 10),
+        AV_PIX_FMT_YUV444P10LE | AV_PIX_FMT_GBRP10LE => (1, 1, 10),
+        AV_PIX_FMT_YUV420P12LE => (2, 2, 12),
+        AV_PIX_FMT_YUV422P12LE => (2, 1, 12),
+        AV_PIX_FMT_YUV444P12LE | AV_PIX_FMT_GBRP12LE => (1, 1, 12),
+        _ => return None,
+    })
+}
 owned!(AvFrame, AVFrame, av_frame_alloc(), av_frame_free);
 
 /// A video file being read.
@@ -496,9 +513,10 @@ impl AvFrame {
         // SAFETY: as above.
         unsafe { (*self.0).format == AV_PIX_FMT_D3D11 }
     }
-    pub fn bytes(&self) -> usize {
+    /// Width and height in pixels.
+    pub fn size(&self) -> (u32, u32) {
         // SAFETY: as above.
-        unsafe { ((*self.0).width * (*self.0).height) as usize * 3 / 2 }
+        unsafe { ((*self.0).width as u32, (*self.0).height as u32) }
     }
 
     fn colour(&self) -> Colour {
@@ -547,19 +565,8 @@ impl AvFrame {
                 return up.decoded(tex, f.data[1] as usize as u32, pts, dur, look((cl, ct, w, h))).map_err(|e| e.message());
             }
             // rows stored bottom up (some raw video) go through the scaler, which reads them either way
-            let (cw, ch, depth) = match f.format {
-                _ if f.linesize[..3].iter().any(|l| *l < 0) => return scaler.convert(self)?.upload(up, scaler, pts, dur, turns, sar),
-                AV_PIX_FMT_YUV420P | AV_PIX_FMT_YUVJ420P => (2, 2, 8),
-                AV_PIX_FMT_YUV422P | AV_PIX_FMT_YUVJ422P => (2, 1, 8),
-                AV_PIX_FMT_YUV444P | AV_PIX_FMT_YUVJ444P | AV_PIX_FMT_GBRP => (1, 1, 8),
-                AV_PIX_FMT_YUV420P10LE => (2, 2, 10),
-                AV_PIX_FMT_YUV422P10LE => (2, 1, 10),
-                AV_PIX_FMT_YUV444P10LE | AV_PIX_FMT_GBRP10LE => (1, 1, 10),
-                AV_PIX_FMT_YUV420P12LE => (2, 2, 12),
-                AV_PIX_FMT_YUV422P12LE => (2, 1, 12),
-                AV_PIX_FMT_YUV444P12LE | AV_PIX_FMT_GBRP12LE => (1, 1, 12),
-                _ => return scaler.convert(self)?.upload(up, scaler, pts, dur, turns, sar),
-            };
+            let planar = planar(f.format).filter(|_| f.linesize[..3].iter().all(|l| *l >= 0));
+            let Some((cw, ch, depth)) = planar else { return scaler.convert(self)?.upload(up, scaler, pts, dur, turns, sar) };
             let (fw, fh) = (f.width as u32, f.height as u32);
             let plane = |i: usize, w, h| PlaneData { ptr: f.data[i], stride: f.linesize[i] as u32, w, h };
             let (uw, uh) = (fw.div_ceil(cw), fh.div_ceil(ch));
@@ -584,18 +591,8 @@ impl AvFrame {
             if f.linesize[..3].iter().any(|l| *l <= 0) {
                 return None;
             }
-            let (cw, ch, depth) = match f.format {
-                AV_PIX_FMT_YUV420P | AV_PIX_FMT_YUVJ420P => (2, 2, 8),
-                AV_PIX_FMT_YUV422P | AV_PIX_FMT_YUVJ422P => (2, 1, 8),
-                AV_PIX_FMT_YUV444P | AV_PIX_FMT_YUVJ444P | AV_PIX_FMT_GBRP => (1, 1, 8),
-                AV_PIX_FMT_YUV420P10LE => (2, 2, 10),
-                AV_PIX_FMT_YUV422P10LE => (2, 1, 10),
-                AV_PIX_FMT_YUV444P10LE | AV_PIX_FMT_GBRP10LE => (1, 1, 10),
-                AV_PIX_FMT_YUV420P12LE => (2, 2, 12),
-                AV_PIX_FMT_YUV422P12LE => (2, 1, 12),
-                AV_PIX_FMT_YUV444P12LE | AV_PIX_FMT_GBRP12LE => (1, 1, 12),
-                _ => return None,
-            };
+            let (cw, ch, depth) = planar(f.format)?;
+            let (cw, ch) = (cw as usize, ch as usize);
             let rows = crate::gpu::yuv_rows(&c);
             let k = 1.0 / ((1u32 << depth) - 1) as f32;
             // a sample, 0 to 1 as the shader reads it

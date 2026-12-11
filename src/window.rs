@@ -1014,7 +1014,7 @@ fn request(hwnd: HWND, r: Req) {
             Req::ToggleMax => {
                 let _ = ShowWindow(hwnd, if IsZoomed(hwnd).as_bool() { SW_RESTORE } else { SW_MAXIMIZE });
             }
-            Req::Close | Req::Quit => {
+            Req::Close => {
                 let _ = PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
             }
             Req::Fullscreen(on) => {

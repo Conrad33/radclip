@@ -7,7 +7,6 @@ use crate::encoders::Encoders;
 use crate::engine::{Engine, Media, Now};
 use crate::logic::{audio as la, clip as lc, format as lf, frames as lfr, player as lp, playlist as pl, range as lr};
 use crate::picture::Pixels;
-use crate::pl_file;
 use crate::probe::{Probe, TrackInfo};
 use crate::recover::{Cause, Resume};
 use crate::report::Consent;
@@ -71,7 +70,6 @@ pub enum Req {
     PasteInto,
     /// a small still of the frame on screen, for the finished clip
     Still,
-    Quit,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -161,7 +159,8 @@ pub enum Msg {
     Times(String, Option<Vec<f64>>),
     Probe(String, Result<Probe, String>),
     Thumb(String, thumbs::ListThumb, Option<Pixels>),
-    Sheet(String, Thumbs, Pixels),
+    /// the timeline previews, or None if they couldn't be made
+    Sheet(String, Option<(Thumbs, Pixels)>),
     Encoders(Box<Encoders>),
     Progress(f64),
     Exported(Result<ClipDone, String>),
@@ -498,7 +497,7 @@ impl App {
         if meta.is_dir() {
             return self.spawn(move || Msg::Target(read_folder(&p, None), Opened::Fresh));
         }
-        self.list.files = vec![pl_file(folder::item(&p, &meta))];
+        self.list.files = vec![folder::item(&p, &meta)];
         self.list.folder.clear();
         self.reset_list();
         self.load(0, true);
@@ -1099,7 +1098,6 @@ impl App {
             }
             Err(e) => self.clip.err = lc::export_error(&e).unwrap_or_default(),
         }
-        // another video was opened meanwhile: this panel is still about the finished clip
         self.dirty = true;
     }
 
@@ -1422,7 +1420,7 @@ impl App {
                     self.fresh.push((Fresh::Thumb(p), px));
                 }
             }
-            Msg::Sheet(p, t, px) if here(self, &p) => self.fresh.push((Fresh::Sheet(t), px)),
+            Msg::Sheet(p, Some((t, px))) if here(self, &p) => self.fresh.push((Fresh::Sheet(t), px)),
             Msg::Encoders(e) => (self.enc, self.enc_loading) = (Some(*e), false),
             Msg::Progress(p) => self.clip.pct = p,
             Msg::Exported(r) => self.exported(r),
@@ -1430,7 +1428,7 @@ impl App {
             Msg::Update(r, manual) => self.updated(r, manual),
             Msg::Installed(Ok(())) => {
                 self.about.stat = ("Installing…".into(), "RadClip will restart".into());
-                self.reqs.push(Req::Quit);
+                self.reqs.push(Req::Close);
             }
             Msg::Installed(Err(e)) => {
                 (self.about.busy, self.about.installing) = (false, false);
@@ -1465,5 +1463,5 @@ fn read_folder(dir: &std::path::Path, start: Option<&std::path::Path>) -> Result
         files.push(folder::item(p, &std::fs::metadata(p).map_err(|e| e.to_string())?));
     }
     let folder = dir.file_name().map_or_else(|| dir.to_string_lossy().into_owned(), |s| s.to_string_lossy().into_owned());
-    Ok(Target { folder, files: files.into_iter().map(pl_file).collect(), start })
+    Ok(Target { folder, files, start })
 }

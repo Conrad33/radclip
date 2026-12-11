@@ -3,9 +3,8 @@
 
 use crate::av;
 use crate::avsys::*;
-use serde::Serialize;
 
-#[derive(Serialize, Default, Clone)]
+#[derive(Default, Clone)]
 pub struct TrackInfo {
     pub kind: String,
     pub codec: String,
@@ -19,7 +18,7 @@ pub struct TrackInfo {
     pub default: Option<bool>,
 }
 
-#[derive(Serialize, Default, Clone)]
+#[derive(Default, Clone)]
 pub struct Probe {
     pub container: String,
     pub duration: Option<f64>,

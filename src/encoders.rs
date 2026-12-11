@@ -3,12 +3,10 @@
 
 use crate::clip::Format;
 use crate::process;
-use serde::Serialize;
 use std::sync::OnceLock;
 
 /// How one encoder's test went.
-#[derive(Serialize, Clone, Copy, PartialEq, Eq, Debug)]
-#[serde(rename_all = "lowercase")]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Status {
     Ok,
     /// no card or driver of this make
@@ -20,7 +18,7 @@ pub enum Status {
 }
 
 /// One graphics-card encoder's startup test.
-#[derive(Serialize, Clone, Debug)]
+#[derive(Clone, Debug)]
 pub struct EncTest {
     pub name: String,
     pub vendor: String,
@@ -30,18 +28,16 @@ pub struct EncTest {
 }
 
 /// Why a format is encoded on the CPU.
-#[derive(Serialize, Clone, Copy, PartialEq, Eq, Debug)]
-#[serde(rename_all = "lowercase")]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum CpuReason {
     /// no compatible card
-    #[serde(rename = "none")]
     NoCard,
     Unsupported,
     Failed,
 }
 
 /// Where one format gets encoded.
-#[derive(Serialize, Clone, Default, Debug, PartialEq)]
+#[derive(Clone, Default, Debug, PartialEq)]
 pub struct FormatEnc {
     /// the graphics-card encoder used, None for the CPU
     pub hw: Option<String>,
@@ -54,7 +50,7 @@ pub struct FormatEnc {
     pub error: Option<String>,
 }
 
-#[derive(Serialize, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct Encoders {
     pub ffmpeg: bool,
     pub version: Option<String>,
@@ -285,13 +281,5 @@ mod tests {
         assert_eq!(parse_version("ffmpeg version n7.1 Copyright (c) 2000-2024").as_deref(), Some("7.1"));
         assert_eq!(parse_version("ffmpeg version 6.0-full_build Copyright").as_deref(), Some("6.0-full_build"));
         assert_eq!(parse_version("ffmpeg"), None);
-    }
-
-    #[test]
-    fn json_matches_what_the_page_reads() {
-        let f = FormatEnc { reason: Some(CpuReason::NoCard), ..Default::default() };
-        assert_eq!(serde_json::to_value(&f).unwrap()["reason"], "none");
-        let t = test("h264_nvenc", "NVIDIA", Status::Unsupported);
-        assert_eq!(serde_json::to_value(&t).unwrap()["status"], "unsupported");
     }
 }
