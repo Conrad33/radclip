@@ -127,6 +127,7 @@ fn quality(ui: &mut Ui, app: &mut App, x: f32, y: f32, cw: f32, plan: &lc::Plan)
     let p = ui.painter().clone();
     let custom = app.clip.fps.is_some();
     let gif = plan.fmt == Format::Gif;
+    let measuring = app.gif_measuring();
     let cx = x + LABEL;
     let h = quality_h(app);
     left(&p, "Quality", rect(x, y, LABEL, 40.0), bold(13.0), SOFT);
@@ -141,7 +142,13 @@ fn quality(ui: &mut Ui, app: &mut App, x: f32, y: f32, cw: f32, plan: &lc::Plan)
     focus_ring(&p, &resp);
     left(&p, mode, rect(cx + 12.0, y, 80.0, 40.0), bold(13.0), INK);
     chevron(&p, pos2(head.max.x - 18.0, head.center().y), custom);
-    if !custom {
+    if measuring {
+        // a GIF's height isn't known until the test GIF is done
+        let s = "Measuring";
+        let tw = width(ui.ctx(), s, text(13.0));
+        right(&p, s, rect(cx, y, cw - 34.0, 40.0), text(13.0), rgba(0x9a9a9aff));
+        spin(ui, pos2(head.max.x - 34.0 - tw - 12.0, head.center().y));
+    } else if !custom {
         let s = format!("{}p · {} fps", plan.h, lf::fps_str(plan.f));
         right(&p, &s, rect(cx, y, cw - 34.0, 40.0), text(13.0), rgba(0x9a9a9aff));
         // only over the word Auto, so the tooltip doesn't cover the panel while you reach for the box
@@ -179,7 +186,14 @@ fn gif_rates(ui: &mut Ui, app: &mut App, r: Rect) {
     let pin = app.plan_in();
     let fs = lc::fps_choices(pin.src.fps, Format::Gif);
     let Some(f) = app.clip.fps else { return };
-    let items: Vec<(String, &str)> = fs.iter().map(|f| (format!("{} fps\n{}p", lf::fps_str(*f), lc::gif_height(&pin, *f)), "")).collect();
+    let measuring = app.gif_measuring();
+    let items: Vec<(String, &str)> = fs
+        .iter()
+        .map(|f| {
+            let h = if measuring { "…".to_string() } else { format!("{}p", lc::gif_height(&pin, *f)) };
+            (format!("{} fps\n{h}", lf::fps_str(*f)), "")
+        })
+        .collect();
     if let Some(i) = segments_bare(ui, r, &items, lc::nearest(&fs, f), &[]) {
         app.set_clip_fps(fs[i]);
     }
@@ -214,6 +228,18 @@ fn chevron(p: &egui::Painter, c: egui::Pos2, open: bool) {
     let k = if open { -1.0 } else { 1.0 };
     let pts = vec![c + vec2(-4.5, -2.25 * k), c + vec2(0.0, 2.25 * k), c + vec2(4.5, -2.25 * k)];
     p.add(egui::Shape::line(pts, egui::Stroke::new(1.5, SOFT)));
+}
+
+/// A small spinner centred on `c`.
+fn spin(ui: &Ui, c: egui::Pos2) {
+    let p = ui.painter();
+    let t = ui.input(|i| i.time) as f32;
+    p.circle_stroke(c, 6.0, egui::Stroke::new(1.5, rgba(0xffffff26)));
+    let start = t / 0.9 * std::f32::consts::TAU;
+    let pts: Vec<_> =
+        (0..=12).map(|i| start + i as f32 / 12.0 * std::f32::consts::FRAC_PI_2).map(|a| c + 6.0 * vec2(a.cos(), a.sin())).collect();
+    p.add(egui::Shape::line(pts, egui::Stroke::new(1.5, rgba(0xffffffcc))));
+    ui.ctx().request_repaint();
 }
 
 /// The bar's colours, from the lowest step up.

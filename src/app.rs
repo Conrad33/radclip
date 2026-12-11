@@ -1082,7 +1082,7 @@ impl App {
     }
 
     /// Whether a GIF's height still waits on the test GIF: a max size, and this video not measured yet.
-    /// Until it's done Auto shows its guess, and Export waits for it.
+    /// Until it's done the quality box says Measuring, and Export waits for it.
     pub fn gif_measuring(&self) -> bool {
         self.fmt() == Format::Gif && lc::parse_mb(&self.mb) > 0.0 && !self.no_ffmpeg() && !self.gif_measured()
     }
