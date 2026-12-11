@@ -109,9 +109,9 @@ pub struct ClipUi {
     /// resolution and rate picks under Custom (a GIF's only the rate); both None for Auto
     pub res: Option<u32>,
     pub fps: Option<f64>,
-    /// the range (video, start, end) the test GIF measured, and its bytes per pixel per frame (None if
-    /// it failed, so Auto guesses)
-    pub gif_bpp: Option<((String, f64, f64), Option<f64>)>,
+    /// the video the test GIF measured, and its bytes per pixel per frame (None if it failed, so Auto
+    /// guesses)
+    pub gif_bpp: Option<(String, Option<f64>)>,
     /// a test GIF is being made
     pub gif_testing: bool,
     /// Export was pressed for a GIF before the test GIF was done: it starts when it is
@@ -170,8 +170,8 @@ pub enum Msg {
     Sheet(String, Option<(Thumbs, Pixels)>),
     Encoders(Box<Encoders>),
     Progress(f64),
-    /// the test GIF's range and bytes per pixel per frame, or why it failed
-    GifTest((String, f64, f64), Result<f64, String>),
+    /// the test GIF's video and bytes per pixel per frame, or why it failed
+    GifTest(String, Result<f64, String>),
     Exported(Result<ClipDone, String>),
     /// a finished clip, copied to where it was saved, or why not
     Saved(String, String, Result<(), String>),
@@ -1045,7 +1045,7 @@ impl App {
             fps: self.clip.fps,
             audio: self.clip_tracks(),
             src_kbps: self.media.as_ref().and_then(|m| m.video_kbps),
-            gif_bpp: self.clip.gif_bpp.as_ref().filter(|(at, _)| Some(at) == self.gif_range().as_ref()).and_then(|x| x.1),
+            gif_bpp: self.clip.gif_bpp.as_ref().filter(|(at, _)| Some(at) == self.cur().map(|f| &f.path)).and_then(|x| x.1),
         }
     }
 
@@ -1076,25 +1076,20 @@ impl App {
         self.ready() && !self.no_ffmpeg() && self.clip.e - self.clip.s >= 0.05
     }
 
-    /// The range a test GIF would measure: the video and the clip's start and end.
-    fn gif_range(&self) -> Option<(String, f64, f64)> {
-        Some((self.cur()?.path.clone(), self.clip.s, self.clip.e))
-    }
-
-    /// Whether the test GIF has measured this range (or failed to).
+    /// Whether the test GIF has measured this video (or failed to).
     fn gif_measured(&self) -> bool {
-        self.clip.gif_bpp.as_ref().map(|x| &x.0) == self.gif_range().as_ref()
+        self.clip.gif_bpp.as_ref().map(|x| &x.0) == self.cur().map(|f| &f.path)
     }
 
-    /// Whether a GIF's height still waits on the test GIF: a max size, and this range not measured yet.
+    /// Whether a GIF's height still waits on the test GIF: a max size, and this video not measured yet.
     /// Until it's done Auto shows its guess, and Export waits for it.
     pub fn gif_measuring(&self) -> bool {
         self.fmt() == Format::Gif && lc::parse_mb(&self.mb) > 0.0 && !self.no_ffmpeg() && !self.gif_measured()
     }
 
-    /// Makes a test GIF of the range, off the main thread and at low priority, whenever the clip panel
-    /// is open and the range isn't measured, whatever the format, so it's usually done before GIF is
-    /// picked. A range changed meanwhile is measured when this one is done.
+    /// Makes a test GIF of the video, off the main thread and at low priority, once the clip panel is
+    /// open, whatever the format, so it's usually done before GIF is picked. It's made once a video,
+    /// from across the whole of it, and every range uses what it measured.
     fn test_gif(&mut self) {
         if self.clip.gif_testing || self.open != Open::Clip || !self.ready() || self.enc.is_none() || self.no_ffmpeg() {
             return;
@@ -1102,14 +1097,11 @@ impl App {
         if self.gif_measured() {
             return;
         }
-        if matches!(self.win.drag, Some(Drag::Edge(_))) || self.clip.e - self.clip.s < 0.05 {
-            return;
-        }
-        let Some(at) = self.gif_range() else { return };
-        let src = self.source();
+        let Some(at) = self.cur().map(|f| f.path.clone()) else { return };
+        let (src, dur) = (self.source(), self.dur());
         self.clip.gif_testing = true;
         self.spawn(move || {
-            let r = clip::gif_probe(&at.0, (at.1, at.2), (src.w, src.h));
+            let r = clip::gif_probe(&at, (0.0, dur), (src.w, src.h));
             Msg::GifTest(at, r)
         });
     }

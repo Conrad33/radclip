@@ -312,31 +312,31 @@ fn the_clip_panel_picks_a_frame_rate_and_a_resolution() {
     assert!(h.state().plan().shrink);
 }
 
-/// The test GIF is made as soon as the clip panel is open, whatever the format, so GIF Auto rarely
-/// waits for it; Export pressed before it's done waits for it, and can be cancelled meanwhile.
+/// The test GIF is made once a video, as soon as the clip panel is open, whatever the format, so GIF
+/// Auto rarely waits for it; Export pressed before it's done waits for it, and can be cancelled.
 #[test]
-fn the_test_gif_is_made_ahead_and_export_waits_for_it() {
+fn the_test_gif_is_made_once_ahead_and_export_waits_for_it() {
     let mut h = opened("alpha.mp4");
     h.get_by_label("Clip").click();
     h.run_steps(2);
     until(&mut h, "the encoders", |a| a.enc.is_some());
     h.state_mut().enc = Some(crate::encoders::Encoders { ffmpeg: true, ..Default::default() });
-    h.state_mut().set_format(Format::H264);
+    h.state_mut().set_format(Format::Gif);
     h.state_mut().mb = "1".into();
     h.state_mut().mb_changed();
-    // done, whether or not this PC's ffmpeg.exe could make it: a failed one leaves Auto guessing
-    until(&mut h, "the test GIF", |a| a.clip.gif_bpp.is_some() && !a.clip.gif_testing);
-    h.state_mut().set_format(Format::Gif);
-    assert!(!h.state().gif_measuring());
-    // a new range needs measuring again; Export meanwhile waits, before any frame starts the test
-    h.state_mut().clip.e -= 0.5;
+    // before a frame starts the test GIF: Export waits for it
     assert!(h.state().gif_measuring() && h.state().can_export());
     h.state_mut().export();
     assert!(h.state().clip.busy && h.state().clip.waiting);
     h.state_mut().cancel_export();
     assert!(!h.state().clip.busy && !h.state().clip.waiting);
-    until(&mut h, "the test GIF", |a| !a.gif_measuring());
+    // done, whether or not this PC's ffmpeg.exe could make it: a failed one leaves Auto guessing
+    until(&mut h, "the test GIF", |a| !a.gif_measuring() && !a.clip.gif_testing);
     assert!(!h.state().clip.busy);
+    // another range uses the same measure
+    h.state_mut().clip.e -= 0.5;
+    h.run_steps(2);
+    assert!(!h.state().gif_measuring() && !h.state().clip.gif_testing);
 }
 
 /// A max size too small for the clip shows a warning that says what size would be enough.
