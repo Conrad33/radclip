@@ -243,3 +243,37 @@ fn the_finished_clip_drags_out_as_its_file() {
     let drags: Vec<_> = h.state().reqs.iter().filter(|r| matches!(r, Req::DragClip(_))).collect();
     assert!(matches!(drags[..], [Req::DragClip(p)] if *p == path), "{drags:?}");
 }
+
+/// Save as copies the finished clip off the main thread, so a big clip on a slow drive doesn't stop
+/// the window; the button says so meanwhile.
+#[test]
+fn a_finished_clip_saves_in_the_background() {
+    let mut h = opened("alpha.mp4");
+    h.get_by_label("Clip").click();
+    h.run_steps(2);
+    let dir = crate::clip::clip_dir();
+    std::fs::create_dir_all(&dir).unwrap();
+    let from = dir.join(format!("radclip-save-test-{}.mp4", std::process::id())).to_string_lossy().into_owned();
+    std::fs::copy(media("bravo.mp4"), &from).unwrap();
+    let to = std::env::temp_dir().join(format!("radclip-saved-test-{}.mp4", std::process::id())).to_string_lossy().into_owned();
+    {
+        let c = &mut h.state_mut().clip;
+        (c.done, c.last, c.meta) =
+            (true, Some(crate::clip::ClipDone { path: from.clone(), size: 11272 }), Some((180, 30.0, Format::H264, 2.0, 0.0)));
+    }
+    h.run_steps(2);
+    h.get_by_label("Save as…").click();
+    h.run_steps(2);
+    assert!(h.state().reqs.iter().any(|r| matches!(r, Req::SaveClip { from: f, .. } if *f == from)));
+    // the save dialog's answer
+    h.state_mut().clip_saved(from.clone(), to.clone());
+    h.run_steps(1);
+    assert!(h.state().clip.saving);
+    until(&mut h, "the save", |a| !a.clip.saving);
+    let copied = std::fs::metadata(&to).map(|m| m.len());
+    let _ = std::fs::remove_file(&from);
+    let _ = std::fs::remove_file(&to);
+    assert_eq!(copied.unwrap(), 11272);
+    assert_eq!(h.state().clip.saved.as_deref(), Some(to.as_str()));
+    h.get_by_label("Show in folder");
+}

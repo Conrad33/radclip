@@ -100,6 +100,8 @@ pub struct ClipUi {
     pub err: String,
     pub last: Option<ClipDone>,
     pub saved: Option<String>,
+    /// the finished clip is being copied to where it was saved
+    pub saving: bool,
     /// height, rate, format, length and size limit of the last export
     pub meta: Option<(u32, f64, Format, f64, f64)>,
     pub still: Option<Image>,
@@ -163,6 +165,8 @@ pub enum Msg {
     Encoders(Box<Encoders>),
     Progress(f64),
     Exported(Result<ClipDone, String>),
+    /// a finished clip, copied to where it was saved, or why not
+    Saved(String, String, Result<(), String>),
     Update(Result<Option<UpdateInfo>, String>, bool),
     Installed(Result<(), String>),
     Cache(CacheInfo),
@@ -1099,18 +1103,29 @@ impl App {
         self.dirty = true;
     }
 
-    /// The save dialog's answer for a clip.
-    pub fn clip_saved(&mut self, from: &str, to: String) {
-        match clip::save_clip(from, &to) {
-            Ok(()) => {
-                let same = self.cur().is_some_and(|f| lf::dir_of(&f.path).eq_ignore_ascii_case(lf::dir_of(&to)));
-                self.clip.saved = Some(to);
-                if same {
-                    self.refresh();
-                }
-                self.dirty = true;
-            }
-            Err(e) => self.say(e),
+    /// The save dialog's answer for a clip: it's copied there off the main thread, as a big clip
+    /// on a slow drive takes a while.
+    pub fn clip_saved(&mut self, from: String, to: String) {
+        self.clip.saving = true;
+        self.dirty = true;
+        self.spawn(move || {
+            let r = clip::save_clip(&from, &to);
+            Msg::Saved(from, to, r)
+        });
+    }
+
+    fn saved(&mut self, from: &str, to: String, r: Result<(), String>) {
+        self.clip.saving = false;
+        if let Err(e) = r {
+            return self.say(e);
+        }
+        let same = self.cur().is_some_and(|f| lf::dir_of(&f.path).eq_ignore_ascii_case(lf::dir_of(&to)));
+        // only if it's still the clip on show
+        if self.clip.last.as_ref().is_some_and(|c| c.path == from) {
+            self.clip.saved = Some(to);
+        }
+        if same {
+            self.refresh();
         }
     }
 
@@ -1411,6 +1426,7 @@ impl App {
             Msg::Encoders(e) => (self.enc, self.enc_loading) = (Some(*e), false),
             Msg::Progress(p) => self.clip.pct = p,
             Msg::Exported(r) => self.exported(r),
+            Msg::Saved(from, to, r) => self.saved(&from, to, r),
             Msg::Update(r, manual) => self.updated(r, manual),
             Msg::Installed(Ok(())) => {
                 self.about.stat = ("Installing…".into(), "RadClip will restart".into());
