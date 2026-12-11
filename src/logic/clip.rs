@@ -313,8 +313,8 @@ pub struct Bar {
 }
 
 /// The bar for Auto's tooltip, or None without a max size. A video's steps are resolutions and frame
-/// rates by video bitrate; a GIF's are frame rates by size per second, and only the one picked shows its
-/// height, as the height changes within each.
+/// rates by video bitrate; a GIF's are frame rates by size per second, each with the height it would
+/// get at this max size.
 pub fn auto_bar(i: &PlanIn, p: &Plan) -> Option<Bar> {
     if i.mb <= 0.0 {
         return None;
@@ -328,7 +328,11 @@ pub fn auto_bar(i: &PlanIn, p: &Plan) -> Option<Bar> {
         .enumerate()
         .map(|(k, s)| {
             let fps = format!("{} fps", fmt_fps(s.f));
-            if gif { (fps, if k == on { format!("{}p", p.h) } else { String::new() }, s.from) } else { (format!("{}p", s.h), fps, s.from) }
+            if gif {
+                (fps, format!("{}p", if k == on { p.h } else { gif_height(i, s.f) }), s.from)
+            } else {
+                (format!("{}p", s.h), fps, s.from)
+            }
         })
         .collect();
     let k = ((at / 10.0).round() * 10.0) as usize;
@@ -813,11 +817,11 @@ mod tests {
         let o = export_opts("a", (0., 5.), &base().src, &p);
         assert_eq!((o.height, o.fps, o.max_mb, o.max_video_kbps), (Some(240), Some(10.), 0., None));
         assert_eq!(export_opts("a", (0., 5.), &base().src, &plan(&g(5., None, None))).max_mb, 5.);
-        // the tooltip: frame rates by size per second, the picked one with its height
+        // the tooltip: frame rates by size per second, each with the height it would get
         let i = g(15., None, None);
         let b = auto_bar(&i, &plan(&i)).unwrap();
         let labels: Vec<_> = b.steps.iter().map(|s| (s.0.as_str(), s.1.as_str())).collect();
-        assert_eq!(labels, [("10 fps", ""), ("12.5 fps", ""), ("20 fps", "452p"), ("25 fps", "")]);
+        assert_eq!(labels, [("10 fps", "480p"), ("12.5 fps", "480p"), ("20 fps", "452p"), ("25 fps", "404p")]);
         assert_eq!((b.on, b.at), (2, 24000.));
         assert_eq!(b.steps[0].2, 0.);
         assert_eq!(b.text.concat(), "Automatically sets the quality for this GIF to best fit within 15.0 MB (24,000 kbps over 5.0 s).");
