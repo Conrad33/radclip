@@ -110,33 +110,6 @@ fn prune_list() {
     }
 }
 
-/// The length from ffmpeg's "Duration: 00:01:23.45" line.
-fn parse_duration(stderr: &str) -> Option<f64> {
-    let i = stderr.find("Duration: ")? + 10;
-    let mut p = stderr.get(i..i + 11)?.split(':');
-    let h: f64 = p.next()?.trim().parse().ok()?;
-    let m: f64 = p.next()?.trim().parse().ok()?;
-    let sec: f64 = p.next()?.trim().parse().ok()?;
-    let d = h * 3600.0 + m * 60.0 + sec;
-    (d > 0.0).then_some(d)
-}
-
-/// The length from ffmpeg's header read (ffmpeg stops at once: no output given).
-fn header_duration(path: &str) -> Option<f64> {
-    process::ffmpeg_background()
-        .args(["-hide_banner", "-nostdin", "-i", path])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .ok()
-        .and_then(|child| {
-            process::track(&child);
-            child.wait_with_output().ok()
-        })
-        .and_then(|o| parse_duration(&String::from_utf8_lossy(&o.stderr)))
-}
-
 /// Thumbnail and length for one file in the Up next list, cached on disk by path, size and date.
 /// Only one keyframe is decoded, so this takes a fraction of a second even for long files.
 pub fn list_thumb(path: &str) -> Result<ListThumb, String> {
@@ -176,9 +149,8 @@ pub fn list_thumb(path: &str) -> Result<ListThumb, String> {
         }
         return Ok(found(s.trim().parse().ok().filter(|d: &f64| *d > 0.0)));
     }
-    // 1. the length: from the container itself (MP4/MOV/MKV/WebM, well under a millisecond), else
-    // ffmpeg's header line (about 50 ms more, mostly starting the process)
-    let dur = crate::probe::probe(path).ok().and_then(|p| p.duration).filter(|d| *d > 0.0).or_else(|| header_duration(path));
+    // 1. the length, from the file's header
+    let dur = crate::probe::probe(path).ok().and_then(|p| p.duration).filter(|d| *d > 0.0);
     // 2. one keyframe about 10% in (at most 30 s), scaled to 240 px wide. A video with no keyframe
     // from there on (a short clip, or a recording with one keyframe at the start) gives no frame and
     // still succeeds: the first keyframe then
@@ -238,7 +210,7 @@ mod tests {
             }
             let _ = std::fs::remove_file(clip::clip_dir().join(format!("thumbs_{key}.jpg")));
 
-            let d = header_duration(&f).unwrap_or_else(|| panic!("{f}: no length from ffmpeg"));
+            let d = crate::probe::probe(&f).ok().and_then(|p| p.duration).unwrap_or_else(|| panic!("{f}: no length"));
             assert!((1.9..2.2).contains(&d), "{f}: length {d}");
             let t = list_thumb(&f).unwrap();
             assert!(t.dur.is_some(), "{f}: no length");
@@ -302,14 +274,5 @@ mod tests {
         assert_eq!(timeline("x.mp4", 0.0, 1920, 1080), Err("no video".into()));
         assert_eq!(timeline("x.mp4", f64::NAN, 1920, 1080), Err("no video".into()));
         assert_eq!(timeline("x.mp4", 10.0, 0, 1080), Err("no video".into()));
-    }
-
-    #[test]
-    fn parse_duration_reads_ffmpegs_header() {
-        let err = "Input #0, matroska,webm, from 'a.mkv':\n  Duration: 01:02:03.50, start: 0.000000, bitrate: 50000 kb/s\n";
-        assert_eq!(parse_duration(err), Some(3723.5));
-        assert_eq!(parse_duration("  Duration: N/A, start: 0"), None);
-        assert_eq!(parse_duration("  Duration: 00:00:00.00, start"), None);
-        assert_eq!(parse_duration("nothing here"), None);
     }
 }

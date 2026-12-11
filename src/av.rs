@@ -199,6 +199,126 @@ impl Input {
     }
 }
 
+/// What a file's header says about it, for the info panel.
+pub struct About {
+    /// FFmpeg's name for the container: "mov,mp4,m4a,3gp,3g2,mj2", "matroska,webm"…
+    pub format: String,
+    /// seconds; 0 when unknown
+    pub duration: f64,
+    pub tags: Vec<(String, String)>,
+    pub streams: Vec<StreamAbout>,
+}
+
+/// One stream of a file, as its header describes it.
+pub struct StreamAbout {
+    pub kind: AVMediaType,
+    pub codec: AVCodecID,
+    /// the decoder's description of the codec; empty when there's no decoder for it
+    pub codec_desc: String,
+    /// the codec's four letters in the file, when it has them
+    pub fourcc: u32,
+    pub width: i32,
+    pub height: i32,
+    /// the average frame rate; 0 when the file doesn't say
+    pub fps: f64,
+    pub sample_rate: i32,
+    pub channels: i32,
+    /// the container's "play this by default" flag
+    pub default: bool,
+    /// a cover picture rather than a video
+    pub cover: bool,
+    pub tags: Vec<(String, String)>,
+}
+
+impl Input {
+    pub fn about(&self) -> About {
+        // SAFETY: the context, its format and its streams live as long as self; FFmpeg's strings end in a null.
+        unsafe {
+            let name =
+                |p: *const std::ffi::c_char| if p.is_null() { String::new() } else { CStr::from_ptr(p).to_string_lossy().into_owned() };
+            let streams = self.streams().iter().map(|s| {
+                let s = &**s;
+                let p = &*s.codecpar;
+                let dec = avcodec_find_decoder(p.codec_id);
+                StreamAbout {
+                    kind: p.codec_type,
+                    codec: p.codec_id,
+                    codec_desc: if dec.is_null() { String::new() } else { name((*dec).long_name) },
+                    fourcc: p.codec_tag,
+                    width: p.width,
+                    height: p.height,
+                    fps: q(s.avg_frame_rate),
+                    sample_rate: p.sample_rate,
+                    channels: p.ch_layout.nb_channels,
+                    default: s.disposition & AV_DISPOSITION_DEFAULT as c_int != 0,
+                    cover: s.disposition & AV_DISPOSITION_ATTACHED_PIC as c_int != 0,
+                    tags: tags(s.metadata),
+                }
+            });
+            About {
+                format: name((*(*self.ctx).iformat).name),
+                duration: self.duration,
+                tags: tags((*self.ctx).metadata),
+                streams: streams.collect(),
+            }
+        }
+    }
+
+    /// The presentation time of every video packet, in the order they're stored, read without decoding.
+    /// None when `stop` says to give up partway.
+    pub fn video_times(&mut self, stop: impl Fn() -> bool) -> Option<(Vec<i64>, f64)> {
+        for (i, s) in self.streams().iter().enumerate() {
+            if i != self.video {
+                // SAFETY: the stream lives as long as the context.
+                unsafe { (**s).discard = AVDISCARD_ALL };
+            }
+        }
+        let mut times = Vec::new();
+        let mut n = 0u32;
+        while let Some(p) = self.read() {
+            if p.stream() == self.video
+                && let Some(t) = p.ts()
+            {
+                times.push(t);
+            }
+            n = n.wrapping_add(1);
+            if n.is_multiple_of(1024) && stop() {
+                return None;
+            }
+        }
+        Some((times, self.base(self.video)))
+    }
+}
+
+/// An FFmpeg dictionary as libavutil lays it out. radclip-av.dll doesn't export av_dict_get, so the
+/// entries are read directly; the layout hasn't changed since dictionaries began.
+#[repr(C)]
+struct Dict {
+    count: c_int,
+    elems: *const DictEntry,
+}
+#[repr(C)]
+struct DictEntry {
+    key: *const std::ffi::c_char,
+    value: *const std::ffi::c_char,
+}
+
+/// A dictionary's (key, value) pairs; FFmpeg keeps stream and file tags in them.
+fn tags(d: *const AVDictionary) -> Vec<(String, String)> {
+    if d.is_null() {
+        return vec![];
+    }
+    // SAFETY: a non-null dictionary is a Dict holding `count` entries of two null-terminated strings.
+    unsafe {
+        let d = &*d.cast::<Dict>();
+        if d.elems.is_null() || d.count <= 0 {
+            return vec![];
+        }
+        let s = |p: *const std::ffi::c_char| if p.is_null() { String::new() } else { CStr::from_ptr(p).to_string_lossy().into_owned() };
+        std::slice::from_raw_parts(d.elems, d.count as usize).iter().map(|e| (s(e.key), s(e.value))).collect()
+    }
+}
+
 /// Whether a stream's header is enough to decode it.
 /// # Safety
 /// `s` must be a live stream of an open format context.
