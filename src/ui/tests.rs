@@ -307,7 +307,7 @@ fn gif_auto_measures_the_range_first() {
     h.get_by_role_and_label(Role::RadioButton, "GIF").click();
     h.state_mut().mb = "1".into();
     h.state_mut().mb_changed();
-    h.run_steps(2);
+    // before a frame starts the test GIF, which can fail at once on a PC without ffmpeg.exe
     assert!(h.state().gif_measuring() && !h.state().can_export());
     // done, whether or not this PC's ffmpeg.exe could make it: a failed one leaves Auto guessing
     until(&mut h, "the test GIF", |a| !a.gif_measuring());
