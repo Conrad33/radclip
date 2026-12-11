@@ -107,9 +107,9 @@ them with the PR's code (`window::tests::ui_screens`, on WARP, with the test vid
 and `cargo xtask screens` updates the ones that differ by more than rounding; `screens-commit` then
 commits them to the PR's branch as "Update the interface's screens", with the `SCREENS_TOKEN` secret
 (a fine-grained token with read and write access to this repository's contents) so CI runs on that
-commit too. Pull before pushing again after that commit. Don't make them on a PC: a graphics card draws a little differently. A new panel or
-state worth seeing gets a screen at the end of `ui_screens`, drawn the same every time (no clock, no
-tooltip, no text caret).
+commit too. Pull before pushing again after that commit. Don't make them on a PC: a graphics card
+draws a little differently. A new panel or state worth seeing gets a screen at the end of
+`ui_screens`, drawn the same every time (no clock, no tooltip, no text caret).
 
 Startup time is checked on every PR: Build's `startup` job starts the PR's exe (built as it ships) and main's in turn and fails
 if the PR is clearly slower (`cargo xtask startup`), and checks the first frame is painted before
