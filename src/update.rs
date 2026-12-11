@@ -7,6 +7,7 @@
 
 use crate::process;
 use serde::{Deserialize, Serialize};
+use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
@@ -25,7 +26,7 @@ pub struct UpdateInfo {
 }
 
 pub fn curl() -> Command {
-    let mut c = Command::new(if cfg!(windows) { "curl.exe" } else { "curl" });
+    let mut c = Command::new("curl.exe");
     process::no_window(&mut c);
     c.args(["-fsSL", "--retry", "2", "-H", "User-Agent: RadClip"]);
     c.stdin(Stdio::null()).stderr(Stdio::piped());
@@ -44,21 +45,6 @@ fn fetch(url: &str, accept: &str, max_time: &str) -> Result<Vec<u8>, String> {
     Ok(out.stdout)
 }
 
-fn parse_ver(v: &str) -> Vec<u64> {
-    v.trim().trim_start_matches(['v', 'V']).split('.').map(|p| p.trim().parse().unwrap_or(0)).collect()
-}
-
-fn newer(latest: &str, current: &str) -> bool {
-    let (a, b) = (parse_ver(latest), parse_ver(current));
-    for i in 0..a.len().max(b.len()) {
-        let (x, y) = (a.get(i).copied().unwrap_or(0), b.get(i).copied().unwrap_or(0));
-        if x != y {
-            return x > y;
-        }
-    }
-    false
-}
-
 /// The latest release if it's newer than this build and has a signed installer.
 pub fn check() -> Result<Option<UpdateInfo>, String> {
     let body = fetch(&format!("https://api.github.com/repos/{REPO}/releases/latest"), "application/vnd.github+json", "20")?;
@@ -69,7 +55,7 @@ pub fn check() -> Result<Option<UpdateInfo>, String> {
 /// Picks the update out of a GitHub release: newer than `current`, with a setup .exe and its .sig.
 pub fn from_release(j: &serde_json::Value, current: &str) -> Option<UpdateInfo> {
     let tag = j["tag_name"].as_str().unwrap_or("");
-    if tag.is_empty() || !newer(tag, current) {
+    if tag.is_empty() || !crate::logic::format::ver_newer(tag, current) {
         return None;
     }
     let assets = j["assets"].as_array().cloned().unwrap_or_default();
@@ -129,14 +115,10 @@ pub fn install(info: &UpdateInfo) -> Result<(), String> {
     std::fs::write(&path, &data).map_err(|e| e.to_string())?;
     let mut c = Command::new(&path);
     c.args(["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        // the installer outlives the app: no console, and not in the app's process group
-        const DETACHED_PROCESS: u32 = 0x0000_0008;
-        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-        c.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
-    }
+    // the installer outlives the app: no console, and not in the app's process group
+    const DETACHED_PROCESS: u32 = 0x0000_0008;
+    const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+    c.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
     c.spawn().map_err(|e| format!("Couldn't start the installer: {e}"))?;
     Ok(())
 }
@@ -156,21 +138,6 @@ mod tests {
                 "browser_download_url": format!("https://github.com/{REPO}/releases/download/{tag}/{n}"),
             })).collect::<Vec<_>>(),
         })
-    }
-
-    #[test]
-    fn newer_compares_numerically() {
-        assert!(newer("v1.10.0", "1.9.9"));
-        assert!(newer("1.0.1", "1.0"));
-        assert!(newer("V2", "1.99.99"));
-        assert!(!newer("1.0.0", "1.0.0"));
-        assert!(!newer("1.0", "1.0.0"));
-        assert!(!newer("v1.2.0", "1.10.0"));
-    }
-
-    #[test]
-    fn parse_ver_treats_junk_as_zero() {
-        assert_eq!(parse_ver(" v1.2.x "), vec![1, 2, 0]);
     }
 
     #[test]

@@ -86,7 +86,7 @@ pub struct ListThumb {
 
 /// Where Up next thumbnails are kept between runs.
 pub fn list_dir() -> PathBuf {
-    std::env::var_os("LOCALAPPDATA").map_or_else(std::env::temp_dir, PathBuf::from).join("RadClip").join("thumbs")
+    crate::settings::dir().join("thumbs")
 }
 
 const LIST_KEEP: usize = 20_000;

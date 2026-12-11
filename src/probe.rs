@@ -1,11 +1,10 @@
 //! Reads container-level details (codecs, resolution, frame rate, audio
 //! format) from MKV/WebM and MP4/MOV files.
 
-use serde::Serialize;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 
-#[derive(Serialize, Default, Clone)]
+#[derive(Default, Clone)]
 pub struct TrackInfo {
     pub kind: String,
     pub codec: String,
@@ -19,7 +18,7 @@ pub struct TrackInfo {
     pub default: Option<bool>,
 }
 
-#[derive(Serialize, Default, Clone)]
+#[derive(Default, Clone)]
 pub struct Probe {
     pub container: String,
     pub duration: Option<f64>,

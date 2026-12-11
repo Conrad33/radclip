@@ -107,9 +107,10 @@ pub fn thousands(n: usize) -> String {
     out
 }
 
-/// Whether version a is newer than b (numeric parts, optional leading v).
+/// Whether version a is newer than b (numeric parts, optional leading v; a part that isn't a number is 0).
 pub fn ver_newer(a: &str, b: &str) -> bool {
-    let parts = |s: &str| s.trim_start_matches(['v', 'V']).split('.').map(|x| x.parse::<u64>().unwrap_or(0)).collect::<Vec<_>>();
+    let parts =
+        |s: &str| s.trim().trim_start_matches(['v', 'V']).split('.').map(|x| x.trim().parse::<u64>().unwrap_or(0)).collect::<Vec<_>>();
     let (mut x, mut y) = (parts(a), parts(b));
     let n = x.len().max(y.len());
     x.resize(n, 0);
@@ -146,6 +147,7 @@ mod tests {
     fn paths_and_versions() {
         assert_eq!((dir_of(r"C:\a\b.mp4"), base_of(r"C:\a\b.mp4"), stem("a.b.mkv")), (r"C:\a", "b.mp4", "a.b"));
         assert!(ver_newer("1.0.10", "1.0.9") && ver_newer("v1.1", "1.0.5") && !ver_newer("1.0", "1.0.0") && !ver_newer("0.9", "1.0"));
+        assert!(ver_newer("V2", "1.99.99") && ver_newer(" v1.2.1 ", "1.2.x") && !ver_newer("v1.2.0", "1.10.0"));
         assert_eq!(first_line("abc\ndef", 2), "ab");
     }
 }
