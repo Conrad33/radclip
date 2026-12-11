@@ -1485,17 +1485,18 @@ mod tests {
         println!("wrote {}", path.display());
     }
 
-    /// Draws the interface's screens, for a pull request to show what it changes: Build draws them
-    /// with main's code and the pull request's on the same machine and posts the ones that differ.
-    /// The real renderer and interface on a hidden window, with the test videos (or a copy of them
-    /// in RADCLIP_SCREENS_MEDIA, so file paths are the same in both). It thumbnails and reads the
-    /// videos with ffmpeg.exe, from PATH. Not a check, so it only runs when asked:
+    /// Draws the interface's screens, kept in test/screens like golden files so a pull request's diff
+    /// shows what it changes. Build draws them on every pull request and commits the ones that
+    /// differ (`cargo xtask screens`); drawn on a PC with a graphics card they come out a little
+    /// different, so the kept ones only come from Build. The real renderer and interface on a hidden
+    /// window, with the test videos (or a copy of them in RADCLIP_SCREENS_MEDIA, as Build makes with
+    /// fixed dates), thumbnailed with ffmpeg.exe from PATH. Not a check, so it only runs when asked:
     ///
     ///   $env:RADCLIP_SCREENS = "$env:TEMP\screens"
     ///   cargo test window::tests::ui_screens -- --ignored --exact
     ///
-    /// A new screen goes at the end, with a name of its own: a pull request's screens are matched to
-    /// main's by name.
+    /// A new screen goes at the end, with a name of its own, and is drawn the same every time: no
+    /// clock, no tooltip, no text caret.
     #[test]
     #[ignore = "draws the interface's screens; needs RADCLIP_SCREENS"]
     fn ui_screens() {

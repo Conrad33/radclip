@@ -1,6 +1,6 @@
 //! RadClip's development tasks, run with `cargo xtask <task>`: checks CI runs on the built app and the
-//! installer, a startup measurement for a real graphics card, and the screens a pull request changes. They start RadClip again and again
-//! (or install it), so not while you're using the PC.
+//! installer, a startup measurement for a real graphics card, and the interface's kept screens. They
+//! start RadClip again and again (or install it), so not while you're using the PC.
 
 mod installer;
 mod measure;
@@ -25,9 +25,9 @@ cargo xtask measure-startup --old <exe> --new <exe> [--runs 10] [--video <file>]
 cargo xtask test-installer <installer>
     installs, updates over the running app as the updater does, and uninstalls, checking each step.
     It really installs RadClip for the current user: for CI's clean machines, not your own PC
-cargo xtask screens --old <dir> --new <dir> --out <dir> [--old-commit <sha>] [--new-commit <sha>]
-    compares the interface's screens drawn by main and a pull request (window::tests::ui_screens)
-    and puts the ones that differ, and comment.md showing them, in --out";
+cargo xtask screens --golden <dir> --new <dir>
+    updates the kept screens (test/screens) to the ones window::tests::ui_screens drew in --new,
+    leaving those that only differ by rounding";
 
 fn main() -> ExitCode {
     let mut args = std::env::args().skip(1);

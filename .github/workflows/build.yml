@@ -223,27 +223,24 @@ jobs:
       - run: Add-Content $env:GITHUB_PATH "$pwd\bin"
       - run: cargo test --locked -- --ignored export_ ffmpeg_
 
-  # what a pull request changes in the interface: its screens (window::tests::ui_screens) drawn with
-  # the pull request's code and main's, one after the other on this machine, and compared (cargo xtask
-  # screens). The screens-comment job posts the ones that differ
+  # the interface's screens (window::tests::ui_screens), drawn with the pull request's code and kept in
+  # test/screens like golden files, so the pull request's diff shows what it changes in the interface.
+  # They're only ever drawn here, on WARP, so they match from one run to the next; screens-commit
+  # commits them when they differ
   screens:
     if: github.event_name == 'pull_request'
     needs: [ffmpeg, av]
     runs-on: windows-latest
+    outputs:
+      changed: ${{ steps.draw.outputs.changed }}
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
-      # the exports job's: the same build of the tests. Before main's code is checked out beside it,
-      # which would change the key
+      # the exports job's: the same build of the tests
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: exports
           save-if: false
-      # main as the pull request found it
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ github.event.pull_request.base.sha }}
-          path: base
       - uses: actions/download-artifact@v8
         with:
           name: ffmpeg
@@ -253,88 +250,81 @@ jobs:
           name: av
           path: bin
       - run: Add-Content $env:GITHUB_PATH "$pwd\bin"
-      - name: Draw the screens with main's code and the pull request's
+      - name: Draw the screens
+        id: draw
         shell: pwsh
         env:
-          OLD_COMMIT: ${{ github.event.pull_request.base.sha }}
-          NEW_COMMIT: ${{ github.event.pull_request.head.sha }}
+          FROM: ${{ github.event.pull_request.head.repo.full_name }}
         run: |
-          # one copy of the videos, so both show the same paths and file dates
+          # a copy of the videos at a fixed path and date, which Up next and Video info show
           $env:RADCLIP_SCREENS_MEDIA = "$env:RUNNER_TEMP\media"
           Copy-Item test\media $env:RADCLIP_SCREENS_MEDIA -Recurse
-          # where the thumbnails are kept, empty for each
+          Get-ChildItem $env:RADCLIP_SCREENS_MEDIA -Recurse -File | ForEach-Object { $_.LastWriteTime = [datetime]'2024-06-01T12:00:00' }
+          # where the thumbnails are kept, empty
           $env:LOCALAPPDATA = "$env:RUNNER_TEMP\appdata"
-          $old = "$env:RUNNER_TEMP\screens\old"
-          $new = "$env:RUNNER_TEMP\screens\new"
-          $test = 'window::tests::ui_screens'
-          $env:RADCLIP_SCREENS = $new
-          cargo test --locked $test -- --ignored --exact
-          if ($LASTEXITCODE -ne 0) { throw "The pull request's code couldn't draw the screens" }
-          # main's build goes in the same folder, to use the same dependencies, and cargo takes the two
-          # for one crate: its files have to be newer than the pull request's build for cargo to see
-          # them as changed
-          Get-ChildItem base\src, base\build.rs, base\Cargo.toml -Recurse -File | ForEach-Object { $_.LastWriteTime = Get-Date }
-          Remove-Item -Recurse -Force $env:LOCALAPPDATA -EA 0
-          # main before this test was added draws none; every screen is new then
-          $env:RADCLIP_SCREENS = $old
-          cargo test --locked --manifest-path base/Cargo.toml --target-dir target $test -- --ignored --exact
-          if ($LASTEXITCODE -ne 0) {
-            "::warning::Main's code couldn't draw the screens; they're all shown as new"
-            Remove-Item -Recurse -Force $old -EA 0
-          }
-          cargo xtask screens --old $old --new $new --out screens --old-commit $env:OLD_COMMIT --new-commit $env:NEW_COMMIT
+          $env:RADCLIP_SCREENS = "$env:RUNNER_TEMP\screens"
+          cargo test --locked window::tests::ui_screens -- --ignored --exact
+          if ($LASTEXITCODE -ne 0) { throw "The screens couldn't be drawn" }
+          cargo xtask screens --golden test/screens --new $env:RADCLIP_SCREENS
           if ($LASTEXITCODE -ne 0) { throw "Comparing the screens failed" }
+          git add -A test/screens
+          git diff --cached --stat -- test/screens
+          git diff --cached --quiet -- test/screens
+          if ($LASTEXITCODE -ne 0) {
+            "changed=true" >> $env:GITHUB_OUTPUT
+            if ($env:FROM -ne $env:GITHUB_REPOSITORY) {
+              "::warning::The screens in test/screens differ from what this pull request draws; a fork's branch can't be updated from here, so they're in this run's screens artifact"
+            }
+          }
+          $global:LASTEXITCODE = 0
       - uses: actions/upload-artifact@v7
+        if: steps.draw.outputs.changed == 'true'
         with:
           name: screens
-          path: screens/
+          path: test/screens/
           retention-days: 7
 
-  # posts the screens that differ as one comment on the pull request, updated on each push. Its own
-  # job, so the pull request's code never runs with a token that can write. The pictures go in a
-  # commit of their own under refs/ui-screens/, outside the branches, so a clone doesn't fetch them
-  screens-comment:
+  # commits the screens that changed to the pull request's branch. Its own job, so the pull request's
+  # code never runs with a token that can write. With the SCREENS_TOKEN secret (a fine-grained token
+  # that can write the repository's contents) the commit runs CI again; the workflow's own token can
+  # push it too, but GitHub then runs nothing on it
+  screens-commit:
     needs: screens
-    # a fork's pull request gets no token that can write
-    if: github.event.pull_request.head.repo.full_name == github.repository
+    if: needs.screens.outputs.changed == 'true' && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-26.04
     permissions:
       contents: write
-      pull-requests: write
-    env:
-      GH_TOKEN: ${{ github.token }}
-      PR: ${{ github.event.pull_request.number }}
-      NEW_COMMIT: ${{ github.event.pull_request.head.sha }}
     steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.ref }}
+          token: ${{ secrets.SCREENS_TOKEN || github.token }}
       - uses: actions/download-artifact@v8
         with:
           name: screens
-          path: screens
-      - name: Post or update the comment
+          path: ${{ runner.temp }}/screens
+      - name: Commit the screens
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          HAS_TOKEN: ${{ secrets.SCREENS_TOKEN != '' }}
         run: |
-          mark='<!-- radclip-ui-screens -->'
-          # this job's earlier comment, if there is one
-          id=$(gh api "repos/$GITHUB_REPOSITORY/issues/$PR/comments?per_page=100" --paginate \
-            --jq ".[] | select(.user.login == \"github-actions[bot]\" and (.body | startswith(\"$mark\"))) | .id" | tail -n1)
-          if [ -f screens/comment.md ]; then
-            cd screens
-            git init -q
-            git add .
-            git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -qm "Screens for #$PR"
-            git push -q --force "https://x-access-token:$GH_TOKEN@github.com/$GITHUB_REPOSITORY.git" "HEAD:refs/ui-screens/pr-$PR"
-            sed "s|{images}|https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$(git rev-parse HEAD)|g" comment.md > ../body.md
-            cd ..
-          elif [ -n "$id" ]; then
-            # an earlier push changed screens and this one doesn't any more
-            printf '%s\n### Screens this pull request changes\n\nNone: every screen looks as it does on main, as of %s.\n' "$mark" "${NEW_COMMIT:0:7}" > body.md
-          else
-            echo "No screen changed"
+          if [ "$(git rev-parse HEAD)" != "$HEAD_SHA" ]; then
+            echo "The branch has moved on since; the run for its new commit draws the screens again"
             exit 0
           fi
-          if [ -n "$id" ]; then
-            gh api -X PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$id" -F body=@body.md --silent
-          else
-            gh api -X POST "repos/$GITHUB_REPOSITORY/issues/$PR/comments" -F body=@body.md --silent
+          msg="Update the interface's screens"
+          if [ "$(git log -1 --format=%s)" = "$msg" ]; then
+            echo "::error::The screens changed again right after being updated, so they aren't drawn the same every time: see window::tests::ui_screens"
+            exit 1
+          fi
+          rm -rf test/screens
+          mkdir -p test/screens
+          cp "$RUNNER_TEMP"/screens/*.png test/screens/
+          git add -A test/screens
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -qm "$msg"
+          git push -q
+          if [ "$HAS_TOKEN" != true ]; then
+            echo "::warning::Pushed with the workflow's own token, so CI doesn't run on that commit; add a SCREENS_TOKEN secret, or push again"
           fi
 
   package:
