@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex};
 pub type OnProgress = Arc<dyn Fn(f64) + Send + Sync>;
 
 /// Kept in settings by its lowercase name.
-#[derive(Serialize, Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Serialize, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 #[serde(rename_all = "lowercase")]
 pub enum Format {
     H264,
@@ -775,6 +775,9 @@ mod tests {
 /// takes, and the result read back. They need ffmpeg.exe (next to the test exe or on PATH), so plain
 /// `cargo test` skips them; CI's Build workflow runs them against the ffmpeg it built, with
 /// `cargo test -- --ignored export_`. On a PC with a graphics card they test its encoder instead.
+#[cfg(test)]
+mod calibrate;
+
 #[cfg(test)]
 mod exports {
     use super::*;
