@@ -313,8 +313,8 @@ pub struct Bar {
 }
 
 /// The bar for Auto's tooltip, or None without a max size. A video's steps are resolutions and frame
-/// rates by video bitrate; a GIF's are frame rates by size per second, each with the height it would
-/// get at this max size.
+/// rates by video bitrate; a GIF's are frame rates by size per second, each with the heights it covers
+/// for this clip, and the picked one with the height Auto picked.
 pub fn auto_bar(i: &PlanIn, p: &Plan) -> Option<Bar> {
     if i.mb <= 0.0 {
         return None;
@@ -329,7 +329,8 @@ pub fn auto_bar(i: &PlanIn, p: &Plan) -> Option<Bar> {
         .map(|(k, s)| {
             let fps = format!("{} fps", fmt_fps(s.f));
             if gif {
-                (fps, format!("{}p", if k == on { p.h } else { gif_height(i, s.f) }), s.from)
+                let h = if k == on { format!("{}p", p.h) } else { gif_span(i, s.f, s.from, ladder.get(k + 1).map(|n| n.from)) };
+                (fps, h, s.from)
             } else {
                 (format!("{}p", s.h), fps, s.from)
             }
@@ -454,6 +455,19 @@ fn plan_gif(i: &PlanIn, dur: f64, mb: f64) -> Plan {
         shrink: auto,
         cap: None,
     }
+}
+
+/// The heights a GIF gets at `f` fps over sizes per second from `lo` to `hi` kbps (None: no end), as
+/// "360–480p"; the lowest step starts from 240p.
+fn gif_span(i: &PlanIn, f: f64, lo: f64, hi: Option<f64>) -> String {
+    let top = GIF_TOP.min(i.src.h);
+    let at = |kbps: f64| {
+        let fit = (kbps * 1000.0 / 8.0 * i.len.max(0.05) * GIF_AIM / gif_bytes(i, 1, f)).sqrt();
+        ((fit.min(f64::from(top)) / 2.0).round() as u32 * 2).max(64)
+    };
+    let a = if lo <= 0.0 { 240.min(top) } else { at(lo) };
+    let b = hi.map_or(top, at);
+    if b <= a { format!("{a}p") } else { format!("{a}–{b}p") }
 }
 
 /// The GIF frame rates as steps of Auto, lowest first, each from the size per second (kbps) where
@@ -817,11 +831,12 @@ mod tests {
         let o = export_opts("a", (0., 5.), &base().src, &p);
         assert_eq!((o.height, o.fps, o.max_mb, o.max_video_kbps), (Some(240), Some(10.), 0., None));
         assert_eq!(export_opts("a", (0., 5.), &base().src, &plan(&g(5., None, None))).max_mb, 5.);
-        // the tooltip: frame rates by size per second, each with the height it would get
+        // the tooltip: frame rates by size per second, each with the heights it covers, the picked one
+        // with its height
         let i = g(15., None, None);
         let b = auto_bar(&i, &plan(&i)).unwrap();
         let labels: Vec<_> = b.steps.iter().map(|s| (s.0.as_str(), s.1.as_str())).collect();
-        assert_eq!(labels, [("10 fps", "480p"), ("12.5 fps", "480p"), ("20 fps", "452p"), ("25 fps", "404p")]);
+        assert_eq!(labels, [("10 fps", "240–402p"), ("12.5 fps", "360–456p"), ("20 fps", "452p"), ("25 fps", "480p")]);
         assert_eq!((b.on, b.at), (2, 24000.));
         assert_eq!(b.steps[0].2, 0.);
         assert_eq!(b.text.concat(), "Automatically sets the quality for this GIF to best fit within 15.0 MB (24,000 kbps over 5.0 s).");
