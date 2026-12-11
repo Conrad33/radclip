@@ -191,6 +191,22 @@ fn report(scores: &[Score]) -> String {
         let m = if found.is_empty() { "never".into() } else { format!("{:.0}", median(&found)) };
         let _ = writeln!(out, "{}\t{}\t{h}p\t{lower}p\t{m}\t{}", lc::name(fmt), fps_str(f as f64 / 1000.0), each.join(" "));
     }
+    let _ = writeln!(
+        out,
+        "\nWhere the original's frame rate starts beating 30 fps, each at its best resolution (kbps; median, and each clip's)"
+    );
+    let _ = writeln!(out, "format\tmedian\tclips");
+    for (fmt, ks) in fps_crossovers(scores) {
+        let each: Vec<String> = ks.iter().map(|k| k.map_or_else(|| "never".into(), |k| format!("{k:.0}"))).collect();
+        let found: Vec<f64> = ks.iter().flatten().copied().collect();
+        let m = if found.is_empty() { "never".into() } else { format!("{:.0}", median(&found)) };
+        let _ = writeln!(out, "{}\t{m}\t{}", lc::name(fmt), each.join(" "));
+    }
+    let _ = writeln!(out, "\nThe best pick at each bitrate, per clip (height and frame rate)");
+    let _ = writeln!(out, "format\tkbps\tpicks");
+    for ((fmt, kbps), picks) in best_picks(scores) {
+        let _ = writeln!(out, "{}\t{}\t{}", lc::name(fmt), kbps as f64 / 1000.0, picks.join(" "));
+    }
     let _ = writeln!(out, "\nVMAF points the current thresholds' pick loses against the best pick (mean of the clips, and the most)");
     let _ = writeln!(out, "format\tkbps\tmean\tmost");
     for ((fmt, kbps), losses) in losses(scores) {
@@ -237,6 +253,58 @@ fn crossovers(scores: &[Score]) -> BTreeMap<(Format, u64, u32, u32), Vec<Option<
                 }
             }
             out.entry((fmt, f, h, lower)).or_default().push(from);
+        }
+    }
+    out
+}
+
+/// A clip, format and bitrate's best score at each frame rate (in thousandths), with its height.
+type BestByFps = BTreeMap<(String, Format, u64), BTreeMap<u64, (f64, u32)>>;
+
+fn best_by_fps(scores: &[Score]) -> BestByFps {
+    let mut by = BestByFps::new();
+    for s in scores {
+        let e = by.entry((s.clip.clone(), s.fmt, key(s.kbps))).or_default().entry(key(s.f)).or_insert((f64::MIN, s.h));
+        if s.vmaf > e.0 {
+            *e = (s.vmaf, s.h);
+        }
+    }
+    by
+}
+
+/// For each format, per clip with two frame rates: the lowest bitrate from which the original's rate,
+/// at its best resolution, scores at least as high as 30 fps at its best, at every bitrate tried.
+fn fps_crossovers(scores: &[Score]) -> BTreeMap<Format, Vec<Option<f64>>> {
+    let mut per: BTreeMap<(String, Format), BTreeMap<u64, (f64, f64)>> = BTreeMap::new();
+    for ((clip, fmt, k), rates) in best_by_fps(scores) {
+        if rates.len() < 2 {
+            continue;
+        }
+        let (low, high) = (rates.values().next().map_or(0.0, |x| x.0), rates.values().last().map_or(0.0, |x| x.0));
+        per.entry((clip, fmt)).or_default().insert(k, (high, low));
+    }
+    let mut out: BTreeMap<Format, Vec<Option<f64>>> = BTreeMap::new();
+    for ((_, fmt), ks) in per {
+        let mut from = None;
+        for (k, (high, low)) in ks.iter().rev() {
+            if high < low {
+                break;
+            }
+            from = Some(*k as f64 / 1000.0);
+        }
+        out.entry(fmt).or_default().push(from);
+    }
+    out
+}
+
+/// For each format and bitrate (in thousandths): per clip, the height and frame rate that scored
+/// highest, as "720p60".
+fn best_picks(scores: &[Score]) -> BTreeMap<(Format, u64), Vec<String>> {
+    let mut out: BTreeMap<(Format, u64), Vec<String>> = BTreeMap::new();
+    for ((_, fmt, k), rates) in best_by_fps(scores) {
+        let best = rates.iter().max_by(|a, b| a.1.0.total_cmp(&b.1.0));
+        if let Some((f, (_, h))) = best {
+            out.entry((fmt, k)).or_default().push(format!("{h}p{}", fps_str(*f as f64 / 1000.0)));
         }
     }
     out
@@ -313,6 +381,12 @@ mod tests {
         let l = losses(&scores);
         assert_eq!(l[&(Format::H264, 1_000_000)], [0.0]);
         assert_eq!(l[&(Format::H264, 3_000_000)], [0.0]);
+        // one frame rate only: no frame rate comparison, and the best pick is 720p30 at 3000
+        assert!(fps_crossovers(&scores).is_empty());
+        assert_eq!(best_picks(&scores)[&(Format::H264, 3_000_000)], ["720p30"]);
+        let mut two = scores.clone();
+        two.extend([(720, 1000., 50.), (720, 3000., 90.), (720, 9000., 96.)].map(|(h, kbps, vmaf)| Score { f: 60.0, ..s(h, kbps, vmaf) }));
+        assert_eq!(fps_crossovers(&two)[&Format::H264], [Some(3000.)]);
         let r = report(&scores);
         assert!(r.contains("H.264\t30\t720p\t480p\t3000\t3000"), "{r}");
     }
