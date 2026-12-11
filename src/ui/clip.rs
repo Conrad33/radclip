@@ -217,8 +217,7 @@ fn quality(ui: &mut Ui, app: &mut App, r: Rect, plan: &lc::Plan, custom: bool, t
         let b = rect(x, y, iw, 50.0);
         let (name, sub) = la::track_text(t, i, dvr);
         let label = la::track_label(i, &name);
-        let resp = ui.interact(b, Id::unique(("clip track", i)), Sense::click());
-        resp.widget_info(|| WidgetInfo::selected(Role::CheckBox, true, sel.contains(&i), label.clone()));
+        let resp = hit(ui, b, ("clip track", i), Role::CheckBox, &label, Some(sel.contains(&i)));
         fill(&p, b, 10.0, if resp.hovered() { rgba(0xffffff1a) } else { rgba(0xffffff0d) });
         tickbox(&p, rect(b.min.x + 10.0, b.center().y - 10.0, 20.0, 20.0), sel.contains(&i));
         left(&p, &label, rect(b.min.x + 42.0, b.min.y + 5.0, iw - 50.0, 20.0), bold(14.0), INK);
