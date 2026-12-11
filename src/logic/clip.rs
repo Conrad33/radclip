@@ -401,7 +401,7 @@ pub fn gif_fits(i: &PlanIn, h: u32, f: f64) -> bool {
 }
 
 /// The height Auto aims for at `f` fps: the largest that fits, up to 480p (or the original's).
-fn gif_height(i: &PlanIn, f: f64) -> u32 {
+pub fn gif_height(i: &PlanIn, f: f64) -> u32 {
     let top = GIF_TOP.min(i.src.h);
     if i.mb <= 0.0 {
         return top;
@@ -433,7 +433,8 @@ fn gif_auto_fps(i: &PlanIn) -> f64 {
 }
 
 fn plan_gif(i: &PlanIn, dur: f64, mb: f64) -> Plan {
-    let auto = i.res.is_none() && i.fps.is_none();
+    // Custom picks a frame rate and gets the largest height that fits it, as Auto does
+    let auto = i.res.is_none();
     let f = i.fps.unwrap_or_else(|| gif_auto_fps(i));
     let h = i.res.map_or_else(|| gif_height(i, f), |r| r.min(i.src.h));
     let est = gif_bytes(i, h, f) * dur / i.len.max(0.05);
@@ -803,7 +804,10 @@ mod tests {
         assert_eq!(pick(&PlanIn { gif_bpp: Some(0.2), ..g(15., None, None) }), (480, 25.));
         let p = plan(&g(7., None, None));
         assert!(p.shrink && p.est <= 7e6 && gif_fits(&g(7., None, None), p.h, p.f) && !gif_fits(&g(7., None, None), p.h + 20, p.f));
-        // Custom keeps what you picked, and isn't shrunk
+        // Custom's frame rate gets the largest height that fits it, kept under the max size
+        let p = plan(&g(7., None, Some(25.)));
+        assert_eq!((p.h, p.f, p.shrink), (276, 25., true));
+        // a height picked too isn't shrunk
         let p = plan(&g(5., Some(240), Some(10.)));
         assert_eq!((p.h, p.f, p.shrink), (240, 10., false));
         let o = export_opts("a", (0., 5.), &base().src, &p);

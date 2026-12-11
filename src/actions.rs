@@ -53,9 +53,12 @@ impl App {
         self.audio_apply();
     }
 
-    /// Opens Custom, starting from what Auto picked, or closes it back to Auto.
+    /// Opens Custom, starting from what Auto picked, or closes it back to Auto. A GIF's Custom picks only
+    /// the frame rate: its height is the largest that fits.
     pub fn set_custom(&mut self, on: bool) {
-        if on {
+        if on && self.fmt() == Format::Gif {
+            self.clip.fps = Some(self.plan().f);
+        } else if on {
             let p = self.plan();
             let i = self.plan_in();
             let hs = lc::res_options(i.src.h, i.fmt);

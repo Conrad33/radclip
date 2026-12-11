@@ -26,13 +26,7 @@ pub fn draw(ui: &mut Ui, app: &mut App) {
     } else if done {
         20.0 + 14.0 + 70.0 + 10.0 + 36.0 + if over > 0.0 { 26.0 } else { 0.0 }
     } else {
-        let quality = if no_ff {
-            0.0
-        } else if app.clip.res.is_some() {
-            150.0
-        } else {
-            50.0
-        };
+        let quality = if no_ff { 0.0 } else { quality_h(app) + 10.0 };
         20.0 + 10.0 + 50.0 + quality + if has_err { 76.0 } else { 0.0 } + 40.0
     };
     let ph = (body + 28.0f32).min(most);
@@ -133,10 +127,11 @@ fn form(ui: &mut Ui, app: &mut App, x: f32, mut y: f32, iw: f32, has_err: bool, 
 /// Custom, with a resolution and a frame rate to pick; clicked again, it goes back to Auto.
 fn quality(ui: &mut Ui, app: &mut App, x: f32, y: f32, cw: f32, plan: &lc::Plan) -> f32 {
     let p = ui.painter().clone();
-    let custom = app.clip.res.is_some();
+    let custom = app.clip.fps.is_some();
+    let gif = plan.fmt == Format::Gif;
     let measuring = app.gif_measuring();
     let cx = x + LABEL;
-    let h = if custom { 140.0 } else { 40.0 };
+    let h = quality_h(app);
     left(&p, "Quality", rect(x, y, LABEL, 40.0), bold(13.0), SOFT);
     fill(&p, rect(cx, y, cw, h), 12.0, rgba(0xffffff14));
     let head = rect(cx, y, cw, 40.0);
@@ -164,12 +159,42 @@ fn quality(ui: &mut Ui, app: &mut App, x: f32, y: f32, cw: f32, plan: &lc::Plan)
     if resp.clicked() {
         app.set_custom(!custom);
     }
-    if custom {
+    if custom && gif {
+        left(&p, "Frame rate", rect(x, y + 54.0, LABEL, 44.0), bold(13.0), SOFT);
+        gif_rates(ui, app, rect(cx, y + 50.0, cw, 52.0));
+    } else if custom {
         left(&p, "Resolution", rect(x, y + 50.0, LABEL, 40.0), bold(13.0), SOFT);
         left(&p, "Frame rate", rect(x, y + 100.0, LABEL, 40.0), bold(13.0), SOFT);
         custom_rows(ui, app, rect(cx, y + 50.0, cw, 40.0), rect(cx, y + 100.0, cw, 40.0), plan);
     }
     h
+}
+
+/// The quality box's height: Auto's one line, or Custom's rows under it.
+fn quality_h(app: &App) -> f32 {
+    match (app.clip.fps.is_some(), app.fmt() == Format::Gif) {
+        (false, _) => 40.0,
+        (true, true) => 102.0,
+        (true, false) => 140.0,
+    }
+}
+
+/// A GIF's Custom: the frame rates, each with the height it gets, the largest that fits.
+fn gif_rates(ui: &mut Ui, app: &mut App, r: Rect) {
+    let pin = app.plan_in();
+    let fs = lc::fps_choices(pin.src.fps, Format::Gif);
+    let Some(f) = app.clip.fps else { return };
+    let measuring = app.gif_measuring();
+    let items: Vec<(String, &str)> = fs
+        .iter()
+        .map(|f| {
+            let h = if measuring { "…".to_string() } else { format!("{}p", lc::gif_height(&pin, *f)) };
+            (format!("{} fps\n{h}", lf::fps_str(*f)), "")
+        })
+        .collect();
+    if let Some(i) = segments_bare(ui, r, &items, lc::nearest(&fs, f), &[]) {
+        app.set_clip_fps(fs[i]);
+    }
 }
 
 /// Custom's rows. For a GIF, a size or rate that wouldn't fit the max size is greyed out.

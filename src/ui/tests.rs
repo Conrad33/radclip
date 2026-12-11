@@ -6,6 +6,7 @@ use crate::app::{App, Open, Req};
 use crate::clip::Format;
 use crate::engine::Engine;
 use crate::gpu::Gpu;
+use crate::logic::clip as lc;
 use crate::logic::keys::Action;
 use egui::accesskit::Role;
 use egui_kittest::Harness;
@@ -274,22 +275,25 @@ fn the_clip_panel_picks_a_frame_rate_and_a_resolution() {
     h.get_by_label("Quality: Custom").click();
     h.run_steps(2);
     assert_eq!((h.state().clip.res, h.state().clip.fps), (None, None));
-    // a GIF starts on Auto, and a size that wouldn't fit can't be picked
+    // a GIF starts on Auto, and its Custom picks only the frame rate: each shows the height it gets,
+    // the largest that fits
     h.get_by_label("Quality: Auto").click();
     h.run_steps(2);
     h.get_by_role_and_label(Role::RadioButton, "GIF").click();
     h.run_steps(2);
     assert_eq!((h.state().clip.fps, h.state().clip.res), (None, None));
-    h.state_mut().mb = "0.01".into();
+    h.state_mut().mb = "0.5".into();
     h.state_mut().mb_changed();
-    h.run_steps(2);
+    until(&mut h, "the test GIF", |a| !a.gif_measuring());
     h.get_by_label("Quality: Auto").click();
     h.run_steps(2);
-    // nothing fits: Custom starts on the smallest, and a larger one can't be picked
-    assert_eq!(h.state().clip.res, Some(240));
-    h.get_by_role_and_label(Role::RadioButton, "360p").click();
+    assert!(h.query_by_role_and_label(Role::RadioButton, "360p").is_none());
+    let ten = lc::plan(&lc::PlanIn { fps: Some(10.0), ..h.state().plan_in() }).h;
+    h.get_by_role_and_label(Role::RadioButton, &format!("10 fps {ten}p")).click();
     h.run_steps(2);
-    assert_eq!(h.state().clip.res, Some(240));
+    assert_eq!((h.state().clip.fps, h.state().clip.res), (Some(10.0), None));
+    assert_eq!((h.state().plan().h, h.state().plan().f), (ten, 10.0));
+    assert!(h.state().plan().shrink);
 }
 
 /// With a max size, GIF Auto waits on a test GIF of the range, and says so.

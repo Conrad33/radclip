@@ -1564,6 +1564,12 @@ mod tests {
         app.set_custom(true);
         shoot(&mut app, &mut u, "clip-custom", &still);
         app.set_custom(false);
+        let was = app.fmt();
+        app.set_format(crate::clip::Format::Gif);
+        app.set_custom(true);
+        shoot(&mut app, &mut u, "clip-gif-custom", &|a| still(a) && !a.gif_measuring());
+        app.set_custom(false);
+        app.set_format(was);
 
         app.show(Open::None);
         let mid = (w as f32 / 2.0, h as f32 * 0.4);

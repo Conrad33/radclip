@@ -106,7 +106,7 @@ pub struct ClipUi {
     /// the same still's pixels, for the picture under the pointer while it's dragged out
     pub still_px: Option<Pixels>,
     pub copied: Option<Instant>,
-    /// resolution and rate picks under Custom; both None for Auto
+    /// resolution and rate picks under Custom (a GIF's only the rate); both None for Auto
     pub res: Option<u32>,
     pub fps: Option<f64>,
     /// the range (video, start, end) the test GIF measured, and its bytes per pixel per frame (None if
@@ -1079,10 +1079,10 @@ impl App {
         Some((self.cur()?.path.clone(), self.clip.s, self.clip.e))
     }
 
-    /// Whether Auto is waiting on a test GIF for this range: GIF, Auto, a max size, and none measured yet.
+    /// Whether a GIF is waiting on a test GIF for this range, to work out its height: a max size, and
+    /// none measured yet.
     pub fn gif_measuring(&self) -> bool {
         self.fmt() == Format::Gif
-            && self.clip.res.is_none()
             && lc::parse_mb(&self.mb) > 0.0
             && !self.no_ffmpeg()
             && self.clip.gif_bpp.as_ref().map(|x| &x.0) != self.gif_range().as_ref()
