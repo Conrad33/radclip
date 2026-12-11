@@ -287,6 +287,8 @@ fn diagnostics_opens_from_about_and_copies_its_details() {
     h.get_by_label("Diagnostics").click();
     h.run_steps(2);
     assert!(h.state().about.diag);
+    // the panel's height changes when these arrive, moving its buttons
+    until(&mut h, "the encoders and the cache", |a| a.enc.is_some() && a.about.cache.is_some());
     h.get_by_label("Copy details").click();
     h.run_steps(2);
     let copied: Vec<_> = h.state().reqs.iter().filter_map(|r| if let Req::CopyText(t, _) = r { Some(t.clone()) } else { None }).collect();
