@@ -1524,7 +1524,8 @@ mod tests {
 
         shoot(&mut app, &mut u, "empty", &|_| true);
 
-        app.open_path(&format!("{media}/alpha.mp4"));
+        // with Windows' separators, as the folder lists it, or Up next shows it twice
+        app.open_path(&std::path::Path::new(&media).join("alpha.mp4").to_string_lossy());
         until(&mut app, "the video", |a| a.ready() && a.starting.is_none());
         app.set_playing(false);
         let at = (app.dur() / 2.0).min(1.0);
@@ -1536,7 +1537,7 @@ mod tests {
         let thumbs = |a: &App| {
             a.list.thumb_jobs == 0
                 && !a.list.visible.is_empty()
-                && a.list.visible.iter().all(|p| a.list.thumbs.get(p).is_some_and(|t| t.known && !t.loading))
+                && a.list.visible.iter().all(|p| a.list.thumbs.get(p).is_some_and(|t| t.img.is_some() || t.bad))
         };
         shoot(&mut app, &mut u, "up-next", &|a| still(a) && thumbs(a));
 
