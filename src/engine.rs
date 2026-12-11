@@ -5,7 +5,7 @@
 //! is still getting ready, and the card's decoder takes over from the next one.
 
 use crate::audio::{Audio, RATE};
-use crate::av::{AvFrame, Decoder, Input, Mode, Packet, Resampler};
+use crate::av::{AvFrame, Decoder, Input, Mode, Packet, Resampler, Scaler};
 use crate::gpu::{Frame, Gpu, Uploader};
 use std::collections::VecDeque;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
@@ -331,6 +331,8 @@ struct File {
     goal: Option<Goal>,
     /// the latest frame before the goal
     held: Option<(AvFrame, f64, f64)>,
+    /// converts frames in formats the shader doesn't read
+    scaler: Scaler,
     /// frames made ready on the way to a step back
     ring: VecDeque<Arc<Frame>>,
     /// frames up to here are already shown (the CPU's first frame)
@@ -465,9 +467,10 @@ impl Worker {
         let n = input.audio.len();
         self.sh.audio.seek(at, n);
         let mut first = None;
+        let mut scaler = Scaler::new();
         if let Some(f) = &early {
             let t = time(f);
-            let frame = Arc::new(f.upload(&up, t, fd, turns, sar)?);
+            let frame = Arc::new(f.upload(&up, &mut scaler, t, fd, turns, sar)?);
             done_to = t;
             first = Some(t);
             let media = Media { duration: input.duration, size: frame.shown, fps, audio_tracks: n, first: t, on_card: false };
@@ -511,6 +514,7 @@ impl Worker {
             decoded_all: false,
             goal: if early.is_some() { None } else { Some(Goal::At(at)) },
             held: None,
+            scaler,
             ring: VecDeque::new(),
             done_to,
             reach: 0.0,
@@ -680,7 +684,7 @@ impl Worker {
             return;
         }
         let (turns, sar) = (f.turns, f.sar);
-        let put = |av: &AvFrame, t, dur| av.upload(&up, t, dur, turns, sar).ok().map(Arc::new);
+        let mut put = |av: &AvFrame, t, dur| av.upload(&up, &mut f.scaler, t, dur, turns, sar).ok().map(Arc::new);
         match f.goal {
             None => {
                 // too late to be seen: skip it, but show one now and then
@@ -788,7 +792,7 @@ impl Worker {
             if frames.is_empty()
                 && let Some((h, t, d)) = f.held.take()
             {
-                frames.extend(h.upload(&up, t, d, f.turns, f.sar).ok().map(Arc::new));
+                frames.extend(h.upload(&up, &mut f.scaler, t, d, f.turns, f.sar).ok().map(Arc::new));
             }
             if frames.is_empty() {
                 // nothing at all came out from there: go back further, or give up on the file
