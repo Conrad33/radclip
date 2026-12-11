@@ -6,19 +6,22 @@
 //! With a max size, Auto works out the bitrate: size ÷ length × 0.97 − 128 kbps for audio. It keeps the
 //! original's frame rate, at most 60 fps, unless the bitrate is under the threshold for 720p at that
 //! rate (`KEEP_FPS_FROM`); then it drops to 30 fps. It uses the highest resolution, from the original's
-//! down to 360p, whose threshold the bitrate reaches. The thresholds (`threshold`) are YouTube's
-//! minimum live bitrates for now; `cargo xtask calibrate-auto` measures ones to replace them. When the
+//! down to 360p, whose threshold the bitrate reaches. The thresholds (`threshold`) were measured with
+//! `cargo xtask calibrate-auto`. When the
 //! bitrate is under the threshold for the resolution used, the panel warns and says what max size
 //! would be enough. Without a max size, Auto keeps the original resolution and frame rate (at most 60).
 //!
-//! GIFs start at 20 fps. With a max size, Auto uses the highest resolution that fits, up to the
-//! original's, and a resolution that wouldn't fit can't be picked. Without one, Auto keeps the original
-//! resolution. GIF frame rates are limited to ones that play evenly, because GIF stores frame times in
-//! hundredths of a second.
+//! A GIF's size depends on what's in the picture, so before Auto picks, a test GIF made from four half
+//! seconds spread across the range measures this clip's bytes per pixel per frame (`App::probe_gif`).
+//! Auto then uses 25 fps once 480p fits at 25, else 20 fps while 360p fits at 20, else 12.5 fps
+//! while 360p fits at 12.5, else 10 fps, at the largest height that fits at that rate (up to 480p,
+//! aiming 3% under the max size). Without a max size it uses 480p at 25 fps. Sizes and rates you pick
+//! that wouldn't fit can't be picked. GIF frame rates are limited to ones that play evenly, because GIF
+//! stores frame times in hundredths of a second.
 
 use crate::clip::{ClipOpts, Format};
 use crate::encoders::{CpuReason, Encoders, FormatEnc};
-use crate::logic::format::{dir_of, fmt3, mb_str, stem, thousands};
+use crate::logic::format::{dir_of, fmt3, fps_str as fmt_fps, mb_str, stem, thousands};
 use crate::logic::frames::STD_FPS;
 
 pub fn name(f: Format) -> &'static str {
@@ -39,7 +42,7 @@ pub fn res_choices(src_h: u32) -> Vec<u32> {
 https://www.w3.org/Graphics/GIF/spec-gif89a.txt), so only 100/n rates play evenly, and browsers slow
 delays under 2 hundredths down to 10 (https://learn.microsoft.com/en-us/archive/blogs/ieinternals/trivia-animated-gif-timing,
 https://bugzilla.mozilla.org/show_bug.cgi?id=125137), so 50 fps is the fastest. */
-const GIF_RATES: [f64; 5] = [50., 25., 20., 12.5, 10.];
+const GIF_RATES: [f64; 4] = [25., 20., 12.5, 10.];
 
 /// The GIF frame rates up to the source's own (or the source's own, rounded, when it's below all of them).
 pub fn gif_rates(sf: f64) -> Vec<f64> {
@@ -47,18 +50,25 @@ pub fn gif_rates(sf: f64) -> Vec<f64> {
     if l.is_empty() { vec![sf.round()] } else { l }
 }
 
-/* YouTube's live stream bitrates (kbps) for each size at 30 and 60 fps, minimum and recommended, for
-H.264 and for AV1/H.265. From "Choose live encoder settings, bitrates, and resolutions", read 2026-12-09:
+/* YouTube's recommended live stream bitrates (kbps) for each size at 30 and 60 fps, for H.264 and for
+AV1/H.265. From "Choose live encoder settings, bitrates, and resolutions", read 2026-12-09:
 https://support.google.com/youtube/answer/2853702. YouTube lists 480p and 360p at 30 fps only; where a
-frame rate you pick needs a 60 fps figure there, the 30 fps one is used.
-
-The minimums are Auto's thresholds until calibrated ones replace them: `threshold` is the one place
-that reads them. */
+frame rate you pick needs a 60 fps figure there, the 30 fps one is used. They cap the bitrate when the
+source's own is known (`plan`). */
 pub type Live = [(f64, f64, f64); 6];
-const MIN_H264: Live =
-    [(2160., 11000., 14000.), (1440., 7000., 8000.), (1080., 5000., 6000.), (720., 3000., 3000.), (480., 400., 400.), (360., 400., 400.)];
-const MIN_NEW: Live =
-    [(2160., 8000., 10000.), (1440., 5000., 6000.), (1080., 4000., 4000.), (720., 2000., 2000.), (480., 300., 300.), (360., 300., 300.)];
+
+/* Auto's thresholds: the video bitrate (kbps) from which each size looks better than the next one down,
+at 30 and 60 fps. Measured with `cargo xtask calibrate-auto`, which exports clips at a range of
+bitrates and scores them against the original with VMAF: 3 clips (fast, moderate and slow motion),
+1080p, 1,000 to 8,000 kbps. H.264 and HEVC were made with a graphics card's encoder, AV1 with SVT-AV1.
+1440p and 2160p weren't measured: they are YouTube's minimum live bitrates scaled by the same factor as
+each format's 1080p row. `threshold` is the one place that reads them. */
+const AUTO_H264: Live =
+    [(2160., 5500., 8200.), (1440., 3500., 4700.), (1080., 2500., 3500.), (720., 1200., 1800.), (480., 400., 400.), (360., 400., 400.)];
+const AUTO_HEVC: Live =
+    [(2160., 3600., 6000.), (1440., 2250., 3600.), (1080., 1800., 2400.), (720., 900., 1200.), (480., 300., 300.), (360., 300., 300.)];
+const AUTO_AV1: Live =
+    [(2160., 2000., 2500.), (1440., 1250., 1500.), (1080., 1000., 1000.), (720., 600., 600.), (480., 300., 300.), (360., 300., 300.)];
 const REC_H264: Live = [
     (2160., 42000., 50000.),
     (1440., 21000., 34000.),
@@ -105,14 +115,18 @@ fn live(t: &Live, h: f64, f: f64) -> f64 {
     k30 * (k60 / k30).powf((f.max(30.0) / 30.0).log2())
 }
 
-/// The minimum and recommended tables for a format; HEVC and AV1 share YouTube's AV1/H.265 figures.
-fn tables(h264: bool) -> (&'static Live, &'static Live) {
-    if h264 { (&MIN_H264, &REC_H264) } else { (&MIN_NEW, &REC_NEW) }
+/// YouTube's recommended bitrates for a format; HEVC and AV1 share its AV1/H.265 figures.
+fn recommended(h264: bool) -> &'static Live {
+    if h264 { &REC_H264 } else { &REC_NEW }
 }
 
 /// Auto's thresholds for a format: (height, kbps at 30 fps, kbps at 60 fps), largest first.
 pub fn thresholds(fmt: Format) -> &'static Live {
-    tables(fmt == Format::H264).0
+    match fmt {
+        Format::Hevc => &AUTO_HEVC,
+        Format::Av1 => &AUTO_AV1,
+        Format::H264 | Format::Gif => &AUTO_H264,
+    }
 }
 
 /// The video bitrate (kbps) from which Auto uses a resolution at a frame rate.
@@ -139,11 +153,11 @@ pub fn res_options(src_h: u32, fmt: Format) -> Vec<u32> {
 }
 
 /// The frame rate before you pick one. Video: the original's, or at most 60 fps, the most YouTube
-/// streams (support.google.com/youtube/answer/2853702), keeping every 2nd, 3rd… frame. GIF: 20 fps,
-/// RadClip's own choice, as no standard says what a GIF needs.
+/// streams (support.google.com/youtube/answer/2853702), keeping every 2nd, 3rd… frame. GIF: the highest
+/// GIF rate, 25 fps.
 pub fn default_fps(src_fps: f64, fmt: Format) -> f64 {
     let l = fps_choices(src_fps, fmt);
-    let most = if fmt == Format::Gif { 20.0 } else { 60.0 };
+    let most = if fmt == Format::Gif { 25.0 } else { 60.0 };
     l.iter().copied().find(|f| *f <= most + 0.5).unwrap_or(l[l.len() - 1])
 }
 
@@ -222,6 +236,8 @@ pub struct PlanIn {
     pub audio: Vec<usize>,
     /// the source video's own bitrate, kbps
     pub src_kbps: Option<f64>,
+    /// a GIF's bytes per pixel per frame, measured on this range by a test GIF; None until it is
+    pub gif_bpp: Option<f64>,
 }
 
 /// What an export will produce.
@@ -244,6 +260,86 @@ pub struct Plan {
     pub cap: Option<f64>,
 }
 
+/// The video bitrate (kbps) a max size leaves: size ÷ length × 0.97 − audio. None without a max size or
+/// for a GIF.
+pub fn budget_kbps(i: &PlanIn) -> Option<f64> {
+    let aud = if i.audio.is_empty() { 0.0 } else { AUDIO_K };
+    (i.mb > 0.0 && i.fmt != Format::Gif).then(|| (i.mb * 1e6 * 8.0 / 1000.0 / i.len.max(0.05) * 0.97 - aud).max(30.0))
+}
+
+/// One step of what Auto picks: a resolution and frame rate, used from `from` kbps up to the next step.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Step {
+    pub h: u32,
+    pub f: f64,
+    pub from: f64,
+}
+
+/// What Auto picks for a video as its bitrate rises, lowest first, with the frame rate you picked
+/// (None for Auto). Worked out from `auto_fps` and `auto_res` at each threshold, so it always matches
+/// them.
+pub fn ladder(src: &Source, fmt: Format, fps: Option<f64>) -> Vec<Step> {
+    let pick = |vk: f64| {
+        let f = fps.map_or_else(|| auto_fps(src, fmt, Some(vk)), |f| f.min(src.fps));
+        (auto_res(src.h, fmt, vk, f), f)
+    };
+    let rates = fps_choices(src.fps, fmt);
+    let mut at: Vec<f64> = res_options(src.h, fmt).iter().flat_map(|h| rates.iter().map(move |f| threshold(fmt, *h, *f))).collect();
+    at.push(0.0);
+    at.sort_by(f64::total_cmp);
+    at.dedup();
+    let mut steps: Vec<Step> = Vec::new();
+    for from in at {
+        let (h, f) = pick(from);
+        if steps.last().is_none_or(|s| (s.h, s.f) != (h, f)) {
+            steps.push(Step { h, f, from });
+        }
+    }
+    steps
+}
+
+/// Auto's tooltip with a max size: what it aims at, and the steps it picks from along a bar.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Bar {
+    /// "Automatically sets the quality for this clip to best fit within 10.0 MB (", "2,460 kbps",
+    /// " over 30.0 s).", in three parts so the bitrate can be bold
+    pub text: [String; 3],
+    /// each step's two lines and the kbps it starts at, lowest first
+    pub steps: Vec<(String, String, f64)>,
+    /// the kbps the max size gives, where the marker goes
+    pub at: f64,
+    /// the step Auto picked
+    pub on: usize,
+}
+
+/// The bar for Auto's tooltip, or None without a max size. A video's steps are resolutions and frame
+/// rates by video bitrate; a GIF's are frame rates by size per second, and only the one picked shows its
+/// height, as the height changes within each.
+pub fn auto_bar(i: &PlanIn, p: &Plan) -> Option<Bar> {
+    if i.mb <= 0.0 {
+        return None;
+    }
+    let len = i.len.max(0.05);
+    let gif = i.fmt == Format::Gif;
+    let (at, ladder) = if gif { (i.mb * 8000.0 / len, gif_ladder(i)) } else { (budget_kbps(i)?, ladder(&i.src, i.fmt, None)) };
+    let on = ladder.iter().rposition(|s| at >= s.from).unwrap_or(0);
+    let steps = ladder
+        .iter()
+        .enumerate()
+        .map(|(k, s)| {
+            let fps = format!("{} fps", fmt_fps(s.f));
+            if gif { (fps, if k == on { format!("{}p", p.h) } else { String::new() }, s.from) } else { (format!("{}p", s.h), fps, s.from) }
+        })
+        .collect();
+    let k = ((at / 10.0).round() * 10.0) as usize;
+    let text = [
+        format!("Automatically sets the quality for this {} to best fit within {} (", if gif { "GIF" } else { "clip" }, mb_str(i.mb * 1e6)),
+        format!("{} kbps", thousands(k)),
+        format!(" over {}).", len_text(len)),
+    ];
+    Some(Bar { text, steps, at, on })
+}
+
 pub fn plan(i: &PlanIn) -> Plan {
     let dur = i.len.max(0.05);
     let mb = if i.mb > 0.0 { i.mb } else { 0.0 };
@@ -254,8 +350,8 @@ pub fn plan(i: &PlanIn) -> Plan {
         return plan_gif(i, dur, mb);
     }
     let aud = if i.audio.is_empty() { 0.0 } else { AUDIO_K };
-    let rec = tables(i.fmt == Format::H264).1;
-    let src_rec = tables(!(i.src.codec.contains("HEVC") || i.src.codec == "AV1")).1;
+    let rec = recommended(i.fmt == Format::H264);
+    let src_rec = recommended(!(i.src.codec.contains("HEVC") || i.src.codec == "AV1"));
     // the source's own video bitrate, scaled by YouTube's recommended bitrates for the export against
     // the source's size, frame rate and codec, with 15% for the quality a second encode loses
     let cap_at = |h: u32, f: f64| {
@@ -272,7 +368,7 @@ pub fn plan(i: &PlanIn) -> Plan {
         let vk = cap_at(h, f).unwrap_or_else(|| live(rec, f64::from(h), f));
         return out(h, f, (vk + aud) * 1000.0 / 8.0 * dur, None, Some(vk));
     }
-    let vk = (max_b * 8.0 / 1000.0 / dur * 0.97 - aud).max(30.0);
+    let vk = budget_kbps(i).unwrap_or(30.0);
     let f = i.fps.map_or_else(|| auto_fps(&i.src, i.fmt, Some(vk)), |f| f.min(src_f));
     let h = i.res.map_or_else(|| auto_res(i.src.h, i.fmt, vk, f), |r| r.min(i.src.h));
     let cap = cap_at(h, f);
@@ -282,49 +378,92 @@ pub fn plan(i: &PlanIn) -> Plan {
     out(h, f, (used + aud) * 1000.0 / 8.0 * dur * 1.01, low, cap)
 }
 
-/// A GIF's estimated size in bytes: about 0.1 bytes a pixel a frame, RadClip's own measure. The export
-/// checks the real size and makes the GIF smaller if it's over.
-fn gif_bytes(i: &PlanIn, h: u32, f: f64, dur: f64) -> f64 {
+/// A GIF's bytes per pixel per frame before the test GIF has measured the clip: between the 0.19 and 0.62
+/// that `cargo xtask calibrate-auto` measured on game footage.
+pub const GIF_BPP_GUESS: f64 = 0.4;
+
+/// What a GIF aims at: 3% under the max size, as the test GIF's estimate already runs 3 to 7% over.
+const GIF_AIM: f64 = 0.97;
+
+/// The largest GIF Auto makes, and the height the frame rates below 25 fps try to keep.
+const GIF_TOP: u32 = 480;
+const GIF_KEEP: u32 = 360;
+
+/// A GIF's estimated size in bytes at height `h` and `f` fps, from the measured bytes per pixel per frame.
+pub fn gif_bytes(i: &PlanIn, h: u32, f: f64) -> f64 {
     let ar = f64::from(i.src.w) / f64::from(i.src.h.max(1));
-    f64::from(h) * f64::from(h) * ar * f * dur * 0.1
+    f64::from(h) * f64::from(h) * ar * f * i.len.max(0.05) * i.gif_bpp.unwrap_or(GIF_BPP_GUESS)
 }
 
-/// The GIF frame rate for a pick: the nearest one that plays evenly at or under it.
-fn gif_fps(i: &PlanIn) -> f64 {
+/// Whether a GIF at height `h` and `f` fps is expected to fit the max size.
+pub fn gif_fits(i: &PlanIn, h: u32, f: f64) -> bool {
+    i.mb <= 0.0 || gif_bytes(i, h.min(i.src.h), f) <= i.mb * 1e6 * GIF_AIM
+}
+
+/// The height Auto aims for at `f` fps: the largest that fits, up to 480p (or the original's).
+fn gif_height(i: &PlanIn, f: f64) -> u32 {
+    let top = GIF_TOP.min(i.src.h);
+    if i.mb <= 0.0 {
+        return top;
+    }
+    // size grows with the square of the height
+    let fit = (i.mb * 1e6 * GIF_AIM / gif_bytes(i, 1, f)).sqrt();
+    ((fit.min(f64::from(top)) / 2.0).floor() as u32 * 2).max(64)
+}
+
+/// The height a GIF frame rate needs before Auto uses it: 480p for the highest, 360p for the others
+/// (the original's, when smaller), and none for the lowest.
+fn gif_needs(i: &PlanIn, rates: &[f64], k: usize) -> u32 {
+    if k + 1 == rates.len() {
+        0
+    } else if k == 0 && rates[0] >= 25.0 {
+        GIF_TOP.min(i.src.h)
+    } else {
+        GIF_KEEP.min(i.src.h)
+    }
+}
+
+/// Auto's GIF frame rate: the highest whose height fits (`gif_needs`).
+fn gif_auto_fps(i: &PlanIn) -> f64 {
     let rates = gif_rates(i.src.fps);
-    let want = i.fps.unwrap_or_else(|| default_fps(i.src.fps, Format::Gif));
-    rates.iter().copied().find(|x| *x <= want + 0.01).unwrap_or(rates[rates.len() - 1])
-}
-
-/// Whether a GIF at height `h` is expected to fit the max size, with 8% to spare.
-pub fn gif_fits(i: &PlanIn, h: u32) -> bool {
-    i.mb <= 0.0 || gif_bytes(i, h.min(i.src.h), gif_fps(i), i.len.max(0.05)) <= i.mb * 1e6 * 0.92
+    if i.mb <= 0.0 {
+        return rates[0];
+    }
+    (0..rates.len()).find(|k| gif_fits(i, gif_needs(i, &rates, *k), rates[*k])).map_or(rates[rates.len() - 1], |k| rates[k])
 }
 
 fn plan_gif(i: &PlanIn, dur: f64, mb: f64) -> Plan {
-    let f = gif_fps(i);
-    let picked = i.res.map(|r| r.min(i.src.h)).filter(|h| gif_fits(i, *h));
-    let h = picked.unwrap_or_else(|| {
-        if mb <= 0.0 {
-            return i.src.h;
-        }
-        // size grows with the square of the height: the height whose estimate fits
-        let fit = (mb * 1e6 * 0.92 / gif_bytes(i, 1, f, dur)).sqrt();
-        ((fit.min(f64::from(i.src.h)) / 2.0).floor() as u32 * 2).max(64)
-    });
-    let est = gif_bytes(i, h, f, dur);
+    let auto = i.res.is_none() && i.fps.is_none();
+    let f = i.fps.unwrap_or_else(|| gif_auto_fps(i));
+    let h = i.res.map_or_else(|| gif_height(i, f), |r| r.min(i.src.h));
+    let est = gif_bytes(i, h, f) * dur / i.len.max(0.05);
     Plan {
         fmt: i.fmt,
         h,
         f,
-        est: if mb > 0.0 { est.min(mb * 1e6) } else { est },
+        est: if mb > 0.0 && auto { est.min(mb * 1e6) } else { est },
         mb,
         low: None,
         audio: vec![],
         audio_kbps: AUDIO_K,
-        shrink: picked.is_none(),
+        shrink: auto,
         cap: None,
     }
+}
+
+/// The GIF frame rates as steps of Auto, lowest first, each from the size per second (kbps) where
+/// Auto starts using it.
+pub fn gif_ladder(i: &PlanIn) -> Vec<Step> {
+    let rates = gif_rates(i.src.fps);
+    let mut steps: Vec<Step> = (0..rates.len())
+        .map(|k| {
+            let need = gif_needs(i, &rates, k);
+            let from = if need == 0 { 0.0 } else { gif_bytes(i, need, rates[k]) / GIF_AIM * 8.0 / 1000.0 / i.len.max(0.05) };
+            Step { h: need, f: rates[k], from }
+        })
+        .collect();
+    steps.reverse();
+    steps
 }
 
 /// The export's options. Height and frame rate are only set when they change from the source (GIF
@@ -511,6 +650,7 @@ mod tests {
             fps: None,
             audio: vec![0],
             src_kbps: None,
+            gif_bpp: None,
         }
     }
     fn near(a: f64, b: f64) {
@@ -518,21 +658,23 @@ mod tests {
     }
 
     #[test]
-    fn youtubes_rows() {
-        // as published, and estimated between and beyond them
-        near(live(&MIN_H264, 1080., 60.), 6000.);
-        near(live(&MIN_H264, 1080., 30.), 5000.);
-        near(live(&MIN_H264, 1080., 24.), 5000.);
-        near(live(&MIN_NEW, 720., 30.), 2000.);
+    fn table_rows() {
+        // as listed, and estimated between and beyond them
         near(live(&REC_H264, 1080., 60.), 17000.);
-        near(live(&MIN_H264, 4320., 30.), 11000. * 4.);
-        let mid = live(&MIN_H264, 900., 30.);
-        assert!(mid > 3000. && mid < 5000., "{mid}");
+        near(live(&REC_H264, 1080., 30.), 14000.);
+        near(live(&REC_H264, 1080., 24.), 14000.);
+        near(live(&REC_NEW, 720., 30.), 6000.);
+        near(live(&REC_H264, 4320., 30.), 42000. * 4.);
+        let mid = live(&REC_H264, 900., 30.);
+        assert!(mid > 8000. && mid < 14000., "{mid}");
+        near(threshold(Format::H264, 1080, 60.), 3500.);
+        near(threshold(Format::Hevc, 720, 30.), 900.);
+        near(threshold(Format::Av1, 1080, 30.), 1000.);
     }
 
     #[test]
     fn choices() {
-        assert_eq!(gif_rates(60.), [50., 25., 20., 12.5, 10.]);
+        assert_eq!(gif_rates(60.), [25., 20., 12.5, 10.]);
         assert_eq!(gif_rates(8.), [8.]);
         assert_eq!(fps_choices(60., Format::H264), [60., 30., 20., 15.]);
         assert_eq!(fps_choices(59.94, Format::Av1), [59.94, 29.97, 19.98, 14.985]);
@@ -576,7 +718,7 @@ mod tests {
         assert_eq!(plan(&PlanIn { mb: 1., len: 10., ..base() }).low, None);
         // a size you picked: what keeps it
         let p = plan(&PlanIn { mb: 1., len: 60., res: Some(1080), fps: Some(60.), ..base() });
-        assert_eq!((p.h, p.low), (1080, Some(48.)));
+        assert_eq!((p.h, p.low), (1080, Some(29.)));
     }
 
     #[test]
@@ -585,17 +727,17 @@ mod tests {
             let p = plan(&i);
             (p.h, p.f)
         };
-        // 25 MB for 30 s leaves about 6340 kbps: 1080p at 60 fps needs 6000
-        assert_eq!(pick(PlanIn { mb: 25., ..base() }), (1080, 60.));
-        // about 3750: enough for 720p at 60 (3000)
-        assert_eq!(pick(PlanIn { mb: 15., ..base() }), (720, 60.));
-        // about 2460: under 720p at 60, so 30 fps, and then the largest size that reaches its threshold
-        assert_eq!(pick(PlanIn { mb: 10., ..base() }), (480, 30.));
-        assert_eq!(auto_fps(&base().src, Format::H264, Some(2460.)), 30.);
-        // HEVC needs less: 720p at 60 is 2000
-        assert_eq!(pick(PlanIn { mb: 10., fmt: Format::Hevc, ..base() }), (720, 60.));
+        // 10 MB for 30 s leaves about 2460 kbps: 1080p at 60 fps needs 3500, 720p 1800
+        assert_eq!(budget_kbps(&PlanIn { mb: 10., ..base() }).map(f64::round), Some(2459.));
+        assert_eq!(pick(PlanIn { mb: 10., ..base() }), (720, 60.));
+        assert_eq!(pick(PlanIn { mb: 15., ..base() }), (1080, 60.));
+        // about 1420: under 720p at 60, so 30 fps, and then the largest size that reaches its threshold
+        assert_eq!(pick(PlanIn { mb: 6., ..base() }), (720, 30.));
+        assert_eq!(auto_fps(&base().src, Format::H264, Some(1420.)), 30.);
+        // HEVC needs less: 1080p at 60 is 2400
+        assert_eq!(pick(PlanIn { mb: 10., fmt: Format::Hevc, ..base() }), (1080, 60.));
         // a frame rate you pick stays, and the size follows it
-        assert_eq!(pick(PlanIn { mb: 10., fps: Some(60.), ..base() }), (480, 60.));
+        assert_eq!(pick(PlanIn { mb: 6., fps: Some(60.), ..base() }), (480, 60.));
         // 59.94 drops to 29.97, keeping every 2nd frame
         let src = Source { fps: 59.94, ..base().src };
         assert_eq!(auto_fps(&src, Format::H264, Some(100.)), 29.97);
@@ -606,38 +748,81 @@ mod tests {
         let src = Source { w: 854, h: 480, ..base().src };
         assert_eq!(auto_fps(&src, Format::H264, Some(500.)), 60.);
         // a size you pick stays; one above the original's is the original's
-        assert_eq!(pick(PlanIn { mb: 10., res: Some(1080), ..base() }), (1080, 30.));
+        assert_eq!(pick(PlanIn { mb: 6., res: Some(1080), ..base() }), (1080, 30.));
         assert_eq!(pick(PlanIn { mb: 1., len: 60., res: Some(2160), fps: Some(120.), ..base() }), (1080, 60.));
         assert_eq!(auto_res(1080, Format::H264, 10., 30.), 360);
         assert_eq!(res_options(1080, Format::H264), [1080, 720, 480, 360]);
         assert_eq!(res_options(1080, Format::Gif), [480, 360, 240]);
         assert_eq!(res_options(200, Format::Gif), [200]);
-        assert_eq!(default_fps(60., Format::Gif), 20.);
+        assert_eq!(default_fps(60., Format::Gif), 25.);
         assert_eq!(default_fps(8., Format::Gif), 8.);
         assert_eq!(default_fps(120., Format::Av1), 60.);
     }
 
     #[test]
+    fn the_ladder_matches_the_picks() {
+        let l = ladder(&base().src, Format::H264, None);
+        let steps: Vec<(u32, f64, f64)> = l.iter().map(|s| (s.h, s.f, s.from)).collect();
+        assert_eq!(steps, [(360, 30., 0.), (480, 30., 400.), (720, 30., 1200.), (720, 60., 1800.), (1080, 60., 3500.)]);
+        // every step is what Auto picks just above where it starts and just under where the next does
+        for fmt in [Format::H264, Format::Hevc, Format::Av1] {
+            for (src_h, sf) in [(2160, 60.), (1080, 30.), (720, 59.94), (480, 24.)] {
+                let src = Source { h: src_h, fps: sf, ..base().src };
+                for fps in [None, Some(sf)] {
+                    let l = ladder(&src, fmt, fps);
+                    for (i, s) in l.iter().enumerate() {
+                        let end = l.get(i + 1).map_or(s.from * 3. + 100., |n| n.from);
+                        for vk in [s.from + 0.01, end - 0.01] {
+                            let f = fps.unwrap_or_else(|| auto_fps(&src, fmt, Some(vk)));
+                            assert_eq!((auto_res(src.h, fmt, vk, f), f), (s.h, s.f), "{fmt:?} {src_h} {sf} {vk}");
+                        }
+                    }
+                }
+            }
+        }
+        // a frame rate you picked: only the size changes
+        assert!(ladder(&base().src, Format::H264, Some(60.)).iter().all(|s| s.f == 60.));
+    }
+
+    #[test]
     fn gifs() {
-        let g = |mb, res| PlanIn { fmt: Format::Gif, len: 5., mb, res, ..base() };
-        // no max size: the original's size at 20 fps
-        let p = plan(&g(0., None));
-        assert_eq!((p.h, p.f, p.shrink), (1080, 20., true));
-        // a max size: the highest that fits
-        let p = plan(&g(5., None));
-        assert!(p.h > 360 && p.h < 1080 && p.h.is_multiple_of(2) && p.est <= 5e6, "{}p", p.h);
-        assert!(gif_fits(&g(5., None), p.h) && !gif_fits(&g(5., None), p.h + 20));
-        // a picked size that fits is kept; one that doesn't falls back to Auto
-        let p = plan(&g(5., Some(240)));
-        assert_eq!((p.h, p.shrink), (240, false));
-        assert_eq!(plan(&g(0.5, Some(480))), plan(&g(0.5, None)));
-        // your frame rate stays; a smaller picture makes up for it
-        let fast = plan(&PlanIn { fps: Some(50.), ..g(5., None) });
-        assert!(fast.f == 50. && fast.h < plan(&g(5., None)).h);
-        let o = export_opts("a", (0., 5.), &base().src, &fast);
-        assert_eq!((o.height, o.fps, o.max_mb, o.max_video_kbps), (Some(fast.h), Some(50.), 5., None));
-        // a picked size isn't shrunk to fit
-        assert_eq!(export_opts("a", (0., 5.), &base().src, &plan(&g(5., Some(240)))).max_mb, 0.);
+        let g = |mb, res, fps| PlanIn { fmt: Format::Gif, len: 5., mb, res, fps, ..base() };
+        let pick = |i: &PlanIn| {
+            let p = plan(i);
+            (p.h, p.f)
+        };
+        // no max size: 480p at 25 fps
+        assert_eq!(pick(&g(0., None, None)), (480, 25.));
+        // 25 fps once 480p fits at it, else 20 while 360p fits, else 12.5, else 10; at each, the
+        // largest height that fits, up to 480p
+        assert_eq!(pick(&g(25., None, None)), (480, 25.));
+        assert_eq!(pick(&g(15., None, None)), (452, 20.));
+        assert_eq!(pick(&g(7., None, None)), (390, 12.5));
+        assert_eq!(pick(&g(3., None, None)), (286, 10.));
+        // the test GIF measured a simpler clip: more fits
+        assert_eq!(pick(&PlanIn { gif_bpp: Some(0.2), ..g(15., None, None) }), (480, 25.));
+        let p = plan(&g(7., None, None));
+        assert!(p.shrink && p.est <= 7e6 && gif_fits(&g(7., None, None), p.h, p.f) && !gif_fits(&g(7., None, None), p.h + 20, p.f));
+        // Custom keeps what you picked, and isn't shrunk
+        let p = plan(&g(5., Some(240), Some(10.)));
+        assert_eq!((p.h, p.f, p.shrink), (240, 10., false));
+        let o = export_opts("a", (0., 5.), &base().src, &p);
+        assert_eq!((o.height, o.fps, o.max_mb, o.max_video_kbps), (Some(240), Some(10.), 0., None));
+        assert_eq!(export_opts("a", (0., 5.), &base().src, &plan(&g(5., None, None))).max_mb, 5.);
+        // the tooltip: frame rates by size per second, the picked one with its height
+        let i = g(15., None, None);
+        let b = auto_bar(&i, &plan(&i)).unwrap();
+        let labels: Vec<_> = b.steps.iter().map(|s| (s.0.as_str(), s.1.as_str())).collect();
+        assert_eq!(labels, [("10 fps", ""), ("12.5 fps", ""), ("20 fps", "452p"), ("25 fps", "")]);
+        assert_eq!((b.on, b.at), (2, 24000.));
+        assert_eq!(b.steps[0].2, 0.);
+        assert_eq!(b.text.concat(), "Automatically sets the quality for this GIF to best fit within 15.0 MB (24,000 kbps over 5.0 s).");
+        // each step starts where Auto starts using it
+        for s in &gif_ladder(&i)[1..] {
+            let mb = s.from * 5. / 8000.;
+            assert_eq!(plan(&g(mb * 1.001, None, None)).f, s.f, "{mb}");
+            assert!(plan(&g(mb * 0.999, None, None)).f < s.f, "{mb}");
+        }
     }
 
     #[test]
@@ -652,6 +837,13 @@ mod tests {
         assert_eq!([len_text(9.64), len_text(65.3)], ["9.6 s", "1:05.3"]);
         assert_eq!(low_text(18., 720), "Low quality at this size. 18 MB keeps 720p.");
         assert_eq!(low_text(4.1, 360), "Low quality at this size. 4.1 MB keeps 360p.");
+        let i = PlanIn { mb: 10., ..base() };
+        let b = auto_bar(&i, &plan(&i)).unwrap();
+        assert_eq!(b.text.concat(), "Automatically sets the quality for this clip to best fit within 10.0 MB (2,460 kbps over 30.0 s).");
+        let labels: Vec<_> = b.steps.iter().map(|s| format!("{} {}", s.0, s.1)).collect();
+        assert_eq!(labels, ["360p 30 fps", "480p 30 fps", "720p 30 fps", "720p 60 fps", "1080p 60 fps"]);
+        assert_eq!(b.on, 3);
+        assert_eq!(auto_bar(&base(), &plan(&base())), None);
         let p = plan(&PlanIn { mb: 8., len: 9.6, ..base() });
         assert_eq!(len_size_text(9.6, &p), format!("9.6 s · {}", mb_str(p.est)));
         assert!(len_size_text(9.6, &plan(&base())).starts_with("9.6 s · About "));

@@ -526,13 +526,78 @@ fn gif_args(o: &ClipOpts, dur: f64, h: u32, fps: f64, part: &Path) -> Vec<String
     let mut a = base_args(o, dur);
     a.extend([
         "-filter_complex".into(),
-        format!(
-            "[0:v:0]fps={fps},scale=-2:{h}:flags=lanczos,split=3[a][b][c];[a]palettegen=max_colors=256:stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=4:diff_mode=rectangle[out];[c]showinfo,nullsink"
-        ),
+        format!("[0:v:0]fps={fps},scale=-2:{h}:flags=lanczos,split=3[a][b][c];{PALETTE};[c]showinfo,nullsink"),
     ]);
     a.extend(sv(&["-map", "[out]", "-an", "-loop", "0", "-f", "gif"]));
     a.push(part.to_string_lossy().into_owned());
     a
+}
+
+/// A GIF's palette, made from the frames in [a], and the frames in [b] drawn with it, to [out].
+const PALETTE: &str =
+    "[a]palettegen=max_colors=256:stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=4:diff_mode=rectangle[out]";
+
+// ---------- the test GIF ----------
+
+/// The test GIF: up to four half-second pieces, at 360p and 20 fps.
+const PROBE_PIECE: f64 = 0.5;
+const PROBE_PIECES: usize = 4;
+const PROBE_H: u32 = 360;
+const PROBE_FPS: f64 = 20.0;
+
+/// Where the test GIF's pieces are in a range, and how long each is: four half seconds spread evenly
+/// across it, as one second alone was off by up to 40% on game footage, or the whole range when it's
+/// under 2 s.
+fn probe_spans((s, e): (f64, f64)) -> Vec<(f64, f64)> {
+    let len = e - s;
+    let n = PROBE_PIECES as f64;
+    if len <= PROBE_PIECE * n {
+        return vec![(s, len)];
+    }
+    (0..PROBE_PIECES).map(|k| (s + (k as f64 + 0.5) * len / n - PROBE_PIECE / 2.0, PROBE_PIECE)).collect()
+}
+
+/// ffmpeg's arguments for the test GIF: each piece read on its own, so only they are decoded, joined
+/// with concat, and made the way the export makes a GIF.
+fn probe_args(path: &str, spans: &[(f64, f64)], h: u32, out: &Path) -> Vec<String> {
+    let mut a = sv(&["-hide_banner", "-nostdin", "-y", "-loglevel", "error"]);
+    for (t, d) in spans {
+        a.extend(["-ss".into(), fmt_t(*t), "-t".into(), fmt_t(*d), "-i".into(), path.into()]);
+    }
+    let mut graph = String::new();
+    for k in 0..spans.len() {
+        let _ = write!(graph, "[{k}:v:0]fps={PROBE_FPS},scale=-2:{h}:flags=lanczos,setpts=PTS-STARTPTS[v{k}];");
+    }
+    for k in 0..spans.len() {
+        let _ = write!(graph, "[v{k}]");
+    }
+    let _ = write!(graph, "concat=n={}:v=1:a=0,split=2[a][b];{PALETTE}", spans.len());
+    a.extend(["-filter_complex".into(), graph]);
+    a.extend(sv(&["-map", "[out]", "-an", "-f", "gif"]));
+    a.push(out.to_string_lossy().into_owned());
+    a
+}
+
+/// Makes the test GIF of a range of a video `w`×`h`, and returns its bytes per pixel per frame, which
+/// Auto uses to work out what fits.
+pub fn gif_probe(path: &str, range: (f64, f64), (w, h): (u32, u32)) -> Result<f64, String> {
+    static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let ph = PROBE_H.min(h).max(2) / 2 * 2;
+    let spans = probe_spans(range);
+    let dir = clip_dir();
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let out = dir.join(format!("test-{}-{n}.gif", std::process::id()));
+    let r = process::ffmpeg().args(probe_args(path, &spans, ph, &out)).stdin(Stdio::null()).output();
+    let size = std::fs::metadata(&out).map_or(0, |m| m.len());
+    let _ = std::fs::remove_file(&out);
+    let r = r.map_err(|e| format!("ffmpeg didn't start: {e}"))?;
+    if !r.status.success() || size == 0 {
+        return Err(error_tail(&String::from_utf8_lossy(&r.stderr)));
+    }
+    let pw = (f64::from(w) * f64::from(ph) / f64::from(h.max(1)) / 2.0).round() * 2.0;
+    let frames = (spans.iter().map(|x| x.1).sum::<f64>() * PROBE_FPS).max(1.0);
+    Ok(size as f64 / (pw * f64::from(ph) * frames))
 }
 
 /// GIF height for the next try after one came out at `size` bytes against `target`, or None when it's
@@ -680,6 +745,16 @@ mod tests {
         let a = joined(&gif_args(&opts(), 20.0, 360, 20.0, Path::new("c.gif.part")));
         assert!(a.contains("[0:v:0]fps=20,scale=-2:360:flags=lanczos,split=3"), "{a}");
         assert!(a.ends_with("-map [out] -an -loop 0 -f gif c.gif.part"), "{a}");
+    }
+
+    #[test]
+    fn the_test_gif_takes_four_pieces_spread_across_the_range() {
+        assert_eq!(probe_spans((10.0, 30.0)), [(12.25, 0.5), (17.25, 0.5), (22.25, 0.5), (27.25, 0.5)]);
+        assert_eq!(probe_spans((3.0, 4.5)), [(3.0, 1.5)]);
+        let a = joined(&probe_args(r"D:\Videos\match.mkv", &probe_spans((10.0, 30.0)), 360, Path::new("t.gif")));
+        assert!(a.contains(r"-ss 12.250 -t 0.500 -i D:\Videos\match.mkv -ss 17.250"), "{a}");
+        assert!(a.contains("[3:v:0]fps=20,scale=-2:360:flags=lanczos,setpts=PTS-STARTPTS[v3];[v0][v1][v2][v3]concat=n=4:v=1:a=0,split=2[a][b];[a]palettegen"), "{a}");
+        assert!(a.ends_with("-map [out] -an -f gif t.gif"), "{a}");
     }
 
     #[test]
@@ -868,6 +943,17 @@ mod exports {
     fn export_h264_from_webm() {
         let (d, p) = export("steps.webm", Format::H264, vec![], 0.2);
         check(&d, p, "H.264 (AVC)", 0, 0.2);
+    }
+
+    /// The test GIF the clip panel makes for GIF Auto: four pieces of a range joined, and one piece for a
+    /// short range.
+    #[test]
+    #[ignore = "runs ffmpeg.exe"]
+    fn ffmpeg_makes_the_test_gif() {
+        for range in [(0.2, 4.0), (0.5, 1.5)] {
+            let bpp = gif_probe(&media("alpha.mp4"), range, (640, 360)).expect("the test GIF");
+            assert!(bpp > 0.0 && bpp < 3.0, "{bpp} bytes per pixel per frame");
+        }
     }
 
     #[test]

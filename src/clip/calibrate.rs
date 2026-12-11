@@ -96,13 +96,16 @@ fn list(name: &str, all: &[f64]) -> Vec<f64> {
     )
 }
 
+/// The formats asked for: H.264, HEVC and AV1 when none are, and GIF only when asked for.
 fn formats() -> Vec<Format> {
     let s = std::env::var("RADCLIP_CALIBRATE_FORMATS").unwrap_or_default();
-    let all = [Format::H264, Format::Hevc, Format::Av1];
     if s.trim().is_empty() {
-        return all.to_vec();
+        return vec![Format::H264, Format::Hevc, Format::Av1];
     }
-    all.into_iter().filter(|f| s.split(',').any(|x| x.trim().eq_ignore_ascii_case(lc::name(*f).replace('.', "").as_str()))).collect()
+    [Format::H264, Format::Hevc, Format::Av1, Format::Gif]
+        .into_iter()
+        .filter(|f| s.split(',').any(|x| x.trim().eq_ignore_ascii_case(lc::name(*f).replace('.', "").as_str())))
+        .collect()
 }
 
 /// Exports and scores every clip in `RADCLIP_CALIBRATE_CLIPS` at every format, frame rate, resolution
@@ -139,6 +142,10 @@ fn calibrate_auto() {
         let src_h = u32::try_from(src_h).expect("a sane height");
         let src_w = v.width.and_then(|w| u32::try_from(w).ok()).unwrap_or(src_h * 16 / 9);
         for &fmt in &fmts {
+            if fmt == Format::Gif {
+                scores.extend(gifs(&st, &quiet, (path, &name), (src_w, src_h, src_fps, dur), &heights, &work));
+                continue;
+            }
             let keep = lc::default_fps(src_fps, fmt);
             let low = lc::fps_choices(src_fps, fmt).into_iter().find(|x| *x <= 30.5).unwrap_or(keep);
             let rates = if (keep - low).abs() < 0.01 || source_fps_only { vec![keep] } else { vec![keep, low] };
@@ -178,6 +185,68 @@ fn calibrate_auto() {
     }
     let _ = std::fs::remove_dir_all(&work);
     println!("\n{}", report(&scores));
+}
+
+/// GIF frame rates tried, all ones that play evenly (`lc::gif_rates`).
+const GIF_FPS: [f64; 3] = [20., 12.5, 10.];
+
+/// A clip made into GIFs at each size (480p, 360p and 240p, or `heights`) and frame rate, without a
+/// max size, and scored. A GIF has no bitrate to set, so `kbps` and `real` are both the size it came
+/// out at, per second.
+fn gifs(
+    st: &ClipState,
+    quiet: &OnProgress,
+    (path, name): (&Path, &str),
+    (src_w, src_h, src_fps, dur): (u32, u32, f64, f64),
+    heights: &[f64],
+    work: &Path,
+) -> Vec<Score> {
+    let mut out = vec![];
+    let hs = [480, 360, 240].into_iter().filter(|h| *h <= src_h && (heights.is_empty() || heights.contains(&f64::from(*h))));
+    for h in hs {
+        for f in list("RADCLIP_CALIBRATE_GIF_FPS", &GIF_FPS) {
+            let o = ClipOpts {
+                path: path.to_string_lossy().into_owned(),
+                start: 0.0,
+                end: dur,
+                max_mb: 0.0,
+                format: Format::Gif,
+                height: Some(h),
+                fps: Some(f),
+                audio: vec![],
+                src_height: src_h,
+                max_video_kbps: None,
+                audio_kbps: 0.0,
+            };
+            let file = work.join("clip.gif");
+            st.export_gif(quiet, &o, dur, 0, &file).unwrap_or_else(|e| panic!("{name} GIF {h}p {f} fps: {e}"));
+            let real = std::fs::metadata(&file).map_or(0.0, |m| m.len() as f64 * 8.0 / 1000.0 / dur);
+            let scored = lossless(&file, work);
+            let s = vmaf(&o, dur, (src_w, src_fps), &scored, work).unwrap_or_else(|e| panic!("{name} GIF {h}p {f} fps: {e}"));
+            let _ = std::fs::remove_file(&file);
+            let _ = std::fs::remove_file(&scored);
+            println!("{name}\tGIF\t{} fps\t{h}p\t{real:.0} kbps\t{real:.0} kbps\tVMAF {s:.2}", fps_str(f));
+            out.push(Score { clip: name.to_owned(), fmt: Format::Gif, f, h, kbps: real, real, vmaf: s });
+        }
+    }
+    out
+}
+
+/// The GIF as lossless H.264 (4:4:4), made by the ffmpeg in `RADCLIP_CALIBRATE_GIF_FFMPEG`, for an
+/// ffmpeg with libvmaf that can't read GIFs; the GIF itself when it isn't set.
+fn lossless(gif: &Path, work: &Path) -> PathBuf {
+    let Some(ff) = std::env::var_os("RADCLIP_CALIBRATE_GIF_FFMPEG") else { return gif.to_path_buf() };
+    let out = work.join("clip.mkv");
+    let a = ["-hide_banner", "-nostdin", "-y", "-loglevel", "error", "-i"];
+    let st = std::process::Command::new(ff)
+        .args(a)
+        .arg(gif)
+        .args(["-c:v", "libx264", "-qp", "0", "-preset", "ultrafast", "-pix_fmt", "yuv444p"])
+        .arg(&out)
+        .status()
+        .expect("runs the GIF ffmpeg");
+    assert!(st.success(), "couldn't convert {}", gif.display());
+    out
 }
 
 /// What `calibrate_auto` prints at the end: the results, where each resolution starts beating the

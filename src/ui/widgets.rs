@@ -173,8 +173,13 @@ pub fn segments(ui: &mut Ui, r: Rect, items: &[(String, &str)], on: usize) -> Op
 /// label with a line break shows its second line smaller, under the first; its name is both lines
 /// ("Auto 720p"), as the second says what the first will do.
 pub fn segments_with(ui: &mut Ui, r: Rect, items: &[(String, &str)], on: usize, off: &[bool]) -> Option<usize> {
+    fill(ui.painter(), r, 20.0, rgba(0xffffff14));
+    segments_bare(ui, r, items, on, off)
+}
+
+/// Segments with no background of their own, for a row inside a box that has one.
+pub fn segments_bare(ui: &mut Ui, r: Rect, items: &[(String, &str)], on: usize, off: &[bool]) -> Option<usize> {
     let p = ui.painter().clone();
-    fill(&p, r, 20.0, rgba(0xffffff14));
     let n = items.len().max(1) as f32;
     let sw = (r.width() - 8.0 - 2.0 * (n - 1.0)) / n;
     // two rows can both have an "Auto", so a segment's id is its row's first lines and its place

@@ -106,9 +106,14 @@ pub struct ClipUi {
     /// the same still's pixels, for the picture under the pointer while it's dragged out
     pub still_px: Option<Pixels>,
     pub copied: Option<Instant>,
-    /// resolution and rate picks; None for Auto
+    /// resolution and rate picks under Custom; both None for Auto
     pub res: Option<u32>,
     pub fps: Option<f64>,
+    /// the range (video, start, end) the test GIF measured, and its bytes per pixel per frame (None if
+    /// it failed, so Auto guesses)
+    pub gif_bpp: Option<((String, f64, f64), Option<f64>)>,
+    /// a test GIF is being made
+    pub gif_testing: bool,
 }
 
 #[derive(Default)]
@@ -163,6 +168,8 @@ pub enum Msg {
     Sheet(String, Option<(Thumbs, Pixels)>),
     Encoders(Box<Encoders>),
     Progress(f64),
+    /// the test GIF's range and bytes per pixel per frame, or why it failed
+    GifTest((String, f64, f64), Result<f64, String>),
     Exported(Result<ClipDone, String>),
     /// a finished clip, copied to where it was saved, or why not
     Saved(String, String, Result<(), String>),
@@ -1036,6 +1043,7 @@ impl App {
             fps: self.clip.fps,
             audio: self.clip_tracks(),
             src_kbps: self.media.as_ref().and_then(|m| m.video_kbps),
+            gif_bpp: self.clip.gif_bpp.as_ref().filter(|(at, _)| Some(at) == self.gif_range().as_ref()).and_then(|x| x.1),
         }
     }
 
@@ -1063,7 +1071,39 @@ impl App {
         self.enc.as_ref().is_some_and(|e| !e.ffmpeg)
     }
     pub fn can_export(&self) -> bool {
-        self.ready() && !self.no_ffmpeg() && self.clip.e - self.clip.s >= 0.05
+        self.ready() && !self.no_ffmpeg() && self.clip.e - self.clip.s >= 0.05 && !self.gif_measuring()
+    }
+
+    /// The range a test GIF would measure: the video and the clip's start and end.
+    fn gif_range(&self) -> Option<(String, f64, f64)> {
+        Some((self.cur()?.path.clone(), self.clip.s, self.clip.e))
+    }
+
+    /// Whether Auto is waiting on a test GIF for this range: GIF, Auto, a max size, and none measured yet.
+    pub fn gif_measuring(&self) -> bool {
+        self.fmt() == Format::Gif
+            && self.clip.res.is_none()
+            && lc::parse_mb(&self.mb) > 0.0
+            && !self.no_ffmpeg()
+            && self.clip.gif_bpp.as_ref().map(|x| &x.0) != self.gif_range().as_ref()
+    }
+
+    /// Makes a test GIF of the range, off the main thread, when Auto needs one and none is being made.
+    /// A range changed meanwhile is measured when this one is done.
+    fn test_gif(&mut self) {
+        if self.clip.gif_testing || self.open != Open::Clip || !self.ready() || self.enc.is_none() || !self.gif_measuring() {
+            return;
+        }
+        if matches!(self.win.drag, Some(Drag::Edge(_))) || self.clip.e - self.clip.s < 0.05 {
+            return;
+        }
+        let Some(at) = self.gif_range() else { return };
+        let src = self.source();
+        self.clip.gif_testing = true;
+        self.spawn(move || {
+            let r = clip::gif_probe(&at.0, (at.1, at.2), (src.w, src.h));
+            Msg::GifTest(at, r)
+        });
     }
 
     pub fn export(&mut self) {
@@ -1267,6 +1307,7 @@ impl App {
         while let Ok(m) = self.rx.try_recv() {
             self.message(m);
         }
+        self.test_gif();
         let now = Instant::now();
         let due = |t: Option<Instant>| t.is_some_and(|t| t <= now);
         if !self.loaded && self.list.idx.is_some() {
@@ -1421,6 +1462,12 @@ impl App {
             Msg::Sheet(p, Some((t, px))) if here(self, &p) => self.fresh.push((Fresh::Sheet(t), px)),
             Msg::Encoders(e) => (self.enc, self.enc_loading) = (Some(*e), false),
             Msg::Progress(p) => self.clip.pct = p,
+            Msg::GifTest(at, r) => {
+                self.clip.gif_testing = false;
+                self.clip.gif_bpp = Some((at, r.ok()));
+                self.drop_unfit_size();
+                self.dirty = true;
+            }
             Msg::Exported(r) => self.exported(r),
             Msg::Saved(from, to, r) => self.saved(&from, to, r),
             Msg::Update(r, manual) => self.updated(r, manual),

@@ -53,23 +53,41 @@ impl App {
         self.audio_apply();
     }
 
-    /// Picks a frame rate; None for Auto.
-    pub fn set_clip_fps(&mut self, f: Option<f64>) {
-        self.clip.fps = f;
+    /// Opens Custom, starting from what Auto picked, or closes it back to Auto.
+    pub fn set_custom(&mut self, on: bool) {
+        if on {
+            let p = self.plan();
+            let i = self.plan_in();
+            let hs = lc::res_options(i.src.h, i.fmt);
+            let h = hs.iter().copied().find(|h| *h <= p.h).unwrap_or(hs[hs.len() - 1]);
+            (self.clip.res, self.clip.fps) = (Some(h), Some(p.f));
+            self.drop_unfit_size();
+        } else {
+            (self.clip.res, self.clip.fps) = (None, None);
+        }
+        self.back_to_form();
+    }
+
+    /// Picks a frame rate under Custom.
+    pub fn set_clip_fps(&mut self, f: f64) {
+        self.clip.fps = Some(f);
         self.drop_unfit_size();
         self.back_to_form();
     }
 
-    /// Picks a resolution; None for Auto.
-    pub fn set_clip_res(&mut self, h: Option<u32>) {
-        self.clip.res = h;
+    /// Picks a resolution under Custom.
+    pub fn set_clip_res(&mut self, h: u32) {
+        self.clip.res = Some(h);
         self.back_to_form();
     }
 
-    /// A GIF size you picked that no longer fits the max size goes back to Auto.
-    fn drop_unfit_size(&mut self) {
-        if self.fmt() == Format::Gif && self.clip.res.is_some_and(|h| !lc::gif_fits(&self.plan_in(), h)) {
-            self.clip.res = None;
+    /// A GIF size picked under Custom that no longer fits the max size goes down to the largest that does.
+    pub(crate) fn drop_unfit_size(&mut self) {
+        let i = self.plan_in();
+        let (Some(h), Some(f)) = (self.clip.res, self.clip.fps) else { return };
+        if i.fmt == Format::Gif && !lc::gif_fits(&i, h, f) {
+            let hs = lc::res_options(i.src.h, i.fmt);
+            self.clip.res = Some(hs.iter().copied().find(|h| lc::gif_fits(&i, *h, f)).unwrap_or(hs[hs.len() - 1]));
         }
     }
 

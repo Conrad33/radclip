@@ -1561,6 +1561,9 @@ mod tests {
         }
         app.seek_to(at);
         shoot(&mut app, &mut u, "clip", &|a| still(a) && info(a) && a.enc.is_some());
+        app.set_custom(true);
+        shoot(&mut app, &mut u, "clip-custom", &still);
+        app.set_custom(false);
 
         app.show(Open::None);
         let mid = (w as f32 / 2.0, h as f32 * 0.4);

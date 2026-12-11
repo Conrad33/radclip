@@ -9,7 +9,7 @@ use crate::gpu::Gpu;
 use crate::logic::keys::Action;
 use egui::accesskit::Role;
 use egui_kittest::Harness;
-use egui_kittest::kittest::{NodeT, Queryable};
+use egui_kittest::kittest::Queryable;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -257,41 +257,62 @@ fn the_clip_panel_picks_a_frame_rate_and_a_resolution() {
     h.run_steps(2);
     h.get_by_role_and_label(Role::RadioButton, "H.264").click();
     h.run_steps(2);
-    let src = h.state().source();
-    // both start on Auto, which shows what it will use
-    let auto_fps = format!("Auto {}", crate::logic::format::fps_str(src.fps.min(60.0)));
-    let auto_res = format!("Auto {}p", src.h);
-    assert_eq!(h.get_by_role_and_label(Role::RadioButton, &auto_fps).accesskit_node().toggled(), Some(egui::accesskit::Toggled::True));
-    assert_eq!(h.get_by_role_and_label(Role::RadioButton, &auto_res).accesskit_node().toggled(), Some(egui::accesskit::Toggled::True));
-    let f = crate::logic::clip::fps_choices(src.fps, Format::H264)[1];
-    h.get_by_role_and_label(Role::RadioButton, &crate::logic::format::fps_str(f)).click();
+    // Auto, with the frame rate and resolution rows only under Custom
+    assert!(h.query_by_role_and_label(Role::RadioButton, "30 fps").is_none());
+    let auto = h.state().plan();
+    h.get_by_label("Quality: Auto").click();
     h.run_steps(2);
-    assert_eq!(h.state().clip.fps, Some(f));
-    h.get_by_role_and_label(Role::RadioButton, &auto_fps).click();
+    // Custom starts from what Auto picked
+    assert_eq!((h.state().clip.res, h.state().clip.fps), (Some(auto.h), Some(auto.f)));
+    h.get_by_role_and_label(Role::RadioButton, "30 fps").click();
     h.run_steps(2);
-    assert_eq!(h.state().clip.fps, None);
-    h.get_by_role_and_label(Role::RadioButton, &src.h.to_string()).click();
+    h.get_by_role_and_label(Role::RadioButton, "360p").click();
     h.run_steps(2);
-    assert_eq!(h.state().clip.res, Some(src.h));
-    h.get_by_role_and_label(Role::RadioButton, &auto_res).click();
+    assert_eq!((h.state().clip.res, h.state().clip.fps), (Some(360), Some(30.0)));
+    assert_eq!((h.state().plan().h, h.state().plan().f), (360, 30.0));
+    // closing it goes back to Auto
+    h.get_by_label("Quality: Custom").click();
     h.run_steps(2);
-    assert_eq!(h.state().clip.res, None);
-    // a GIF starts from its own frame rate, and a size that wouldn't fit can't be picked
+    assert_eq!((h.state().clip.res, h.state().clip.fps), (None, None));
+    // a GIF starts on Auto, and a size that wouldn't fit can't be picked
+    h.get_by_label("Quality: Auto").click();
+    h.run_steps(2);
     h.get_by_role_and_label(Role::RadioButton, "GIF").click();
     h.run_steps(2);
     assert_eq!((h.state().clip.fps, h.state().clip.res), (None, None));
     h.state_mut().mb = "0.01".into();
     h.state_mut().mb_changed();
     h.run_steps(2);
-    h.get_by_role_and_label(Role::RadioButton, "240").click();
+    h.get_by_label("Quality: Auto").click();
     h.run_steps(2);
-    assert_eq!(h.state().clip.res, None);
+    // nothing fits: Custom starts on the smallest, and a larger one can't be picked
+    assert_eq!(h.state().clip.res, Some(240));
+    h.get_by_role_and_label(Role::RadioButton, "360p").click();
+    h.run_steps(2);
+    assert_eq!(h.state().clip.res, Some(240));
+}
+
+/// With a max size, GIF Auto waits on a test GIF of the range, and says so.
+#[test]
+fn gif_auto_measures_the_range_first() {
+    let mut h = opened("alpha.mp4");
+    h.get_by_label("Clip").click();
+    h.run_steps(2);
+    until(&mut h, "the encoders", |a| a.enc.is_some());
+    h.state_mut().enc = Some(crate::encoders::Encoders { ffmpeg: true, ..Default::default() });
+    h.get_by_role_and_label(Role::RadioButton, "GIF").click();
+    h.state_mut().mb = "1".into();
+    h.state_mut().mb_changed();
+    h.run_steps(2);
+    assert!(h.state().gif_measuring() && !h.state().can_export());
+    // done, whether or not this PC's ffmpeg.exe could make it: a failed one leaves Auto guessing
+    until(&mut h, "the test GIF", |a| !a.gif_measuring());
+    assert!(h.state().can_export());
+    // without a max size there's nothing to measure
     h.state_mut().mb.clear();
     h.state_mut().mb_changed();
     h.run_steps(2);
-    h.get_by_role_and_label(Role::RadioButton, "240").click();
-    h.run_steps(2);
-    assert_eq!(h.state().clip.res, Some(240));
+    assert!(!h.state().gif_measuring());
 }
 
 /// A max size too small for the clip shows a warning that says what size would be enough.
