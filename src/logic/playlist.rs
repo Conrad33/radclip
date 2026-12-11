@@ -59,7 +59,8 @@ impl PartialOrd for NameKey {
 impl Ord for NameKey {
     fn cmp(&self, o: &Self) -> std::cmp::Ordering {
         // SAFETY: both strings end in a null.
-        unsafe { windows_sys::Win32::UI::Shell::StrCmpLogicalW(self.0.as_ptr(), o.0.as_ptr()) }.cmp(&0)
+        unsafe { windows::Win32::UI::Shell::StrCmpLogicalW(windows::core::PCWSTR(self.0.as_ptr()), windows::core::PCWSTR(o.0.as_ptr())) }
+            .cmp(&0)
     }
 }
 

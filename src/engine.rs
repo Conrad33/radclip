@@ -187,7 +187,8 @@ impl Engine {
                 return false;
             }
             st.cur += 1;
-            let keep = back_keep(&st.frames[st.cur]);
+            let (_, _, w, h) = st.frames[st.cur].crop;
+            let keep = back_keep((w, h));
             while st.cur > keep {
                 st.frames.pop_front();
                 st.cur -= 1;
@@ -293,9 +294,9 @@ impl Drop for Engine {
     }
 }
 
-/// How many frames to keep for stepping back, by their size.
-fn back_keep(f: &Frame) -> usize {
-    (BACK_BYTES / (f.crop.2 as usize * f.crop.3 as usize * 3 / 2).max(1)).clamp(4, 24)
+/// How many frames to keep for stepping back, by their size in pixels.
+fn back_keep((w, h): (u32, u32)) -> usize {
+    (BACK_BYTES / (w as usize * h as usize * 3 / 2).max(1)).clamp(4, 24)
 }
 
 /// What a seek is heading for.
@@ -718,7 +719,7 @@ impl Worker {
                 };
                 if !reached {
                     if let Goal::Before(_) = goal {
-                        let keep = (BACK_BYTES / av.bytes().max(1)).clamp(4, 24);
+                        let keep = back_keep(av.size());
                         // only the frames that will be kept are worth copying
                         if t >= aim - (keep as f64 + 2.0) * f.fd * 1.5
                             && let Some(x) = put(&av, t, dur)

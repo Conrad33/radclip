@@ -36,10 +36,6 @@ fn path_arg(args: &[String]) -> Option<String> {
     args.iter().skip(1).find(|a| !a.starts_with('-')).cloned()
 }
 
-fn pl_file(i: folder::Item) -> logic::playlist::VideoFile {
-    logic::playlist::VideoFile { name: i.name, path: i.path, size: i.size, mtime: i.mtime }
-}
-
 fn main() {
     timing::mark("main");
     let args: Vec<String> = std::env::args_os().map(|a| a.to_string_lossy().into_owned()).collect();

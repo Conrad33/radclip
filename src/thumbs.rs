@@ -2,7 +2,6 @@
 //! disk and made from keyframes only, so even long files take moments.
 
 use crate::{clip, process};
-use serde::Serialize;
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::OnceLock;
@@ -21,7 +20,7 @@ fn fnv1a(bytes: &[u8]) -> u64 {
 
 // ---------- timeline previews ----------
 
-#[derive(Serialize, Debug, PartialEq)]
+#[derive(Debug, PartialEq)]
 pub struct Thumbs {
     pub sheet: String,
     pub cols: u32,
@@ -78,7 +77,6 @@ pub fn timeline(path: &str, duration: f64, src_w: u32, src_h: u32) -> Result<Thu
 
 // ---------- Up next thumbnails ----------
 
-#[derive(Serialize)]
 pub struct ListThumb {
     /// Path of the cached JPG, if a frame could be read.
     pub thumb: Option<String>,
@@ -88,7 +86,7 @@ pub struct ListThumb {
 
 /// Where Up next thumbnails are kept between runs.
 pub fn list_dir() -> PathBuf {
-    std::env::var_os("LOCALAPPDATA").map_or_else(std::env::temp_dir, PathBuf::from).join("RadClip").join("thumbs")
+    crate::settings::dir().join("thumbs")
 }
 
 const LIST_KEEP: usize = 20_000;
@@ -184,7 +182,7 @@ pub fn list_thumb(path: &str) -> Result<ListThumb, String> {
 // ---------- Diagnostics (About) ----------
 
 /// The thumbnail cache's size, for About's Diagnostics.
-#[derive(Serialize, Default)]
+#[derive(Default)]
 pub struct CacheInfo {
     pub videos: u64,
     pub bytes: u64,
