@@ -278,7 +278,7 @@ mod tests {
 
     /// Writes the bytes to a temp file named after the test and runs `f` on its path.
     fn with_file<T>(name: &str, bytes: &[u8], f: impl FnOnce(&str) -> T) -> T {
-        let p = std::env::temp_dir().join(format!("radclip-frames-{name}-{}.mp4", std::process::id()));
+        let p = std::env::temp_dir().join(format!("radplayer-frames-{name}-{}.mp4", std::process::id()));
         std::fs::write(&p, bytes).unwrap();
         let r = f(p.to_str().unwrap());
         let _ = std::fs::remove_file(&p);

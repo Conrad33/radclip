@@ -55,11 +55,11 @@ impl BuildInfo {
     pub fn current() -> Self {
         Self::from_env(
             env!("CARGO_PKG_VERSION"),
-            option_env!("RADCLIP_BUILD_KIND"),
-            option_env!("RADCLIP_PR"),
-            option_env!("RADCLIP_COMMIT"),
-            option_env!("RADCLIP_RUN_NUMBER"),
-            option_env!("RADCLIP_RUN_ID"),
+            option_env!("RADPLAYER_BUILD_KIND"),
+            option_env!("RADPLAYER_PR"),
+            option_env!("RADPLAYER_COMMIT"),
+            option_env!("RADPLAYER_RUN_NUMBER"),
+            option_env!("RADPLAYER_RUN_ID"),
         )
     }
 

@@ -206,7 +206,7 @@ pub fn entry(when: &str, r: &Report, action: &str, video: Option<&Resume>, dump:
     add("module", r.module.clone());
     add("action", Some(action.to_string()));
     add("video", video.map(|v| format!("{} @ {}", v.path, clock(v.at))));
-    add("radclip", Some(crate::about::BuildInfo::current().label()));
+    add("radplayer", Some(crate::about::BuildInfo::current().label()));
     add("dump", dump.map(str::to_string));
     lines.join("\n") + "\n"
 }
@@ -475,8 +475,8 @@ fn handle(f: &Failure) {
         let open = unsafe {
             MessageBoxW(
                 None,
-                w!("RadClip stopped working. Open the crash logs?"),
-                w!("RadClip"),
+                w!("RadPlayer stopped working. Open the crash logs?"),
+                w!("RadPlayer"),
                 MB_YESNO | MB_ICONERROR | MB_SETFOREGROUND | MB_TOPMOST,
             )
         };
@@ -503,7 +503,7 @@ mod tests {
         let r = Relaunch { wait_pid: Some(4242), cause: Some(Cause::Hang), at: Some(83.25), playing: true };
         let a = r.args(Some(r"D:\Clips\a b.mkv"));
         assert_eq!(a, args(&[r"D:\Clips\a b.mkv", "--at=83.250", "--playing=1", "--wait-pid=4242", "--recovered=hang"]));
-        let mut full = args(&["RadClip.exe"]);
+        let mut full = args(&["RadPlayer.exe"]);
         full.extend(a);
         assert_eq!(Relaunch::parse(&full), r);
         // the path argument still finds the video, not a switch
@@ -512,20 +512,20 @@ mod tests {
 
     #[test]
     fn a_normal_start_has_no_switches() {
-        assert_eq!(Relaunch::parse(&args(&["RadClip.exe", r"D:\a.mp4"])), Relaunch::default());
+        assert_eq!(Relaunch::parse(&args(&["RadPlayer.exe", r"D:\a.mp4"])), Relaunch::default());
         assert_eq!(Relaunch::default().args(None), Vec::<String>::new());
     }
 
     #[test]
     fn bad_switch_values_are_ignored() {
-        let r = Relaunch::parse(&args(&["RadClip.exe", "--at=NaN", "--wait-pid=x", "--recovered=maybe", "--playing=yes"]));
+        let r = Relaunch::parse(&args(&["RadPlayer.exe", "--at=NaN", "--wait-pid=x", "--recovered=maybe", "--playing=yes"]));
         assert_eq!(r, Relaunch::default());
-        assert_eq!(Relaunch::parse(&args(&["RadClip.exe", "--at=-5"])).at, None);
+        assert_eq!(Relaunch::parse(&args(&["RadPlayer.exe", "--at=-5"])).at, None);
     }
 
     #[test]
     fn an_update_leaves_where_it_was_for_the_new_version_once() {
-        let dir = std::env::temp_dir().join(format!("radclip-after-update-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("radplayer-after-update-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let p = dir.join("resume-after-update.json");
         let r = Resume { path: r"D:\Clips\match.mp4".into(), at: 83.4, playing: true };
@@ -596,18 +596,18 @@ mod tests {
             r"  module      C:\Tools\hooks64.dll",
             "  action      restart",
             r"  video       D:\Clips\match.mp4 @ 1:23",
-            &format!("  radclip     {label}"),
+            &format!("  radplayer   {label}"),
             "  dump        2026-12-07 13-57-50.dmp",
         ];
         assert_eq!(e, want.join("\n") + "\n");
         // unknown values are left out
         let bare = entry("t", &Report { kind: "HANG", ..Report::default() }, "stop", None, None);
-        assert_eq!(bare, format!("t\n  kind        HANG\n  action      stop\n  radclip     {label}\n"));
+        assert_eq!(bare, format!("t\n  kind        HANG\n  action      stop\n  radplayer   {label}\n"));
     }
 
     #[test]
     fn the_latest_entry_reads_back() {
-        let dir = std::env::temp_dir().join(format!("radclip-test-{}-entry", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("radplayer-test-{}-entry", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let log = dir.join("crash-log.txt");
         assert_eq!(latest_entry(&log), vec![]);
@@ -631,7 +631,7 @@ mod tests {
 
     #[test]
     fn the_log_puts_the_newest_first() {
-        let dir = std::env::temp_dir().join(format!("radclip-test-{}-log", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("radplayer-test-{}-log", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let log = dir.join("crash-log.txt");
         prepend(&log, "one\n").unwrap();
@@ -642,7 +642,7 @@ mod tests {
 
     #[test]
     fn only_the_newest_dumps_are_kept() {
-        let dir = std::env::temp_dir().join(format!("radclip-test-{}-dumps", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("radplayer-test-{}-dumps", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("crash-log.txt"), "x").unwrap();
         for day in 1..=KEEP_DUMPS + 2 {

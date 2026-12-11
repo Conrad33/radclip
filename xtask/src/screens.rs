@@ -115,7 +115,7 @@ mod tests {
 
     #[test]
     fn the_kept_screens_follow_the_new_ones() {
-        let dir = std::env::temp_dir().join(format!("radclip-screens-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("radplayer-screens-{}", std::process::id()));
         let (golden, new) = (dir.join("golden"), dir.join("new"));
         for d in [&golden, &new] {
             std::fs::create_dir_all(d).unwrap();

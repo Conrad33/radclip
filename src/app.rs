@@ -429,8 +429,8 @@ impl App {
         self.consent = report::consent();
         let Some(c) = cause else { return };
         let what = match c {
-            Cause::Hang => "RadClip restarted after it stopped responding",
-            Cause::Crash => "RadClip restarted after a crash",
+            Cause::Hang => "RadPlayer restarted after it stopped responding",
+            Cause::Crash => "RadPlayer restarted after a crash",
         };
         // the first crash asks about crash reports; after that it only offers the log
         self.win.snack = Some(if self.consent == Consent::Ask {
@@ -1257,7 +1257,7 @@ impl App {
 
     /// Diagnostics as text, for Copy details: its rows, then each encoder's test.
     pub fn diag_text(&self) -> String {
-        let mut l = vec![format!("RadClip {}", self.build.label())];
+        let mut l = vec![format!("RadPlayer {}", self.build.label())];
         for line in self.diag_lines() {
             match line {
                 lc::DiagLine::Row(r) => {
@@ -1493,7 +1493,7 @@ impl App {
             Msg::Saved(from, to, r) => self.saved(&from, to, r),
             Msg::Update(r, manual) => self.updated(r, manual),
             Msg::Installed(Ok(())) => {
-                self.about.stat = ("Installing…".into(), "RadClip will restart".into());
+                self.about.stat = ("Installing…".into(), "RadPlayer will restart".into());
                 self.reqs.push(Req::Close);
             }
             Msg::Installed(Err(e)) => {

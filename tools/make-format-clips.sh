@@ -1,7 +1,7 @@
 #!/bin/bash
-# Makes the clips in test/media/formats: one short video in each container and codec RadClip has to
+# Makes the clips in test/media/formats: one short video in each container and codec RadPlayer has to
 # read (thumbnails, the seek-bar previews, frame times), for the ffmpeg tests in thumbs.rs and
-# frames.rs. Needs a full ffmpeg (not RadClip's trimmed one) on PATH. Silent: the audio tracks are
+# frames.rs. Needs a full ffmpeg (not RadPlayer's trimmed one) on PATH. Silent: the audio tracks are
 # empty, so the tests never make a sound. Run it again only to add a format.
 set -euo pipefail
 out="$(dirname "$(readlink -f "$0")")/../test/media/formats"
@@ -26,7 +26,7 @@ mk -c:v libx264 -preset ultrafast -crf 40 "${g[@]}" -c:a flac "$out/flac.mkv"
 ls -la "$out"
 
 # For the graphics card test in av.rs: the clips above are too small for cards to decode, so these
-# are steps.mp4 (320x180) in the codecs that had no clip that size. RadClip's ffmpeg.exe can make them.
+# are steps.mp4 (320x180) in the codecs that had no clip that size. RadPlayer's ffmpeg.exe can make them.
 m="$out/.."
 ffmpeg -hide_banner -loglevel error -y -i "$m/steps.mp4" -an -c:v libx265 -preset ultrafast -crf 35 \
   -x265-params log-level=error:keyint=30 -tag:v hvc1 "$m/steps-hevc.mp4"

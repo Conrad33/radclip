@@ -34,7 +34,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{BOOL, HSTRING, PCWSTR, Result, w};
 
-const CLASS: PCWSTR = w!("RadClipWindow");
+const CLASS: PCWSTR = w!("RadPlayerWindow");
 const WAKE: u32 = WM_APP + 1;
 pub const TIMER: usize = 1;
 /// The window, for threads that need to wake it.
@@ -99,7 +99,7 @@ fn wide(s: &str) -> Vec<u16> {
 
 /// A window property holding when the window was last active, so a file opened from Explorer goes to
 /// the window used last.
-const USED: PCWSTR = w!("RadClip.used");
+const USED: PCWSTR = w!("RadPlayer.used");
 
 fn mark_used(hwnd: HWND) {
     let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as usize);
@@ -109,7 +109,7 @@ fn mark_used(hwnd: HWND) {
     }
 }
 
-/// The RadClip window used last, in any copy of the app. One that has never been active counts as
+/// The RadPlayer window used last, in any copy of the app. One that has never been active counts as
 /// used before every other.
 fn last_used() -> Option<HWND> {
     let mut best: Option<(usize, HWND)> = None;
@@ -145,7 +145,7 @@ pub fn hand_over(path: Option<&str>) -> bool {
     // SAFETY: plain calls; the mutex is kept for the life of the process, and the copied data outlives
     // the message.
     unsafe {
-        let Ok(m) = CreateMutexW(None, true, w!("Local\\RadClip.single")) else { return false };
+        let Ok(m) = CreateMutexW(None, true, w!("Local\\RadPlayer.single")) else { return false };
         if GetLastError() != ERROR_ALREADY_EXISTS {
             let _ = m;
             return false;
@@ -180,7 +180,7 @@ pub fn run(start: impl FnOnce(&mut App)) -> Result<()> {
     let (tx, gpu) = mpsc::channel();
     std::thread::spawn(move || {
         // for CI's startup check: a graphics device as slow to start as a real driver's, in ms
-        if let Some(ms) = std::env::var("RADCLIP_SLOW_GPU_MS").ok().and_then(|v| v.parse().ok()) {
+        if let Some(ms) = std::env::var("RADPLAYER_SLOW_GPU_MS").ok().and_then(|v| v.parse().ok()) {
             std::thread::sleep(Duration::from_millis(ms));
         }
         let g = Gpu::new();
@@ -220,7 +220,7 @@ pub fn run(start: impl FnOnce(&mut App)) -> Result<()> {
         let hwnd = CreateWindowExW(
             WS_EX_APPWINDOW | top,
             CLASS,
-            w!("RadClip"),
+            w!("RadPlayer"),
             WS_OVERLAPPEDWINDOW,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
@@ -1032,7 +1032,7 @@ fn request(hwnd: HWND, r: Req) {
                 let _ = SetWindowPos(hwnd, Some(z), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
             }
             Req::Title(s) => {
-                let _ = SetWindowTextW(hwnd, &HSTRING::from(format!("{s} - RadClip")));
+                let _ = SetWindowTextW(hwnd, &HSTRING::from(format!("{s} - RadPlayer")));
             }
             Req::NewWindow(path) => {
                 with(|h| h.app.spawn(move || Msg::NewWindow(new_window(path.as_deref()))));
@@ -1408,16 +1408,16 @@ mod tests {
     /// real renderer and interface on a hidden window, so nothing shows on screen and nothing plays
     /// out loud. Not a check, so it only runs when asked:
     ///
-    ///   $env:RADCLIP_SHOTS_VIDEO = "C:\videos\clip.mp4"
+    ///   $env:RADPLAYER_SHOTS_VIDEO = "C:\videos\clip.mp4"
     ///   cargo test --release readme_screenshots -- --ignored --nocapture
     ///
-    /// RADCLIP_SHOTS_AT is the player shot's time in seconds (default: a third of the way in). The clip
-    /// shot selects ten seconds from RADCLIP_SHOTS_CLIP_AT (default: RADCLIP_SHOTS_AT). The clip
+    /// RADPLAYER_SHOTS_AT is the player shot's time in seconds (default: a third of the way in). The clip
+    /// shot selects ten seconds from RADPLAYER_SHOTS_CLIP_AT (default: RADPLAYER_SHOTS_AT). The clip
     /// panel's sizes need ffmpeg.exe on PATH.
     #[test]
-    #[ignore = "makes the README screenshots; needs RADCLIP_SHOTS_VIDEO"]
+    #[ignore = "makes the README screenshots; needs RADPLAYER_SHOTS_VIDEO"]
     fn readme_screenshots() {
-        let video = std::env::var("RADCLIP_SHOTS_VIDEO").expect("set RADCLIP_SHOTS_VIDEO to a video");
+        let video = std::env::var("RADPLAYER_SHOTS_VIDEO").expect("set RADPLAYER_SHOTS_VIDEO to a video");
         let num = |k: &str| std::env::var(k).ok().and_then(|v| v.parse::<f64>().ok());
         let (w, h) = (1280, 720);
         // SAFETY: plain window and COM calls; the window is never shown.
@@ -1439,10 +1439,10 @@ mod tests {
         app.set_volume(1.0, false);
         let mut r = Renderer::new(gpu, hwnd, (w, h)).unwrap();
         let mut u = Ui::new(&r.gpu.dev, None).unwrap();
-        let at = num("RADCLIP_SHOTS_AT").unwrap_or(app.dur() / 3.0);
+        let at = num("RADPLAYER_SHOTS_AT").unwrap_or(app.dur() / 3.0);
         shot(&mut app, &mut r, &mut u, at, "player.png");
 
-        let c0 = num("RADCLIP_SHOTS_CLIP_AT").unwrap_or(at);
+        let c0 = num("RADPLAYER_SHOTS_CLIP_AT").unwrap_or(at);
         let c1 = (c0 + 10.0).min(app.dur());
         app.act(keys::Action::Clip, false);
         app.seek_to(c0);
@@ -1489,22 +1489,22 @@ mod tests {
     /// shows what it changes. Build draws them on every pull request and commits the ones that
     /// differ (`cargo xtask screens`); drawn on a PC with a graphics card they come out a little
     /// different, so the kept ones only come from Build. The real renderer and interface on a hidden
-    /// window, with the test videos (or a copy of them in RADCLIP_SCREENS_MEDIA, as Build makes with
+    /// window, with the test videos (or a copy of them in RADPLAYER_SCREENS_MEDIA, as Build makes with
     /// fixed dates), thumbnailed with ffmpeg.exe from PATH. Not a check, so it only runs when asked:
     ///
-    ///   $env:RADCLIP_SCREENS = "$env:TEMP\screens"
+    ///   $env:RADPLAYER_SCREENS = "$env:TEMP\screens"
     ///   cargo test window::tests::ui_screens -- --ignored --exact
     ///
     /// A new screen goes at the end, with a name of its own, and is drawn the same every time: no
     /// clock, no tooltip, no text caret.
     #[test]
-    #[ignore = "draws the interface's screens; needs RADCLIP_SCREENS"]
+    #[ignore = "draws the interface's screens; needs RADPLAYER_SCREENS"]
     fn ui_screens() {
         use crate::app::Open;
         use crate::logic::range::Edge;
-        let dir = std::path::PathBuf::from(std::env::var_os("RADCLIP_SCREENS").expect("set RADCLIP_SCREENS to a folder"));
+        let dir = std::path::PathBuf::from(std::env::var_os("RADPLAYER_SCREENS").expect("set RADPLAYER_SCREENS to a folder"));
         std::fs::create_dir_all(&dir).unwrap();
-        let media = std::env::var("RADCLIP_SCREENS_MEDIA").unwrap_or_else(|_| format!("{}/test/media", env!("CARGO_MANIFEST_DIR")));
+        let media = std::env::var("RADPLAYER_SCREENS_MEDIA").unwrap_or_else(|_| format!("{}/test/media", env!("CARGO_MANIFEST_DIR")));
         let (w, h) = (1280, 720);
         // SAFETY: plain window and COM calls; the window is never shown.
         let hwnd = unsafe {

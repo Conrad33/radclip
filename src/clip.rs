@@ -111,7 +111,7 @@ impl Pass<'_> {
 
 /// Where finished clips (and timeline previews) wait until the user saves them.
 pub fn clip_dir() -> PathBuf {
-    std::env::temp_dir().join("RadClip Clips")
+    std::env::temp_dir().join("RadPlayer Clips")
 }
 
 /// Removes finished clips, and working folders left by a crash, older than a day from the temp folder.
@@ -824,7 +824,7 @@ mod tests {
     /// Two windows finishing a clip of the same video each keep their own.
     #[test]
     fn a_finished_clip_never_replaces_another() {
-        let dir = std::env::temp_dir().join(format!("radclip-publish-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("radplayer-publish-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("work")).unwrap();
         let mut got = vec![];

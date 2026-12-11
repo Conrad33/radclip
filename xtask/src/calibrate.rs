@@ -1,6 +1,6 @@
 //! `cargo xtask calibrate-auto`: runs the app's ignored test `clip::calibrate::calibrate_auto`, which
 //! exports and scores clips with the app's own export code, with an ffmpeg.exe that has libvmaf (the
-//! one RadClip ships doesn't) first on PATH.
+//! one RadPlayer ships doesn't) first on PATH.
 
 use crate::{Args, repo};
 use std::path::Path;
@@ -27,11 +27,11 @@ pub fn run(a: &Args) -> Result<(), String> {
     .map_err(|e| e.to_string())?;
     let mut cmd = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
     cmd.current_dir(repo())
-        .args(["test", "--bin", "radclip", "--", "--ignored", "--exact", "clip::calibrate::calibrate_auto", "--nocapture"])
+        .args(["test", "--bin", "radplayer", "--", "--ignored", "--exact", "clip::calibrate::calibrate_auto", "--nocapture"])
         .env("PATH", path)
-        .env("RADCLIP_CALIBRATE_CLIPS", &clips);
+        .env("RADPLAYER_CALIBRATE_CLIPS", &clips);
     for (opt, var) in
-        [("formats", "RADCLIP_CALIBRATE_FORMATS"), ("kbps", "RADCLIP_CALIBRATE_KBPS"), ("heights", "RADCLIP_CALIBRATE_HEIGHTS")]
+        [("formats", "RADPLAYER_CALIBRATE_FORMATS"), ("kbps", "RADPLAYER_CALIBRATE_KBPS"), ("heights", "RADPLAYER_CALIBRATE_HEIGHTS")]
     {
         if let Some(v) = a.get(opt) {
             cmd.env(var, v);
@@ -40,7 +40,7 @@ pub fn run(a: &Args) -> Result<(), String> {
     match a.get("rates") {
         None | Some("both") => {}
         Some("source") => {
-            cmd.env("RADCLIP_CALIBRATE_SOURCE_FPS_ONLY", "1");
+            cmd.env("RADPLAYER_CALIBRATE_SOURCE_FPS_ONLY", "1");
         }
         Some(r) => return Err(format!("--rates is source or both, not {r}")),
     }

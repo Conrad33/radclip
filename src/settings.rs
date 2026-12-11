@@ -1,15 +1,32 @@
-//! Settings kept between runs, in settings.json in the RadClip folder. Every window is a copy of the
+//! Settings kept between runs, in settings.json in the RadPlayer folder. Every window is a copy of the
 //! app with its own settings, read as it starts; each writes only the ones it changed, so windows
 //! don't undo each other's.
 
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value};
 use std::collections::BTreeSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-/// %LOCALAPPDATA%\RadClip
+/// %LOCALAPPDATA%\RadPlayer
 pub fn dir() -> PathBuf {
-    std::env::var_os("LOCALAPPDATA").map_or_else(std::env::temp_dir, PathBuf::from).join("RadClip")
+    std::env::var_os("LOCALAPPDATA").map_or_else(std::env::temp_dir, PathBuf::from).join("RadPlayer")
+}
+
+/// The first time RadPlayer starts after an update from when it was called RadClip, moves that name's
+/// folder (settings, thumbnails, crash logs) to [`dir`]. If something in it is still open, only the
+/// settings and where the old version was playing are copied.
+pub fn move_from_radclip() {
+    move_folder(&dir().with_file_name("RadClip"), &dir());
+}
+
+fn move_folder(old: &Path, new: &Path) {
+    if new.exists() || !old.exists() || std::fs::rename(old, new).is_ok() {
+        return;
+    }
+    let _ = std::fs::create_dir_all(new);
+    for f in ["settings.json", "resume-after-update.json"] {
+        let _ = std::fs::copy(old.join(f), new.join(f));
+    }
 }
 
 pub struct Settings {
@@ -76,5 +93,24 @@ mod tests {
         let own = map(json!({ "vol": 0.8, "clipFormat": "av1", "auto": true }));
         let changed = BTreeSet::from(["vol".to_string()]);
         assert_eq!(Value::Object(merged(file, &own, &changed)), json!({ "vol": 0.8, "clipFormat": "gif", "auto": true }));
+    }
+
+    #[test]
+    fn the_radclip_folder_moves_once() {
+        let base = std::env::temp_dir().join(format!("radplayer-move-test-{}", std::process::id()));
+        let (old, new) = (base.join("RadClip"), base.join("RadPlayer"));
+        std::fs::create_dir_all(old.join("thumbs")).unwrap();
+        std::fs::write(old.join("settings.json"), "{\"vol\":0.5}").unwrap();
+        std::fs::write(old.join("thumbs").join("a.jpg"), "x").unwrap();
+        move_folder(&old, &new);
+        assert!(!old.exists());
+        assert_eq!(std::fs::read_to_string(new.join("settings.json")).unwrap(), "{\"vol\":0.5}");
+        assert!(new.join("thumbs").join("a.jpg").exists());
+        // once there's a RadPlayer folder, a RadClip one made later is left alone
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::write(old.join("settings.json"), "{}").unwrap();
+        move_folder(&old, &new);
+        assert_eq!(std::fs::read_to_string(new.join("settings.json")).unwrap(), "{\"vol\":0.5}");
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

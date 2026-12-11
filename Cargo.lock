@@ -1193,8 +1193,8 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "985ede7b27e96936c369ba18787c9178af0ef38d130792fc88e936242a7071c4"
 
 [[package]]
-name = "radclip"
-version = "1.2.0"
+name = "radplayer"
+version = "1.3.0"
 dependencies = [
  "ed25519-dalek",
  "egui",

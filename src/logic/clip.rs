@@ -591,7 +591,7 @@ pub fn diag_lines(enc: Option<&Encoders>, on_card: Option<bool>, cache: Option<(
             l.push(DiagLine::Section("Encoding"));
             l.extend(format_rows(e).into_iter().map(DiagLine::Row));
         }
-        Some(_) => l.push(row("ffmpeg", "Missing", Light::Warn, "ffmpeg.exe isn't in the RadClip folder.".into(), String::new())),
+        Some(_) => l.push(row("ffmpeg", "Missing", Light::Warn, "ffmpeg.exe isn't in the RadPlayer folder.".into(), String::new())),
         None => l.push(row("Checking…", "", Light::Grey, String::new(), String::new())),
     }
     l.push(DiagLine::Section("Playback"));

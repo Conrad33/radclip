@@ -1,7 +1,7 @@
-//! How long two RadClip builds take to show a video, measured from outside the app: each is started in
+//! How long two RadPlayer builds take to show a video, measured from outside the app: each is started in
 //! turn, and the screen is watched until the magenta test video shows in its window. For changes CI
 //! can't judge, like starting on a real graphics card. Each exe needs radclip-av.dll next to it; close
-//! any RadClip first, as a running copy is handed the video.
+//! any RadPlayer first, as a running copy is handed the video.
 
 use crate::{Args, median};
 use std::path::Path;

@@ -1,5 +1,5 @@
 //! How long starting takes, from Windows creating the process to the first frame on screen, and what
-//! happened when up to the interface showing too. Kept in startup.txt in the RadClip folder (the last
+//! happened when up to the interface showing too. Kept in startup.txt in the RadPlayer folder (the last
 //! 50 starts), for measuring; Build checks it too.
 
 use std::io::Write;

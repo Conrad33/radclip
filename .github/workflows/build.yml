@@ -77,11 +77,11 @@ jobs:
     runs-on: windows-latest
     env:
       # what About shows: a release, or a test build from a PR or main, with its commit and run
-      RADCLIP_BUILD_KIND: ${{ github.ref_type == 'tag' && 'release' || github.event_name == 'pull_request' && 'pr' || 'main' }}
-      RADCLIP_PR: ${{ github.event.pull_request.number }}
-      RADCLIP_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
-      RADCLIP_RUN_NUMBER: ${{ github.run_number }}
-      RADCLIP_RUN_ID: ${{ github.run_id }}
+      RADPLAYER_BUILD_KIND: ${{ github.ref_type == 'tag' && 'release' || github.event_name == 'pull_request' && 'pr' || 'main' }}
+      RADPLAYER_PR: ${{ github.event.pull_request.number }}
+      RADPLAYER_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+      RADPLAYER_RUN_NUMBER: ${{ github.run_number }}
+      RADPLAYER_RUN_ID: ${{ github.run_id }}
       # for uploading debug symbols; empty where the secret isn't available
       SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
     steps:
@@ -101,24 +101,24 @@ jobs:
           if ($env:GITHUB_EVENT_NAME -eq 'pull_request') {
             cargo build --profile pr --locked
             New-Item -ItemType Directory -Force target/release | Out-Null
-            Copy-Item target/pr/radclip.exe target/release/
+            Copy-Item target/pr/radplayer.exe target/release/
           } else {
             cargo build --release --locked
           }
-      # crash reports from this build show function names: Sentry gets radclip.pdb (and the exe it
+      # crash reports from this build show function names: Sentry gets radplayer.pdb (and the exe it
       # belongs to), with the source files it points at
       - name: Upload debug symbols to Sentry
         # not for pull requests: their builds aren't released, and it takes half a minute
         if: env.SENTRY_AUTH_TOKEN != '' && github.event_name != 'pull_request'
         env:
           SENTRY_PROJECT: conrad-7a/radclip
-        run: npx -y @sentry/cli@4.6.0 debug-files upload --include-sources target/release/radclip.exe target/release/radclip.pdb
+        run: npx -y @sentry/cli@4.6.0 debug-files upload --include-sources target/release/radplayer.exe target/release/radplayer.pdb
       # main's is also what pull requests' startup times are compared with, until the next merge: built
       # as it ships, as the startup job builds a pull request
       - uses: actions/upload-artifact@v7
         with:
           name: app
-          path: target/release/radclip.exe
+          path: target/release/radplayer.exe
           retention-days: ${{ github.event_name == 'pull_request' && 7 || 30 }}
 
   # starts the app for real, built as it ships, and checks how long it shows the video in. Its own job,
@@ -154,9 +154,9 @@ jobs:
         run: |
           $video = "$pwd\test\media\alpha.mp4"
           foreach ($i in 1..5) {
-            $p = Start-Process target\release\radclip.exe "`"$video`"" -PassThru
+            $p = Start-Process target\release\radplayer.exe "`"$video`"" -PassThru
             Start-Sleep 5
-            if ($p.HasExited) { Get-Content "$env:LOCALAPPDATA\RadClip\crashes\crash-log.txt" -EA 0; throw "RadClip closed by itself" }
+            if ($p.HasExited) { Get-Content "$env:LOCALAPPDATA\RadPlayer\crashes\crash-log.txt" -EA 0; throw "RadPlayer closed by itself" }
             if ($i -eq 5) {
               Add-Type -AssemblyName System.Drawing, System.Windows.Forms
               $b = [Windows.Forms.Screen]::PrimaryScreen.Bounds
@@ -167,7 +167,7 @@ jobs:
             Stop-Process $p
             Start-Sleep 1
           }
-          $t = Get-Content "$env:LOCALAPPDATA\RadClip\startup.txt"
+          $t = Get-Content "$env:LOCALAPPDATA\RadPlayer\startup.txt"
           $t
           if ($t.Count -lt 5) { throw "The first frame wasn't shown every time" }
       # starting mustn't get slower: this build and main's latest take turns on this machine, which
@@ -180,16 +180,16 @@ jobs:
         run: |
           $run = gh run list --workflow build.yml --branch main --status success --limit 1 --json databaseId -q '.[0].databaseId'
           gh run download $run -n app -D main 2>$null
-          if (-not (Test-Path main/radclip.exe)) { "::warning::No app from main to compare with (kept 30 days); skipped"; exit 0 }
+          if (-not (Test-Path main/radplayer.exe)) { "::warning::No app from main to compare with (kept 30 days); skipped"; exit 0 }
           Copy-Item target/release/radclip-av.dll main/
-          cargo xtask startup --new target/release/radclip.exe --old main/radclip.exe
+          cargo xtask startup --new target/release/radplayer.exe --old main/radplayer.exe
       # this machine's software graphics device is ready at once; a real driver takes 100 ms or more,
       # and the first frame is painted before then. Made that slow here, it has to be
       - name: The first frame shows before the graphics device is ready
         shell: pwsh
         env:
-          RADCLIP_SLOW_GPU_MS: 300
-        run: cargo xtask startup --new target/release/radclip.exe --before 300 --runs 5
+          RADPLAYER_SLOW_GPU_MS: 300
+        run: cargo xtask startup --new target/release/radplayer.exe --before 300 --runs 5
       - uses: actions/upload-artifact@v7
         if: always()
         with:
@@ -198,7 +198,7 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-  # everything RadClip runs ffmpeg.exe for, through the app's own code, with the ffmpeg.exe built above:
+  # everything RadPlayer runs ffmpeg.exe for, through the app's own code, with the ffmpeg.exe built above:
   # real exports in every format (on the CPU encoders: this machine has no graphics card), thumbnails,
   # previews and frame times of a clip in each container and codec, and the encoders it uses
   exports:
@@ -257,15 +257,15 @@ jobs:
           FROM: ${{ github.event.pull_request.head.repo.full_name }}
         run: |
           # a copy of the videos at a fixed path and date, which Up next and Video info show
-          $env:RADCLIP_SCREENS_MEDIA = "$env:RUNNER_TEMP\media"
-          Copy-Item test\media $env:RADCLIP_SCREENS_MEDIA -Recurse
-          Get-ChildItem $env:RADCLIP_SCREENS_MEDIA -Recurse -File | ForEach-Object { $_.LastWriteTime = [datetime]'2024-06-01T12:00:00' }
+          $env:RADPLAYER_SCREENS_MEDIA = "$env:RUNNER_TEMP\media"
+          Copy-Item test\media $env:RADPLAYER_SCREENS_MEDIA -Recurse
+          Get-ChildItem $env:RADPLAYER_SCREENS_MEDIA -Recurse -File | ForEach-Object { $_.LastWriteTime = [datetime]'2024-06-01T12:00:00' }
           # where the thumbnails are kept, empty
           $env:LOCALAPPDATA = "$env:RUNNER_TEMP\appdata"
-          $env:RADCLIP_SCREENS = "$env:RUNNER_TEMP\screens"
+          $env:RADPLAYER_SCREENS = "$env:RUNNER_TEMP\screens"
           cargo test --locked window::tests::ui_screens -- --ignored --exact
           if ($LASTEXITCODE -ne 0) { throw "The screens couldn't be drawn" }
-          cargo xtask screens --golden test/screens --new $env:RADCLIP_SCREENS
+          cargo xtask screens --golden test/screens --new $env:RADPLAYER_SCREENS
           if ($LASTEXITCODE -ne 0) { throw "Comparing the screens failed" }
           git add -A test/screens
           git diff --cached --stat -- test/screens
@@ -357,7 +357,7 @@ jobs:
           # renovate: datasource=nuget depName=innosetup registryUrl=https://community.chocolatey.org/api/v2
           INNO_VERSION: 6.7.1
         run: |
-          # radclip.iss needs 6.6 or later, for the dark mode; upgrade also covers an older copy on the runner image
+          # radplayer.iss needs 6.6 or later, for the dark mode; upgrade also covers an older copy on the runner image
           choco upgrade innosetup --version "$INNO_VERSION" -y --no-progress >/dev/null
           iscc="/c/Program Files (x86)/Inno Setup 6/ISCC.exe"
           # a test build's installer says where and which run it's from, in its file name and in
@@ -366,14 +366,14 @@ jobs:
           # (and compressed faster: a pull request's installer is only for trying)
           if [ -n "$PR" ]; then label=(/DSUFFIX="-pr$PR-build$GITHUB_RUN_NUMBER" /DLABEL="PR #$PR, build $GITHUB_RUN_NUMBER" /DFAST)
           elif [ "$GITHUB_REF_TYPE" != tag ]; then label=(/DSUFFIX="-main-build$GITHUB_RUN_NUMBER" /DLABEL="main, build $GITHUB_RUN_NUMBER"); fi
-          cp artifacts/app/radclip.exe installer/RadClip.exe
+          cp artifacts/app/radplayer.exe installer/RadPlayer.exe
           cp artifacts/av/radclip-av.dll artifacts/ffmpeg/ffmpeg.exe installer/
           cp LICENSE installer/LICENSE.txt
           cp THIRD-PARTY-NOTICES.txt COPYING.GPLv3.txt COPYING.LGPLv2.1.txt installer/
           # Git's bash would turn /D... into a path; this leaves the arguments alone
-          MSYS2_ARG_CONV_EXCL='*' "$iscc" /Q /DVERSION=${{ steps.version.outputs.version }} "${label[@]}" installer/radclip.iss
+          MSYS2_ARG_CONV_EXCL='*' "$iscc" /Q /DVERSION=${{ steps.version.outputs.version }} "${label[@]}" installer/radplayer.iss
           mkdir -p release
-          mv installer/RadClip-Setup-*.exe release/
+          mv installer/RadPlayer-Setup-*.exe release/
           # the ffmpeg source archive, made on every build but only kept for releases: for a PR it
           # would just make the download bigger. Named to sort last, just above GitHub's own "Source
           # code" archives on the release page
@@ -384,10 +384,10 @@ jobs:
           mkdir sources
           tar -xJf artifacts/ffmpeg/radclip-ffmpeg-sources.tar.xz -C sources
           tar -xJf artifacts/av/radclip-av-sources.tar.xz -C sources
-          XZ_OPT=-T0 tar -cJf "$out/RadClip-Source-ffmpeg.tar.xz" -C sources .
+          XZ_OPT=-T0 tar -cJf "$out/RadPlayer-Source-ffmpeg.tar.xz" -C sources .
           # grep reads the whole list: -q would stop early and fail tar, which pipefail counts
-          tar -tJf "$out/RadClip-Source-ffmpeg.tar.xz" | grep '/configure$' >/dev/null || { echo "::error::The source archive has no ffmpeg source"; exit 1; }
-          ls -la release "$out/RadClip-Source-ffmpeg.tar.xz"
+          tar -tJf "$out/RadPlayer-Source-ffmpeg.tar.xz" | grep '/configure$' >/dev/null || { echo "::error::The source archive has no ffmpeg source"; exit 1; }
+          ls -la release "$out/RadPlayer-Source-ffmpeg.tar.xz"
       - name: Sign the installer for the updater
         env:
           # only a release gets the real key
@@ -408,7 +408,7 @@ jobs:
             want=$(sed -n '/^const PUBKEY/,/];/p' src/update.rs | grep -o '0x[0-9a-f][0-9a-f]' | sed 's/0x//' | tr -d '\n')
             [ ${#want} = 64 ] && [ "$have" = "$want" ] || { echo "::error::RADCLIP_UPDATE_KEY isn't the key the app checks updates with"; exit 1; }
           fi
-          for f in release/RadClip-Setup-*.exe; do
+          for f in release/RadPlayer-Setup-*.exe; do
             openssl pkeyutl -sign -inkey "$key" -rawin -in "$f" -out "$f.sig"
             test "$(stat -c %s "$f.sig")" = 64
             openssl pkeyutl -verify -pubin -inkey "$RUNNER_TEMP/public.pem" -rawin -in "$f" -sigfile "$f.sig"
@@ -427,7 +427,7 @@ jobs:
         run: |
           # the page shows a label in place of the file's name; the updater finds the files by name
           inst=$(ls release/*.exe)
-          gh release create "$GITHUB_REF_NAME" "$inst" "$inst.sig#Signature" "release/RadClip-Source-ffmpeg.tar.xz#Source code (ffmpeg)" --draft --verify-tag --generate-notes --title "RadClip ${{ steps.version.outputs.version }}"
+          gh release create "$GITHUB_REF_NAME" "$inst" "$inst.sig#Signature" "release/RadPlayer-Source-ffmpeg.tar.xz#Source code (ffmpeg)" --draft --verify-tag --generate-notes --title "RadPlayer ${{ steps.version.outputs.version }}"
 
   # installs the installer on a clean machine, updates over the running app as the updater does, and
   # uninstalls, checking files, shortcuts and file types at each step
@@ -440,4 +440,11 @@ jobs:
         with:
           name: installer
           path: release
-      - run: cargo xtask test-installer (Get-Item release/RadClip-Setup-*.exe).FullName
+      - run: cargo xtask test-installer (Get-Item release/RadPlayer-Setup-*.exe).FullName
+      # the last release from when the app was called RadClip, updated to this one as its updater would
+      - name: Update from RadClip
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download v1.2.0 --pattern 'RadClip-Setup-*.exe' --dir old
+          cargo xtask test-installer (Get-Item release/RadPlayer-Setup-*.exe).FullName --from (Get-Item old/RadClip-Setup-*.exe).FullName
