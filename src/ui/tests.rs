@@ -266,10 +266,10 @@ fn the_clip_panel_picks_a_frame_rate_and_a_resolution() {
     h.run_steps(2);
     let tip = "Automatically sets the quality for this clip";
     let r = h.get_by_label("Quality: Auto").rect();
-    h.event(egui::Event::PointerMoved(egui::pos2(r.center().x as f32, r.center().y as f32)));
+    h.event(egui::Event::PointerMoved(egui::pos2(r.center().x, r.center().y)));
     h.run_steps(2);
     assert!(h.query_by_label_contains(tip).is_none());
-    h.event(egui::Event::PointerMoved(egui::pos2(r.min.x as f32 + 20.0, r.center().y as f32)));
+    h.event(egui::Event::PointerMoved(egui::pos2(r.min.x + 20.0, r.center().y)));
     h.run_steps(2);
     h.get_by_label_contains(tip);
     h.event(egui::Event::PointerGone);
