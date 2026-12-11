@@ -7,9 +7,6 @@
 FFMPEG_VERSION=n9.1
 # renovate: datasource=github-tags depName=videolan/dav1d
 DAV1D_VERSION=1.5.5
-# Netflix's VMAF, which Auto uses to compare an export's sizes
-# renovate: datasource=github-tags depName=Netflix/vmaf
-VMAF_VERSION=v3.2.1
 # its API changes between major versions; ffmpeg 9.1 builds with 4.x
 # renovate: datasource=github-tags depName=AOMediaCodec/SVT-AV1
 SVT_AV1_VERSION=v4.3.1

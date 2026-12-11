@@ -40,7 +40,7 @@ jobs:
         if: steps.cache.outputs.cache-hit != 'true'
         run: |
           sudo apt-get update -q
-          sudo apt-get install -qy --no-install-recommends mingw-w64 cmake ninja-build meson nasm pkg-config git make build-essential xz-utils xxd
+          sudo apt-get install -qy --no-install-recommends mingw-w64 cmake ninja-build meson nasm pkg-config git make build-essential xz-utils
           # the C++ encoders (x265, SVT-AV1) need the threads-capable MinGW runtime
           sudo update-alternatives --set x86_64-w64-mingw32-gcc /usr/bin/x86_64-w64-mingw32-gcc-posix
           sudo update-alternatives --set x86_64-w64-mingw32-g++ /usr/bin/x86_64-w64-mingw32-g++-posix
@@ -53,7 +53,7 @@ jobs:
           mkdir -p out src/radclip-ffmpeg-sources
           cp /opt/w64/ff/bin/ffmpeg.exe out/
           cd /opt/src
-          for r in nvh x264 x265 svt dav1d vmaf ffmpeg; do
+          for r in nvh x264 x265 svt dav1d ffmpeg; do
             git -C "$r" archive --prefix="$r/" HEAD | tar -x -C "$GITHUB_WORKSPACE/src/radclip-ffmpeg-sources"
             echo "$r $(git -C "$r" remote get-url origin) $(git -C "$r" rev-parse HEAD)" >> "$GITHUB_WORKSPACE/src/radclip-ffmpeg-sources/SOURCES.txt"
           done

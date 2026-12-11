@@ -94,14 +94,6 @@ meson setup dav1d/bw dav1d --cross-file /opt/src/cross.txt --prefix="$P" --libdi
   --buildtype=release --default-library=static -Denable_tools=false -Denable_tests=false >/dev/null
 ninja -C dav1d/bw >/dev/null && ninja -C dav1d/bw install >/dev/null
 
-step libvmaf
-clone Netflix/vmaf vmaf "$VMAF_VERSION"
-# the models are built in (xxd turns them into C), so ffmpeg.exe needs no model files next to it
-meson setup vmaf/libvmaf/bw vmaf/libvmaf --cross-file /opt/src/cross.txt --prefix="$P" --libdir=lib \
-  --buildtype=release --default-library=static -Denable_tests=false -Denable_docs=false \
-  -Denable_tools=false -Dbuilt_in_models=true -Denable_float=false >/dev/null
-ninja -C vmaf/libvmaf/bw >/dev/null && ninja -C vmaf/libvmaf/bw install >/dev/null
-
 step ffmpeg
 clone FFmpeg/FFmpeg ffmpeg "$FFMPEG_VERSION"
 cd ffmpeg
