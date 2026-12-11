@@ -103,7 +103,8 @@ again when the player or clip panel looks different.
 Every PR also gets a comment with the screens it changes: Build's `screens` job draws the interface
 with main's code and the PR's (`window::tests::ui_screens`, on WARP, with the test videos), compares
 them with `cargo xtask screens`, and `screens-comment` posts or updates one comment with each screen
-that differs, before and after. Nothing is posted when none differs. Its pictures are kept under
+that differs, as a picture that switches between main and the PR every second, a close up of where
+they differ, and the two side by side. Nothing is posted when none differs. Its pictures are kept under
 `refs/ui-screens/pr-<n>`, outside the branches. A new panel or state worth seeing gets a screen at the
 end of `ui_screens`, drawn the same every time (no clock, no tooltip, no text caret).
 
