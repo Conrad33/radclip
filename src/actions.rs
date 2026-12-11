@@ -220,10 +220,8 @@ impl App {
         let (Some(f), Some(m)) = (self.cur(), &self.media) else { return };
         let (p, d, (w, h)) = (f.path.clone(), m.duration, m.size);
         self.spawn(move || {
-            match thumbs::timeline(&p, d, w, h).and_then(|t| load_image(&t.sheet).map(|i| (t, i)).map_err(|e| e.message())) {
-                Ok((t, px)) => Msg::Sheet(p, t, px),
-                Err(_) => Msg::Path(String::new()),
-            }
+            let sheet = thumbs::timeline(&p, d, w, h).ok().and_then(|t| load_image(&t.sheet).ok().map(|i| (t, i)));
+            Msg::Sheet(p, sheet)
         });
     }
 

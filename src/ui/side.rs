@@ -6,9 +6,9 @@ use super::info::when;
 use super::menus;
 use super::style::*;
 use super::widgets::*;
-use crate::app::{App, Open};
+use crate::app::{App, Open, Req};
 use crate::logic::{format as lf, playlist as pl};
-use egui::{Id, Rect, Role, Sense, Ui, WidgetInfo, pos2, vec2};
+use egui::{Id, Rect, Role, Sense, Ui, pos2, vec2};
 
 const ROW: f32 = 80.0;
 
@@ -92,8 +92,7 @@ fn panel_(ui: &mut Ui, app: &mut App, dx: f32) {
     }
     let aw = width(ui.ctx(), "Autoplay", bold(14.0));
     let al = rect(x + iw - 86.0 - aw - 46.0, y, aw + 46.0, 40.0);
-    let resp = ui.interact(al, Id::unique("autoplay switch"), Sense::click());
-    resp.widget_info(|| WidgetInfo::selected(Role::CheckBox, true, app.prefs.auto, "Autoplay"));
+    let resp = hit(ui, al, "autoplay switch", Role::CheckBox, "Autoplay", Some(app.prefs.auto));
     left(&p, "Autoplay", al, bold(14.0), MUTE);
     let s = rect(al.max.x - 36.0, al.center().y - 7.0, 34.0, 14.0);
     fill(&p, s, 7.0, if app.prefs.auto { rgba(0xff8080ff) } else { rgba(0x717171ff) });
@@ -196,8 +195,7 @@ fn list(ui: &mut Ui, app: &mut App, r: Rect) {
 }
 
 fn row(ui: &mut Ui, app: &mut App, i: usize, f: &pl::VideoFile, b: Rect) {
-    let resp = ui.interact(b, Id::unique(("item", i)), Sense::click());
-    resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, &f.name));
+    let resp = hit(ui, b, ("item", i), Role::Button, &f.name, None);
     let p = ui.painter().clone();
     let cur = app.list.idx == Some(i);
     if cur || resp.hovered() {
@@ -225,6 +223,8 @@ fn row(ui: &mut Ui, app: &mut App, i: usize, f: &pl::VideoFile, b: Rect) {
     focus_ring(&p, &resp);
     if resp.clicked() {
         app.load(i, true);
+    } else if resp.middle_clicked() {
+        app.reqs.push(Req::NewWindow(Some(f.path.clone())));
     }
     menus::item(&resp, app, i);
 }

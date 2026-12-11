@@ -36,10 +36,6 @@ fn path_arg(args: &[String]) -> Option<String> {
     args.iter().skip(1).find(|a| !a.starts_with('-')).cloned()
 }
 
-fn pl_file(i: folder::Item) -> logic::playlist::VideoFile {
-    logic::playlist::VideoFile { name: i.name, path: i.path, size: i.size, mtime: i.mtime }
-}
-
 fn main() {
     timing::mark("main");
     let args: Vec<String> = std::env::args_os().map(|a| a.to_string_lossy().into_owned()).collect();
@@ -55,7 +51,10 @@ fn main() {
     if let Some(pid) = relaunch.wait_pid {
         recover::wait_for(pid);
     }
-    if window::hand_over(path.as_deref()) {
+    // a file goes to the window used last, unless this copy was asked for a window of its own or is
+    // a restart after a failure
+    let new = args.iter().any(|a| a == "--new") || relaunch.cause.is_some();
+    if !new && window::hand_over(path.as_deref()) {
         return;
     }
     recover::install(&relaunch, path.clone());

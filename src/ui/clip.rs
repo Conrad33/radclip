@@ -302,10 +302,16 @@ fn finished(ui: &mut Ui, app: &mut App, x: f32, mut y: f32, iw: f32, over: f64) 
     if pill_at(ui, rect(x, y, w1, 36.0), s, bold(14.0), LIGHT, false).clicked() {
         app.copy_clip();
     }
-    let saved = app.clip.saved.is_some();
-    let s = if saved { "Show in folder" } else { "Save as…" };
+    let (saved, saving) = (app.clip.saved.is_some(), app.clip.saving);
+    let s = if saving {
+        "Saving…"
+    } else if saved {
+        "Show in folder"
+    } else {
+        "Save as…"
+    };
     let w2 = width(ui.ctx(), s, bold(14.0)) + 28.0;
-    if pill_at(ui, rect(x + w1 + 8.0, y, w2, 36.0), s, bold(14.0), GREY, false).clicked() {
+    if pill_at(ui, rect(x + w1 + 8.0, y, w2, 36.0), s, bold(14.0), GREY, saving).clicked() {
         if saved {
             app.show_clip();
         } else {

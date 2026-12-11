@@ -5,7 +5,7 @@
 //! is still getting ready, and the card's decoder takes over from the next one.
 
 use crate::audio::{Audio, RATE};
-use crate::av::{AvFrame, Decoder, Input, Mode, Packet, Resampler};
+use crate::av::{AvFrame, Decoder, Input, Mode, Packet, Resampler, Scaler};
 use crate::gpu::{Frame, Gpu, Uploader};
 use std::collections::VecDeque;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
@@ -189,7 +189,8 @@ impl Engine {
                 return false;
             }
             st.cur += 1;
-            let keep = back_keep(&st.frames[st.cur]);
+            let (_, _, w, h) = st.frames[st.cur].crop;
+            let keep = back_keep((w, h));
             while st.cur > keep {
                 st.frames.pop_front();
                 st.cur -= 1;
@@ -295,9 +296,9 @@ impl Drop for Engine {
     }
 }
 
-/// How many frames to keep for stepping back, by their size.
-fn back_keep(f: &Frame) -> usize {
-    (BACK_BYTES / (f.crop.2 as usize * f.crop.3 as usize * 3 / 2).max(1)).clamp(4, 24)
+/// How many frames to keep for stepping back, by their size in pixels.
+fn back_keep((w, h): (u32, u32)) -> usize {
+    (BACK_BYTES / (w as usize * h as usize * 3 / 2).max(1)).clamp(4, 24)
 }
 
 /// What a seek is heading for.
@@ -333,6 +334,8 @@ struct File {
     goal: Option<Goal>,
     /// the latest frame before the goal
     held: Option<(AvFrame, f64, f64)>,
+    /// converts frames in formats the shader doesn't read
+    scaler: Scaler,
     /// frames made ready on the way to a step back
     ring: VecDeque<Arc<Frame>>,
     /// frames up to here are already shown (the CPU's first frame)
@@ -474,9 +477,10 @@ impl Worker {
         let n = input.audio.len();
         self.sh.audio.seek(at, n);
         let mut first = None;
+        let mut scaler = Scaler::new();
         if let Some(f) = &early {
             let t = time(f);
-            let frame = Arc::new(f.upload(&up, t, fd, turns, sar)?);
+            let frame = Arc::new(f.upload(&up, &mut scaler, t, fd, turns, sar)?);
             done_to = t;
             first = Some(t);
             let media = Media {
@@ -529,6 +533,7 @@ impl Worker {
             decoded_all: false,
             goal: if early.is_some() { None } else { Some(Goal::At(at)) },
             held: None,
+            scaler,
             ring: VecDeque::new(),
             done_to,
             reach: 0.0,
@@ -698,7 +703,7 @@ impl Worker {
             return;
         }
         let (turns, sar) = (f.turns, f.sar);
-        let put = |av: &AvFrame, t, dur| av.upload(&up, t, dur, turns, sar).ok().map(Arc::new);
+        let mut put = |av: &AvFrame, t, dur| av.upload(&up, &mut f.scaler, t, dur, turns, sar).ok().map(Arc::new);
         match f.goal {
             None => {
                 // too late to be seen: skip it, but show one now and then
@@ -732,7 +737,7 @@ impl Worker {
                 };
                 if !reached {
                     if let Goal::Before(_) = goal {
-                        let keep = (BACK_BYTES / av.bytes().max(1)).clamp(4, 24);
+                        let keep = back_keep(av.size());
                         // only the frames that will be kept are worth copying
                         if t >= aim - (keep as f64 + 2.0) * f.fd * 1.5
                             && let Some(x) = put(&av, t, dur)
@@ -806,7 +811,7 @@ impl Worker {
             if frames.is_empty()
                 && let Some((h, t, d)) = f.held.take()
             {
-                frames.extend(h.upload(&up, t, d, f.turns, f.sar).ok().map(Arc::new));
+                frames.extend(h.upload(&up, &mut f.scaler, t, d, f.turns, f.sar).ok().map(Arc::new));
             }
             if frames.is_empty() {
                 // nothing at all came out from there: go back further, or give up on the file

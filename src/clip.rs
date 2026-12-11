@@ -3,9 +3,8 @@
 //!
 //! The ffmpeg arguments are built by the plain functions at the bottom, which the tests check.
 
-use crate::logic::clip as lc;
 use crate::{encoders, process};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use std::fmt::Write as _;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
@@ -13,18 +12,11 @@ use std::process::{Child, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-/// Told how far an export is.
-pub type OnProgress = Arc<dyn Fn(Progress) + Send + Sync>;
+/// Told how far an export is, 0 to 1.
+pub type OnProgress = Arc<dyn Fn(f64) + Send + Sync>;
 
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Progress {
-    /// how far along the whole export is, 0 to 1
-    Bar(f64),
-    /// Auto picked this resolution and is now exporting the clip at it
-    Picked(u32),
-}
-
-#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
+/// Kept in settings by its lowercase name.
+#[derive(Serialize, Clone, Copy, PartialEq, Eq, Debug)]
 #[serde(rename_all = "lowercase")]
 pub enum Format {
     H264,
@@ -67,8 +59,7 @@ impl Bar {
     }
 }
 
-#[derive(Deserialize, Clone, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug)]
 pub struct ClipOpts {
     pub path: String,
     pub start: f64,
@@ -85,18 +76,7 @@ pub struct ClipOpts {
     /// Upper limit for the video bitrate, so short clips aren't encoded far above the source's quality.
     pub max_video_kbps: Option<f64>,
     /// AAC bitrate for the (mixed) audio: 128, or 96 when the size limit is tight.
-    #[serde(default = "default_audio_kbps")]
     pub audio_kbps: f64,
-    /// Sizes and frame rates to sample and score with VMAF before exporting at the best, each with its
-    /// bitrate cap; empty to export once with `height` and `fps`.
-    #[serde(default)]
-    pub picks: Vec<(u32, f64, Option<f64>)>,
-    /// the source's frame rate, which an export is brought back to for scoring
-    #[serde(default)]
-    pub src_fps: f64,
-}
-fn default_audio_kbps() -> f64 {
-    128.0
 }
 
 impl ClipOpts {
@@ -105,12 +85,10 @@ impl ClipOpts {
     }
 }
 
-#[derive(Serialize, Clone)]
+#[derive(Clone)]
 pub struct ClipDone {
     pub path: String,
     pub size: u64,
-    /// the size and frame rate Auto picked by VMAF, and its samples' score
-    pub picked: Option<(u32, f64, f64)>,
 }
 
 /// One ffmpeg run of an export, and where it sits on the progress bar.
@@ -136,30 +114,44 @@ pub fn clip_dir() -> PathBuf {
     std::env::temp_dir().join("RadClip Clips")
 }
 
-/// Removes finished clips older than a day from the temp folder.
+/// Removes finished clips, and working folders left by a crash, older than a day from the temp folder.
 fn clean_clip_dir() {
     let Ok(rd) = std::fs::read_dir(clip_dir()) else { return };
     let day = std::time::Duration::from_hours(24);
     for e in rd.flatten() {
         let old = e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age > day);
         if old {
-            let _ = std::fs::remove_file(e.path());
+            let p = e.path();
+            let _ = if p.is_dir() { std::fs::remove_dir_all(p) } else { std::fs::remove_file(p) };
         }
     }
 }
 
-/// `<name>_clip.mp4` in the clip folder, numbered if that name is taken.
-fn output_path(src: &Path, ext: &str) -> PathBuf {
-    let dir = clip_dir();
-    let _ = std::fs::create_dir_all(&dir);
+/// This copy of the app's own folder for an export in progress: its file as it's written, and the
+/// stats files of a two-pass encode, whose names are fixed. Every window is a copy of the app, so
+/// two exports at once don't touch each other's.
+fn work_dir() -> PathBuf {
+    clip_dir().join(format!("export-{}", std::process::id()))
+}
+
+/// Moves a finished export to `<name>_clip.mp4` in `dir`, numbered if that name is taken. The name
+/// is taken with a hard link, which fails if another window took it meanwhile.
+fn publish(part: &Path, dir: &Path, src: &Path, ext: &str) -> Result<PathBuf, String> {
     let stem = src.file_stem().map_or_else(|| "clip".into(), |s| s.to_string_lossy().into_owned());
-    let mut p = dir.join(format!("{stem}_clip.{ext}"));
-    let mut n = 2;
-    while p.exists() {
-        p = dir.join(format!("{stem}_clip ({n}).{ext}"));
-        n += 1;
+    for n in 1.. {
+        let p = dir.join(if n == 1 { format!("{stem}_clip.{ext}") } else { format!("{stem}_clip ({n}).{ext}") });
+        match std::fs::hard_link(part, &p) {
+            Ok(()) => {
+                let _ = std::fs::remove_file(part);
+                return Ok(p);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            // a drive without hard links
+            Err(_) if !p.exists() => return std::fs::rename(part, &p).map(|()| p).map_err(|e| e.to_string()),
+            Err(_) => {}
+        }
     }
-    p
+    unreachable!()
 }
 
 /// Copies a finished clip from the temp folder to where the user chose.
@@ -188,7 +180,7 @@ impl ClipState {
         let report = |pct: f64| {
             let v = self.bar.lock().unwrap_or_else(std::sync::PoisonError::into_inner).at(span.0 + (span.1 - span.0) * pct);
             if let Some(v) = v {
-                app(Progress::Bar(v));
+                app(v);
             }
         };
         let mut cmd = process::ffmpeg();
@@ -278,65 +270,51 @@ impl ClipState {
         // 0 means no size limit
         let target = if o.max_mb > 0.0 { (o.max_mb * 1_000_000.0) as u64 } else { 0 };
         clean_clip_dir();
+        let work = work_dir();
+        let _ = std::fs::remove_dir_all(&work);
+        std::fs::create_dir_all(&work).map_err(|e| format!("Couldn't make the export folder: {e}"))?;
         *self.bar.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Bar::default();
         let ext = if o.format == Format::Gif { "gif" } else { "mp4" };
-        let out = output_path(Path::new(&o.path), ext);
-        let part = out.with_extension(format!("{ext}.part"));
+        let part = work.join(format!("clip.{ext}"));
 
         let result = if o.format == Format::Gif {
-            self.export_gif(app, &o, dur, target, &part).map(|()| None)
-        } else if o.picks.is_empty() {
-            self.export_video(app, &o, dur, target, &part, 3).map(|()| None)
+            self.export_gif(app, &o, dur, target, &part)
         } else {
-            self.export_auto(app, &o, dur, target, &part).map(Some)
+            self.export_video(app, &o, dur, target, &part, &work)
         };
-        match result {
-            Ok(picked) => {
-                std::fs::rename(&part, &out).map_err(|e| e.to_string())?;
-                let size = std::fs::metadata(&out).map_or(0, |m| m.len());
-                Ok(ClipDone { path: out.to_string_lossy().into_owned(), size, picked })
-            }
-            Err(e) => {
-                let _ = std::fs::remove_file(&part);
-                Err(e)
-            }
-        }
+        let done = result.and_then(|()| publish(&part, &clip_dir(), Path::new(&o.path), ext));
+        let _ = std::fs::remove_dir_all(&work);
+        let out = done?;
+        let size = std::fs::metadata(&out).map_or(0, |m| m.len());
+        Ok(ClipDone { path: out.to_string_lossy().into_owned(), size })
     }
 
     /// Video export. With a size limit the first try is made to fit: two-pass on the CPU encoders (the
     /// first pass measures the clip, so the second spends bits where they're needed and lands on the size),
     /// and on a graphics card a peak cap equal to the average. A smaller retry stays only as a safety net.
-    /// With no limit, it encodes at about the recording's own bitrate (`max_video_kbps`). `tries` is how
-    /// many tries it may make.
-    fn export_video(&self, app: &OnProgress, o: &ClipOpts, dur: f64, target: u64, part: &Path, tries: u32) -> Result<(), String> {
+    /// With no limit, it encodes at about the recording's own bitrate (`max_video_kbps`).
+    fn export_video(&self, app: &OnProgress, o: &ClipOpts, dur: f64, target: u64, part: &Path, dir: &Path) -> Result<(), String> {
         let hw = encoders::detect().hw(o.format).map(str::to_owned);
         let limited = target > 0;
         let mut kbps = start_video_kbps(o, dur, target);
-        let dir = clip_dir();
-        for attempt in 1..=tries {
-            self.next_try(limited && attempt < tries);
+        for attempt in 1..=3u32 {
+            self.next_try(limited && attempt < 3);
             let b = kbps.round() as u64;
             if let Some(name) = hw.as_deref() {
                 let a = [input_args(o, dur, true), hw_encoder_args(name, b, limited), output_args(o, part)].concat();
                 self.run(app, a, &Pass::whole(dur))?;
             } else if limited && matches!(o.format, Format::H264 | Format::Hevc) {
                 let p1 = [input_args(o, dur, false), two_pass_args(o.format, b, 1), sv(&["-f", "null", NULL_DEVICE])].concat();
-                let res = self.run(app, p1, &Pass { span: (0.0, 0.35), cwd: Some(&dir), ..Pass::whole(dur) }).and_then(|()| {
-                    let p2 = [input_args(o, dur, true), two_pass_args(o.format, b, 2), output_args(o, part)].concat();
-                    self.run(app, p2, &Pass { span: (0.35, 1.0), cwd: Some(&dir), ..Pass::whole(dur) })
-                });
-                // the stats files go whether it finished, failed or was cancelled
-                for f in TWO_PASS_FILES {
-                    let _ = std::fs::remove_file(dir.join(f));
-                }
-                res?;
+                self.run(app, p1, &Pass { span: (0.0, 0.35), cwd: Some(dir), ..Pass::whole(dur) })?;
+                let p2 = [input_args(o, dur, true), two_pass_args(o.format, b, 2), output_args(o, part)].concat();
+                self.run(app, p2, &Pass { span: (0.35, 1.0), cwd: Some(dir), ..Pass::whole(dur) })?;
             } else {
                 let a = [input_args(o, dur, true), cpu_encoder_args(o.format, b), output_args(o, part)].concat();
                 self.run(app, a, &Pass::whole(dur))?;
             }
             let size = std::fs::metadata(part).map_or(0, |m| m.len());
             // over the limit after the last try: keep it (the app shows how much over)
-            if !limited || size <= target || attempt == tries || kbps <= MIN_KBPS {
+            if !limited || size <= target || attempt == 3 || kbps <= MIN_KBPS {
                 return Ok(());
             }
             kbps = retry_kbps(kbps, target, size);
@@ -344,72 +322,12 @@ impl ClipState {
         Ok(())
     }
 
-    /// Auto with a max size: encodes samples of the clip at each size and frame rate in `picks`, largest
-    /// first, with the export's own settings and bitrate, and scores them against the original with VMAF.
-    /// It stops once a size scores lower than the one before, as smaller ones only score lower from there,
-    /// then exports the whole clip once at the size that scored highest. Returns that size, its frame rate
-    /// and its samples' score.
-    fn export_auto(&self, app: &OnProgress, o: &ClipOpts, dur: f64, target: u64, part: &Path) -> Result<(u32, f64, f64), String> {
-        let spans = lc::sample_spans(dur, sample_bytes(o, dur).as_deref());
-        let total: f64 = spans.iter().map(|s| s.1).sum();
-        let at = |&(h, f, cap): &(u32, f64, Option<f64>)| ClipOpts {
-            height: (h < o.src_height).then_some(h),
-            fps: ((f - o.src_fps).abs() > 0.01).then_some(f),
-            max_video_kbps: cap,
-            picks: vec![],
-            ..o.clone()
-        };
-        // how long testing takes can't be known ahead, so it reports no progress: the app shows a bar
-        // that moves without a percentage, then the export's own
-        let quiet: OnProgress = Arc::new(|_| {});
-        let mut best: Option<(f64, usize)> = None;
-        for (k, pick) in o.picks.iter().enumerate() {
-            let mut sum = 0.0;
-            for (j, &(s, d)) in spans.iter().enumerate() {
-                // a sample at the same bitrate as the whole clip
-                let c = ClipOpts { start: o.start + s, end: o.start + s + d, max_mb: o.max_mb * d / dur, ..at(pick) };
-                let file = part.with_extension(format!("sample{j}.part"));
-                let r = self
-                    .export_video(&quiet, &c, d, (target as f64 * d / dur) as u64, &file, 1)
-                    .and_then(|()| self.vmaf(&quiet, &c, d, &file));
-                let _ = std::fs::remove_file(&file);
-                sum += r? * d;
-            }
-            let score = sum / total;
-            match best {
-                Some((b, _)) if score < b => break,
-                _ => best = Some((score, k)),
-            }
-        }
-        let (score, k) = best.ok_or("Nothing to export")?;
-        let (h, f, _) = o.picks[k];
-        app(Progress::Picked(h));
-        self.set_bar(Bar::default());
-        self.export_video(app, &at(&o.picks[k]), dur, target, part, 3)?;
-        Ok((h, f, score))
-    }
-
-    /// VMAF's score (0 to 100) for an export of the clip, against the original.
-    fn vmaf(&self, app: &OnProgress, o: &ClipOpts, dur: f64, export: &Path) -> Result<f64, String> {
-        let dir = clip_dir();
-        let log = format!("vmaf-{}.json", std::process::id());
-        let threads = std::thread::available_parallelism().map_or(4, std::num::NonZero::get);
-        let r = self.run(app, vmaf_args(o, dur, export, &log, threads), &Pass { cwd: Some(&dir), ..Pass::whole(dur) });
-        let text = std::fs::read_to_string(dir.join(&log));
-        let _ = std::fs::remove_file(dir.join(&log));
-        r?;
-        text.ok().as_deref().and_then(vmaf_mean).ok_or_else(|| "Couldn't read the quality score".into())
-    }
-
-    fn set_bar(&self, b: Bar) {
-        *self.bar.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = b;
-    }
-
     /// A GIF at `height` and `fps`. With a max size, a GIF that came out over is made again smaller, at
     /// the same frame rate.
     fn export_gif(&self, app: &OnProgress, o: &ClipOpts, dur: f64, target: u64, part: &Path) -> Result<(), String> {
-        let mut h = o.height.unwrap_or(o.src_height).max(64);
-        let fps = o.fps.unwrap_or(20.0).max(4.0);
+        // a GIF's options always have both (`export_opts`)
+        let (Some(h), Some(fps)) = (o.height, o.fps) else { return Err("No size or frame rate for the GIF".into()) };
+        let (mut h, fps) = (h.max(64), fps.max(4.0));
         for attempt in 1..=6 {
             self.next_try(target > 0 && attempt < 6);
             self.run(app, gif_args(o, dur, h, fps, part), &Pass { gif: true, ..Pass::whole(dur) })?;
@@ -460,14 +378,7 @@ fn error_tail(stderr: &str) -> String {
 /// The lowest video bitrate ever used (kbps).
 const MIN_KBPS: f64 = 30.0;
 
-#[cfg(windows)]
 const NULL_DEVICE: &str = "NUL";
-#[cfg(not(windows))]
-const NULL_DEVICE: &str = "/dev/null";
-
-/// The stats files x264 and x265 leave in the working folder during a two-pass encode.
-const TWO_PASS_FILES: [&str; 6] =
-    ["fp2pass-0.log", "fp2pass-0.log.mbtree", "fp2pass-0.log.temp", "fp2pass.log", "fp2pass.log.cutree", "fp2pass.log.temp"];
 
 fn sv(x: &[&str]) -> Vec<String> {
     x.iter().map(std::string::ToString::to_string).collect()
@@ -540,34 +451,6 @@ fn input_args(o: &ClipOpts, dur: f64, with_audio: bool) -> Vec<String> {
     vf.push("format=yuv420p".into());
     a.extend(["-vf".into(), vf.join(",")]);
     a
-}
-
-/// Scores an export against the same stretch of the original with VMAF's default model (vmaf_v0.6.1,
-/// made for a 1080p TV at three times its height). As Netflix does to compare sizes, both are scaled to
-/// the original's height (bicubic) first, at most 1080p, the size the model was made for, and the export
-/// is brought back to the original's frame rate by repeating frames, so a smaller size or lower frame
-/// rate counts against it as it would on screen.
-fn vmaf_args(o: &ClipOpts, dur: f64, export: &Path, log: &str, threads: usize) -> Vec<String> {
-    let mut a = sv(&["-hide_banner", "-nostdin", "-y", "-loglevel", "error", "-progress", "pipe:1", "-stats_period", "0.25", "-nostats"]);
-    a.extend(["-i".into(), export.to_string_lossy().into_owned()]);
-    a.extend(["-ss".into(), fmt_t(o.start), "-t".into(), fmt_t(dur), "-i".into(), o.path.clone()]);
-    let h = o.src_height.min(1080);
-    let fps = if o.src_fps > 0.0 { format!(",fps={}", o.src_fps) } else { String::new() };
-    // the export is scaled to the original's exact size: from 854×480, -2 would give 1922 wide, not 1920
-    let graph = [
-        format!("[1:v]setpts=PTS-STARTPTS,scale=-2:{h}:flags=bicubic,format=yuv420p,split[r0][r]"),
-        format!("[0:v]setpts=PTS-STARTPTS{fps}[d0]"),
-        "[d0][r0]scale=rw:rh:flags=bicubic,format=yuv420p[d]".into(),
-        format!("[d][r]libvmaf=log_fmt=json:log_path={log}:n_threads={threads}"),
-    ];
-    a.extend(["-lavfi".into(), graph.join(";"), "-an".into()]);
-    a.extend(sv(&["-f", "null", NULL_DEVICE]));
-    a
-}
-
-/// The mean VMAF score from libvmaf's JSON log.
-fn vmaf_mean(json: &str) -> Option<f64> {
-    serde_json::from_str::<serde_json::Value>(json).ok()?["pooled_metrics"]["vmaf"]["mean"].as_f64()
 }
 
 /// Everything after the video encoder: the HEVC tag Apple's players need, the audio and the MP4 file.
@@ -659,30 +542,6 @@ fn gif_next(h: u32, size: u64, target: u64) -> Option<u32> {
     (h > 64).then_some(next)
 }
 
-/// Bytes of video the original spends on each 2 seconds of the clip, read from its packets without
-/// decoding them. None when the file can't be read.
-fn sample_bytes(o: &ClipOpts, dur: f64) -> Option<Vec<u64>> {
-    let mut input = crate::av::Input::open(&o.path).ok()?;
-    let (v, base, origin) = (input.video, input.base(input.video), input.origin);
-    let mut bytes = vec![0u64; (dur / lc::SAMPLE_S).ceil() as usize];
-    input.seek(o.start);
-    while let Some(p) = input.read() {
-        if p.stream() != v {
-            continue;
-        }
-        let Some(ts) = p.ts() else { continue };
-        let t = ts as f64 * base - origin - o.start;
-        if t >= dur {
-            break;
-        }
-        if t >= 0.0 {
-            let k = ((t / lc::SAMPLE_S) as usize).min(bytes.len() - 1);
-            bytes[k] += p.size() as u64;
-        }
-    }
-    Some(bytes)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -700,40 +559,11 @@ mod tests {
             src_height: 1080,
             max_video_kbps: None,
             audio_kbps: 128.0,
-            picks: vec![],
-            src_fps: 60.0,
         }
     }
 
     fn joined(a: &[String]) -> String {
         a.join(" ")
-    }
-
-    #[test]
-    fn vmaf_scores_the_export_against_the_same_stretch_of_the_original() {
-        let a = joined(&vmaf_args(&opts(), 20.0, Path::new(r"C:\T\c.mp4.1.part"), "vmaf-1.json", 8));
-        assert!(a.starts_with(r"-hide_banner") && a.contains(r"-i C:\T\c.mp4.1.part -ss 10.000 -t 20.000 -i D:\Videos\match.mkv"), "{a}");
-        assert!(a.contains("[1:v]setpts=PTS-STARTPTS,scale=-2:1080:flags=bicubic,format=yuv420p,split[r0][r]"), "{a}");
-        assert!(a.contains("[0:v]setpts=PTS-STARTPTS,fps=60[d0];[d0][r0]scale=rw:rh:flags=bicubic,format=yuv420p[d]"), "{a}");
-        assert!(a.contains("[d][r]libvmaf=log_fmt=json:log_path=vmaf-1.json:n_threads=8 -an -f null"), "{a}");
-        let log = r#"{"version": "3.2.1", "pooled_metrics": {"vmaf": {"min": 80.1, "max": 99.0, "mean": 93.25}}}"#;
-        assert_eq!(vmaf_mean(log), Some(93.25));
-        assert_eq!(vmaf_mean("{}"), None);
-        // scored at 1080p at most, the size VMAF's model was made for
-        let a = joined(&vmaf_args(&ClipOpts { src_height: 2160, ..opts() }, 20.0, Path::new("c"), "v.json", 8));
-        assert!(a.contains("scale=-2:1080:flags=bicubic") && !a.contains("2160"), "{a}");
-    }
-
-    #[test]
-    fn options_parse_from_the_pages_json() {
-        let o: ClipOpts = serde_json::from_value(serde_json::json!({
-            "path": "a.mp4", "start": 1.5, "end": 4.0, "maxMb": 8, "format": "hevc", "height": 720, "fps": null,
-            "audio": [0, 1], "srcHeight": 1080, "maxVideoKbps": 9000
-        }))
-        .unwrap();
-        assert_eq!(o.format, Format::Hevc);
-        assert_eq!(o.height, Some(720));
-        assert!((o.audio_kbps - 128.0).abs() < f64::EPSILON);
     }
 
     #[test]
@@ -916,6 +746,25 @@ mod tests {
         assert_eq!(error_tail("\n \n"), "ffmpeg failed");
     }
 
+    /// Two windows finishing a clip of the same video each keep their own.
+    #[test]
+    fn a_finished_clip_never_replaces_another() {
+        let dir = std::env::temp_dir().join(format!("radclip-publish-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("work")).unwrap();
+        let mut got = vec![];
+        for n in 0..3 {
+            let part = dir.join("work").join("clip.mp4");
+            std::fs::write(&part, [n]).unwrap();
+            let p = publish(&part, &dir, Path::new(r"D:\Videos\match.mkv"), "mp4").unwrap();
+            assert!(!part.exists());
+            got.push((p.file_name().unwrap().to_string_lossy().into_owned(), std::fs::read(&p).unwrap()));
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+        let names = ["match_clip.mp4", "match_clip (2).mp4", "match_clip (3).mp4"];
+        assert_eq!(got, (0..3).map(|n| (names[n].to_string(), vec![n as u8])).collect::<Vec<_>>());
+    }
+
     #[test]
     fn save_clip_refuses_files_outside_the_clip_folder() {
         assert_eq!(save_clip(r"C:\Windows\win.ini", "x"), Err("Not a clip".into()));
@@ -931,15 +780,14 @@ mod exports {
     use super::*;
     use crate::probe;
 
-    /// exports share the clip folder's names and two-pass stats files, so they take turns
-    static ONE: Mutex<()> = Mutex::new(());
-
     fn media(name: &str) -> String {
         format!("{}/test/media/{name}", env!("CARGO_MANIFEST_DIR"))
     }
 
-    /// Two seconds of `name` in `format` at 240 px high, under `max_mb` (0 for no limit).
+    /// Two seconds of `name` in `format` at 240 px high, under `max_mb` (0 for no limit). One at a
+    /// time, as in the app: a copy of the app has one export folder.
     fn export(name: &str, format: Format, audio: Vec<u32>, max_mb: f64) -> (ClipDone, f64) {
+        static ONE: Mutex<()> = Mutex::new(());
         let _turn = ONE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let o = ClipOpts {
             path: media(name),
@@ -953,16 +801,10 @@ mod exports {
             src_height: 360,
             max_video_kbps: Some(400.0),
             audio_kbps: 96.0,
-            picks: vec![],
-            src_fps: 30.0,
         };
         let last = Arc::new(Mutex::new(0.0f64));
         let seen = last.clone();
-        let progress: OnProgress = Arc::new(move |p| {
-            if let Progress::Bar(p) = p {
-                *seen.lock().unwrap() = p;
-            }
-        });
+        let progress: OnProgress = Arc::new(move |p| *seen.lock().unwrap() = p);
         let done = ClipState::default().export(&progress, o).unwrap_or_else(|e| panic!("{name} {format:?}: {e}"));
         let p = *last.lock().unwrap();
         (done, p)
@@ -988,130 +830,6 @@ mod exports {
         assert_eq!(audio.len(), audio_tracks, "{tracks:?}");
         assert!(audio.iter().all(|a| a.codec == "AAC"));
         let _ = std::fs::remove_file(&done.path);
-    }
-
-    /// Auto with a max size: options for a clip of the test video at its own size and half of it.
-    fn auto_opts(path: String, start: f64, end: f64, max_mb: f64) -> ClipOpts {
-        let p = probe::probe(&path).expect("the clip reads");
-        let v = p.tracks.iter().find(|t| t.kind == "Video").expect("a video track");
-        let (h, fps) = (u32::try_from(v.height.expect("a height")).expect("a sane height"), v.fps.expect("a frame rate"));
-        ClipOpts {
-            path,
-            start,
-            end,
-            max_mb,
-            format: Format::H264,
-            height: None,
-            fps: None,
-            audio: vec![],
-            src_height: h,
-            max_video_kbps: None,
-            audio_kbps: 128.0,
-            picks: vec![(h, fps, None), (h / 2 / 2 * 2, fps, None)],
-            src_fps: fps,
-        }
-    }
-
-    /// Runs an export, with what it reported.
-    fn run_export(o: ClipOpts) -> (ClipDone, Vec<Progress>) {
-        let seen = Arc::new(Mutex::new(vec![]));
-        let s2 = seen.clone();
-        let progress: OnProgress = Arc::new(move |p| s2.lock().unwrap().push(p));
-        let done = ClipState::default().export(&progress, o).unwrap_or_else(|e| panic!("{e}"));
-        let seen = seen.lock().unwrap().clone();
-        (done, seen)
-    }
-
-    /// Auto with a max size: samples at each size are scored, the clip is exported once at the best,
-    /// and no sample files are left.
-    #[test]
-    #[ignore = "runs ffmpeg.exe"]
-    fn export_auto_exports_at_the_size_its_samples_score_highest() {
-        let _turn = ONE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let o = auto_opts(media("alpha.mp4"), 0.5, 2.5, 0.2);
-        let (done, seen) = run_export(o.clone());
-        let (ph, pf, score) = done.picked.expect("a size was picked");
-        assert!(o.picks.iter().any(|(h, f, _)| (*h, *f) == (ph, pf)), "{ph}p {pf}");
-        assert!((0.0..=100.0).contains(&score) && score > 20.0, "VMAF {score}");
-        // no progress while testing, then the size it picked, then the export's own bar
-        assert_eq!(seen.first(), Some(&Progress::Picked(ph)), "{seen:?}");
-        assert!(seen.iter().any(|p| matches!(p, Progress::Bar(b) if *b > 0.5)), "{seen:?}");
-        let out = probe::probe(&done.path).expect("the clip reads back");
-        assert_eq!(out.tracks.iter().find(|t| t.kind == "Video").and_then(|t| t.height), Some(u64::from(ph)));
-        let d = out.duration.unwrap_or(0.0);
-        assert!((d - 2.0).abs() < 0.2, "{d} s long");
-        assert!(done.size <= 200_000, "{} bytes", done.size);
-        let left: Vec<_> = std::fs::read_dir(clip_dir())
-            .into_iter()
-            .flatten()
-            .flatten()
-            .map(|e| e.file_name().to_string_lossy().into_owned())
-            .filter(|n| Path::new(n).extension().is_some_and(|e| e.eq_ignore_ascii_case("part")) || n.starts_with("vmaf-"))
-            .collect();
-        assert!(left.is_empty(), "{left:?}");
-        let _ = std::fs::remove_file(&done.path);
-    }
-
-    /// A size whose width doesn't scale back exactly is still scored: 1080p at 480 is 854 wide, which
-    /// scales back to 1922, not 1920.
-    #[test]
-    #[ignore = "runs ffmpeg.exe"]
-    fn export_vmaf_scores_a_size_whose_width_rounds() {
-        let _turn = ONE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let o = auto_opts(media("magenta.mp4"), 0.0, 1.0, 0.2);
-        assert_eq!(o.src_height, 1080, "the test needs a 1920×1080 clip");
-        let c = ClipOpts { height: Some(480), picks: vec![], ..o };
-        let _ = std::fs::create_dir_all(clip_dir());
-        let file = clip_dir().join("rounds.mp4.part");
-        let (st, quiet): (ClipState, OnProgress) = (ClipState::default(), Arc::new(|_| {}));
-        st.export_video(&quiet, &c, 1.0, 0, &file, 1).expect("exports");
-        let score = st.vmaf(&quiet, &c, 1.0, &file);
-        let _ = std::fs::remove_file(&file);
-        let score = score.expect("scores");
-        assert!((0.0..=100.0).contains(&score), "VMAF {score}");
-    }
-
-    /// Checks Auto's samples against exporting and scoring the whole clip at every size: the size the
-    /// samples pick scores within 2 VMAF points of the best one on the whole clip. Run by hand, on a
-    /// 12-second test pattern so there are three samples.
-    #[test]
-    #[ignore = "runs ffmpeg.exe for a few minutes"]
-    fn auto_samples_pick_about_what_scoring_the_whole_clip_would() {
-        let _turn = ONE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _ = std::fs::create_dir_all(clip_dir());
-        let src = clip_dir().join("pattern.mp4");
-        let made = process::ffmpeg()
-            .args(["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=30:duration=12"])
-            .args(["-c:v", "libx264", "-crf", "16"])
-            .arg(&src)
-            .status()
-            .expect("ffmpeg runs");
-        assert!(made.success());
-        let o = auto_opts(src.to_string_lossy().into_owned(), 0.0, 12.0, 0.3);
-        let picks = vec![(720, 30.0, None), (480, 30.0, None), (360, 30.0, None)];
-        let o = ClipOpts { picks: picks.clone(), ..o };
-        let (done, _) = run_export(o.clone());
-        let (ph, ..) = done.picked.expect("a size was picked");
-        let _ = std::fs::remove_file(&done.path);
-        // the whole clip at each size
-        let st = ClipState::default();
-        let quiet: OnProgress = Arc::new(|_| {});
-        let full: Vec<(u32, f64)> = picks
-            .iter()
-            .map(|&(h, _, cap)| {
-                let c = ClipOpts { height: (h < 720).then_some(h), fps: None, max_video_kbps: cap, picks: vec![], ..o.clone() };
-                let file = clip_dir().join(format!("whole{h}.mp4.part"));
-                st.export_video(&quiet, &c, 12.0, 300_000, &file, 3).expect("exports");
-                let v = st.vmaf(&quiet, &c, 12.0, &file).expect("scores");
-                let _ = std::fs::remove_file(&file);
-                (h, v)
-            })
-            .collect();
-        let _ = std::fs::remove_file(&src);
-        let best = full.iter().map(|x| x.1).fold(0.0, f64::max);
-        let got = full.iter().find(|x| x.0 == ph).expect("a picked size").1;
-        println!("samples picked {ph}p; whole clip scores {full:?}");
-        assert!(got >= best - 2.0, "samples picked {ph}p at {got}, best {best}: {full:?}");
     }
 
     #[test]

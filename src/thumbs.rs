@@ -2,7 +2,6 @@
 //! disk and made from keyframes only, so even long files take moments.
 
 use crate::{clip, process};
-use serde::Serialize;
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::OnceLock;
@@ -21,7 +20,7 @@ fn fnv1a(bytes: &[u8]) -> u64 {
 
 // ---------- timeline previews ----------
 
-#[derive(Serialize, Debug, PartialEq)]
+#[derive(Debug, PartialEq)]
 pub struct Thumbs {
     pub sheet: String,
     pub cols: u32,
@@ -78,7 +77,6 @@ pub fn timeline(path: &str, duration: f64, src_w: u32, src_h: u32) -> Result<Thu
 
 // ---------- Up next thumbnails ----------
 
-#[derive(Serialize)]
 pub struct ListThumb {
     /// Path of the cached JPG, if a frame could be read.
     pub thumb: Option<String>,
@@ -88,7 +86,7 @@ pub struct ListThumb {
 
 /// Where Up next thumbnails are kept between runs.
 pub fn list_dir() -> PathBuf {
-    std::env::var_os("LOCALAPPDATA").map_or_else(std::env::temp_dir, PathBuf::from).join("RadClip").join("thumbs")
+    crate::settings::dir().join("thumbs")
 }
 
 const LIST_KEEP: usize = 20_000;
@@ -112,33 +110,6 @@ fn prune_list() {
     }
 }
 
-/// The length from ffmpeg's "Duration: 00:01:23.45" line.
-fn parse_duration(stderr: &str) -> Option<f64> {
-    let i = stderr.find("Duration: ")? + 10;
-    let mut p = stderr.get(i..i + 11)?.split(':');
-    let h: f64 = p.next()?.trim().parse().ok()?;
-    let m: f64 = p.next()?.trim().parse().ok()?;
-    let sec: f64 = p.next()?.trim().parse().ok()?;
-    let d = h * 3600.0 + m * 60.0 + sec;
-    (d > 0.0).then_some(d)
-}
-
-/// The length from ffmpeg's header read (ffmpeg stops at once: no output given).
-fn header_duration(path: &str) -> Option<f64> {
-    process::ffmpeg_background()
-        .args(["-hide_banner", "-nostdin", "-i", path])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .ok()
-        .and_then(|child| {
-            process::track(&child);
-            child.wait_with_output().ok()
-        })
-        .and_then(|o| parse_duration(&String::from_utf8_lossy(&o.stderr)))
-}
-
 /// Thumbnail and length for one file in the Up next list, cached on disk by path, size and date.
 /// Only one keyframe is decoded, so this takes a fraction of a second even for long files.
 pub fn list_thumb(path: &str) -> Result<ListThumb, String> {
@@ -153,30 +124,38 @@ pub fn list_thumb(path: &str) -> Result<ListThumb, String> {
     let jpg = base.with_extension("jpg");
     let durf = base.with_extension("dur");
     let found = |dur: Option<f64>| ListThumb { thumb: jpg.exists().then(|| jpg.to_string_lossy().into_owned()), dur };
+    let part = base.with_extension("jpg.part");
+    let grab = |at: f64| {
+        let ok = process::run(
+            process::ffmpeg_background()
+                .args(["-hide_banner", "-nostdin", "-y", "-loglevel", "error", "-skip_frame", "nokey", "-noaccurate_seek", "-ss"])
+                .arg(format!("{at:.3}"))
+                .args(["-i", path, "-an", "-sn", "-dn", "-frames:v", "1", "-vf", "scale=240:-2", "-q:v", "5", "-f", "image2"])
+                .arg(&part)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null()),
+        );
+        let made = ok && part.exists() && std::fs::rename(&part, &jpg).is_ok();
+        if !made {
+            let _ = std::fs::remove_file(&part);
+        }
+        made
+    };
     if let Ok(s) = std::fs::read_to_string(&durf) {
+        // cached with no picture, maybe by a version that didn't try the first keyframe
+        if !jpg.exists() {
+            grab(0.0);
+        }
         return Ok(found(s.trim().parse().ok().filter(|d: &f64| *d > 0.0)));
     }
-    // 1. the length: from the container itself (MP4/MOV/MKV/WebM, well under a millisecond), else
-    // ffmpeg's header line (about 50 ms more, mostly starting the process)
-    let dur = crate::probe::probe(path).ok().and_then(|p| p.duration).filter(|d| *d > 0.0).or_else(|| header_duration(path));
-    // 2. one keyframe about 10% in (at most 30 s), scaled to 240 px wide
+    // 1. the length, from the file's header
+    let dur = crate::probe::probe(path).ok().and_then(|p| p.duration).filter(|d| *d > 0.0);
+    // 2. one keyframe about 10% in (at most 30 s), scaled to 240 px wide. A video with no keyframe
+    // from there on (a short clip, or a recording with one keyframe at the start) gives no frame and
+    // still succeeds: the first keyframe then
     let at = dur.map_or(0.0, |d| (d * 0.1).min(30.0));
-    let part = base.with_extension("jpg.part");
-    let ok = process::run(
-        process::ffmpeg_background()
-            .args(["-hide_banner", "-nostdin", "-y", "-loglevel", "error", "-skip_frame", "nokey", "-noaccurate_seek", "-ss"])
-            .arg(format!("{at:.3}"))
-            .args(["-i", path, "-an", "-sn", "-dn", "-frames:v", "1", "-vf", "scale=240:-2", "-q:v", "5", "-f", "image2"])
-            .arg(&part)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null()),
-    );
-    if ok && part.exists() {
-        let _ = std::fs::rename(&part, &jpg);
-    } else {
-        let _ = std::fs::remove_file(&part);
-    }
+    let _ = grab(at) || (at > 0.0 && grab(0.0));
     let _ = std::fs::write(&durf, dur.map_or_default(|d| format!("{d:.3}")));
     Ok(found(dur))
 }
@@ -184,7 +163,7 @@ pub fn list_thumb(path: &str) -> Result<ListThumb, String> {
 // ---------- Diagnostics (About) ----------
 
 /// The thumbnail cache's size, for About's Diagnostics.
-#[derive(Serialize, Default)]
+#[derive(Default)]
 pub struct CacheInfo {
     pub videos: u64,
     pub bytes: u64,
@@ -231,7 +210,7 @@ mod tests {
             }
             let _ = std::fs::remove_file(clip::clip_dir().join(format!("thumbs_{key}.jpg")));
 
-            let d = header_duration(&f).unwrap_or_else(|| panic!("{f}: no length from ffmpeg"));
+            let d = crate::probe::probe(&f).ok().and_then(|p| p.duration).unwrap_or_else(|| panic!("{f}: no length"));
             assert!((1.9..2.2).contains(&d), "{f}: length {d}");
             let t = list_thumb(&f).unwrap();
             assert!(t.dur.is_some(), "{f}: no length");
@@ -239,6 +218,25 @@ mod tests {
             assert!(std::fs::metadata(&jpg).unwrap().len() > 0, "{f}: empty thumbnail");
             let sheet = timeline(&f, 2.0, 160, 90).unwrap_or_else(|e| panic!("{f}: {e}"));
             assert!(std::fs::metadata(&sheet.sheet).unwrap().len() > 0, "{f}: empty previews");
+        }
+    }
+
+    /// A video whose only keyframe is its first, so there's none 10% in: the thumbnail is that one,
+    /// also for a video an earlier version cached without one.
+    #[test]
+    #[ignore = "runs ffmpeg.exe"]
+    fn ffmpeg_thumbnails_a_video_with_one_keyframe() {
+        for name in ["magenta.mp4", "steps.mkv"] {
+            let f = format!("{}/test/media/{name}", env!("CARGO_MANIFEST_DIR"));
+            let key = cache_key(&f, &std::fs::metadata(&f).unwrap());
+            for ext in ["jpg", "dur"] {
+                let _ = std::fs::remove_file(list_dir().join(&key).with_extension(ext));
+            }
+            let jpg = list_thumb(&f).unwrap().thumb.unwrap_or_else(|| panic!("{name}: no thumbnail"));
+            assert!(std::fs::metadata(&jpg).unwrap().len() > 0, "{name}: empty thumbnail");
+            // cached with its length and no picture, as earlier versions left it: tried again
+            std::fs::remove_file(&jpg).unwrap();
+            assert!(list_thumb(&f).unwrap().thumb.is_some(), "{name}: no thumbnail after a cached failure");
         }
     }
 
@@ -276,14 +274,5 @@ mod tests {
         assert_eq!(timeline("x.mp4", 0.0, 1920, 1080), Err("no video".into()));
         assert_eq!(timeline("x.mp4", f64::NAN, 1920, 1080), Err("no video".into()));
         assert_eq!(timeline("x.mp4", 10.0, 0, 1080), Err("no video".into()));
-    }
-
-    #[test]
-    fn parse_duration_reads_ffmpegs_header() {
-        let err = "Input #0, matroska,webm, from 'a.mkv':\n  Duration: 01:02:03.50, start: 0.000000, bitrate: 50000 kb/s\n";
-        assert_eq!(parse_duration(err), Some(3723.5));
-        assert_eq!(parse_duration("  Duration: N/A, start: 0"), None);
-        assert_eq!(parse_duration("  Duration: 00:00:00.00, start"), None);
-        assert_eq!(parse_duration("nothing here"), None);
     }
 }

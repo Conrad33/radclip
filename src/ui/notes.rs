@@ -99,8 +99,7 @@ pub fn snack(ui: &mut Ui, app: &mut App) {
         x += bw[i];
     }
     let q = rect(r.max.x - 36.0, r.min.y + 6.0, 30.0, 30.0);
-    let resp = ui.interact(q, Id::unique("snack close"), Sense::click());
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Close"));
+    let resp = hit(ui, q, "snack close", egui::Role::Button, "Close", None);
     icons::paint(&p, icons::X, Rect::from_center_size(q.center(), vec2(18.0, 18.0)), rgba(0x555555ff));
     focus_ring(&p, &resp);
     if resp.clicked() {

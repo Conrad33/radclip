@@ -108,6 +108,44 @@ fn another_video_closes_the_clip_panel() {
 }
 
 #[test]
+fn new_window_from_the_menu_and_up_next() {
+    let mut h = opened("alpha.mp4");
+    until(&mut h, "the folder", |a| a.list.files.len() > 1);
+    let new_windows = |h: &Harness<'_, App>| {
+        h.state().reqs.iter().filter_map(|r| if let Req::NewWindow(p) = r { Some(p.clone()) } else { None }).collect::<Vec<_>>()
+    };
+    // the video's menu: an empty window
+    let mid = egui::pos2(512.0, 250.0);
+    let button = |pressed| egui::Event::PointerButton {
+        pos: mid,
+        button: egui::PointerButton::Secondary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    h.event(egui::Event::PointerMoved(mid));
+    h.event(button(true));
+    h.event(button(false));
+    h.run_steps(2);
+    h.get_by_label("New window").click();
+    h.run_steps(2);
+    assert_eq!(new_windows(&h), [None]);
+    // Up next: a middle click, or its menu, opens the video in a window of its own
+    h.get_by_label("Up next").click();
+    h.run_steps(2);
+    let bravo = h.state().list.files.iter().find(|f| f.name == "bravo.mp4").map(|f| f.path.clone());
+    h.get_by_label("bravo.mp4").click_button(egui::PointerButton::Middle);
+    h.run_steps(2);
+    assert_eq!(new_windows(&h), [None, bravo.clone()]);
+    h.get_by_label("bravo.mp4").click_secondary();
+    h.run_steps(2);
+    h.get_by_label("Open in new window").click();
+    h.run_steps(2);
+    assert_eq!(new_windows(&h), [None, bravo.clone(), bravo]);
+    // this window keeps its own video
+    assert_eq!(h.state().cur().map(|f| f.name.as_str()), Some("alpha.mp4"));
+}
+
+#[test]
 fn search_narrows_up_next_and_enter_plays_the_first() {
     let mut h = opened("alpha.mp4");
     until(&mut h, "the folder", |a| a.list.files.len() > 1);
@@ -194,7 +232,7 @@ fn the_finished_clip_drags_out_as_its_file() {
         let c = &mut h.state_mut().clip;
         (c.done, c.last, c.meta) = (
             true,
-            Some(crate::clip::ClipDone { path: path.clone(), size: 11272, picked: None }),
+            Some(crate::clip::ClipDone { path: path.clone(), size: 11272 }),
             Some((180, 30.0, Format::H264, 2.0, 0.0)),
         );
     }
@@ -279,4 +317,58 @@ fn the_speaker_in_the_clip_panel_picks_the_audio_tracks() {
     assert!(h.query_by_label_contains("Audio:").is_none() && h.query_by_label("No sound").is_none());
     assert_eq!(h.state().heard_tracks(), h.state().play_tracks());
     assert_ne!(h.state().heard_tracks(), Vec::<usize>::new());
+}
+
+/// Save as copies the finished clip off the main thread, so a big clip on a slow drive doesn't stop
+/// the window; the button says so meanwhile.
+#[test]
+fn a_finished_clip_saves_in_the_background() {
+    let mut h = opened("alpha.mp4");
+    h.get_by_label("Clip").click();
+    h.run_steps(2);
+    let dir = crate::clip::clip_dir();
+    std::fs::create_dir_all(&dir).unwrap();
+    let from = dir.join(format!("radclip-save-test-{}.mp4", std::process::id())).to_string_lossy().into_owned();
+    std::fs::copy(media("bravo.mp4"), &from).unwrap();
+    let to = std::env::temp_dir().join(format!("radclip-saved-test-{}.mp4", std::process::id())).to_string_lossy().into_owned();
+    {
+        let c = &mut h.state_mut().clip;
+        (c.done, c.last, c.meta) =
+            (true, Some(crate::clip::ClipDone { path: from.clone(), size: 11272 }), Some((180, 30.0, Format::H264, 2.0, 0.0)));
+    }
+    h.run_steps(2);
+    h.get_by_label("Save as…").click();
+    h.run_steps(2);
+    assert!(h.state().reqs.iter().any(|r| matches!(r, Req::SaveClip { from: f, .. } if *f == from)));
+    // the save dialog's answer
+    h.state_mut().clip_saved(from.clone(), to.clone());
+    h.run_steps(1);
+    assert!(h.state().clip.saving);
+    until(&mut h, "the save", |a| !a.clip.saving);
+    let copied = std::fs::metadata(&to).map(|m| m.len());
+    let _ = std::fs::remove_file(&from);
+    let _ = std::fs::remove_file(&to);
+    assert_eq!(copied.unwrap(), 11272);
+    assert_eq!(h.state().clip.saved.as_deref(), Some(to.as_str()));
+    h.get_by_label("Show in folder");
+}
+
+#[test]
+fn diagnostics_opens_from_about_and_copies_its_details() {
+    let mut h = opened("alpha.mp4");
+    h.state_mut().about.open = true; // as About RadClip does, without reading the crash report setting
+    h.state_mut().dirty = true;
+    h.run_steps(2);
+    h.get_by_label("Diagnostics").click();
+    h.run_steps(2);
+    assert!(h.state().about.diag);
+    // the panel's height changes when these arrive, moving its buttons
+    until(&mut h, "the encoders and the cache", |a| a.enc.is_some() && a.about.cache.is_some());
+    h.get_by_label("Copy details").click();
+    h.run_steps(2);
+    let copied: Vec<_> = h.state().reqs.iter().filter_map(|r| if let Req::CopyText(t, _) = r { Some(t.clone()) } else { None }).collect();
+    assert!(matches!(&copied[..], [t] if t.starts_with("RadClip ") && t.contains("\r\nDecoding: ")), "{copied:?}");
+    h.get_by_label("Back").click();
+    h.run_steps(2);
+    assert!(!h.state().about.diag && h.state().about.open);
 }

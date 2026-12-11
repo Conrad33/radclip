@@ -58,6 +58,12 @@ fn file(ui: &mut Ui, app: &mut App, path: &str) {
     }
 }
 
+fn new_window(ui: &mut Ui, app: &mut App) {
+    if entry(ui, "New window", "Ctrl+N", None, false) {
+        app.reqs.push(Req::NewWindow(None));
+    }
+}
+
 fn on_top(ui: &mut Ui, app: &mut App) {
     if entry(ui, "Always on top", "T", Some(app.prefs.on_top), false) {
         app.set_on_top(!app.prefs.on_top);
@@ -74,6 +80,7 @@ pub fn video(resp: &Response, app: &mut App) {
             if entry(ui, "Open folder…", "", None, false) {
                 app.reqs.push(Req::PickFolder);
             }
+            new_window(ui, app);
             line(ui);
             on_top(ui, app);
             if entry(ui, "About RadClip", "", None, false) {
@@ -96,6 +103,7 @@ pub fn video(resp: &Response, app: &mut App) {
         line(ui);
         file(ui, app, &f.path);
         line(ui);
+        new_window(ui, app);
         if entry(ui, "About RadClip", "", None, false) {
             app.show_about(true);
         }
@@ -108,6 +116,9 @@ pub fn item(resp: &Response, app: &mut App, i: usize) {
         let Some(f) = app.list.files.get(i).cloned() else { return };
         if entry(ui, "Play", "", None, false) {
             app.load(i, true);
+        }
+        if entry(ui, "Open in new window", "", None, false) {
+            app.reqs.push(Req::NewWindow(Some(f.path.clone())));
         }
         line(ui);
         file(ui, app, &f.path);

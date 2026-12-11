@@ -211,6 +211,17 @@ pub fn segments_with(ui: &mut Ui, r: Rect, items: &[(String, &str)], on: usize, 
     picked
 }
 
+/// An area that takes clicks, named for screen readers and tests; ticked or not when `ticked` is set.
+pub fn hit(ui: &mut Ui, r: Rect, id: impl std::hash::Hash + std::fmt::Debug, role: Role, name: &str, ticked: Option<bool>) -> Response {
+    let resp = ui.interact(r, egui::Id::unique(id), Sense::click());
+    let name = name.to_owned();
+    resp.widget_info(move || match ticked {
+        Some(on) => WidgetInfo::selected(role, true, on, name.clone()),
+        None => WidgetInfo::labeled(role, true, name.clone()),
+    });
+    resp
+}
+
 /// A plain area that takes clicks, so they don't fall through to the video.
 pub fn block(ui: &mut Ui, r: Rect, salt: &str) -> Response {
     ui.interact(r, ui.scope_id().with(("block", salt)), Sense::CLICK)

@@ -10,7 +10,7 @@ Each module starts with a `//!` comment saying what it does.
 
 | Module | What it owns |
 | --- | --- |
-| `main.rs` | arguments, the single running copy, crash recovery, then `window::run` |
+| `main.rs` | arguments, handing a file to the window used last (each window is its own copy of the app), crash recovery, then `window::run` |
 | `window.rs` | the window, startup order, when to draw, input messages, what the app asks of Windows |
 | `exchange.rs` | files and pictures in and out: drag and drop both ways, the clipboard, open and save dialogs |
 | `first.rs` | what shows before the graphics device is ready: the first frame and the interface, painted with GDI |
@@ -24,7 +24,8 @@ Each module starts with a `//!` comment saying what it does.
 | `gpu.rs`, `video.hlsl` | the device, frames as textures, colours and HDR to SDR, the swap chain |
 | `timing.rs` | startup times (`%LOCALAPPDATA%\RadClip\startup.txt`; Build checks it) |
 | `logic/` | rules with no window or files; unit tested |
-| `clip.rs`, `encoders.rs`, `thumbs.rs`, `frames.rs`, `probe.rs` | ffmpeg.exe work and file details |
+| `clip.rs`, `encoders.rs`, `thumbs.rs` | ffmpeg.exe work |
+| `probe.rs`, `frames.rs` | file details and frame times, read with FFmpeg's libraries |
 | `recover.rs`, `report.rs` | restart after a crash or hang, crash reports |
 
 ### The interface (`src/ui/`)
@@ -83,7 +84,7 @@ take both from an installed RadClip or a Build run. `tools/build-av.sh` and `too
 make them on Linux.
 
 The tests that run `ffmpeg.exe` go through the app's own code, so there's one copy of each command:
-the real exports (`clip::exports`, `export_…`), and thumbnails, previews, frame times and encoders
+the real exports (`clip::exports`, `export_…`), and thumbnails, previews and encoders
 (`ffmpeg_…`) on a clip in each container and codec RadClip reads (`test/media/formats`, made by
 `tools/make-format-clips.sh`). Plain `cargo test` skips them; run them with
 `cargo test -- --ignored export_ ffmpeg_` and `ffmpeg.exe` on PATH. CI runs them in Build's `exports`
@@ -99,6 +100,16 @@ codec cards take and checks every frame stays on the card.
 The README screenshots (`docs/`) come from `window::tests::readme_screenshots`, an ignored test that
 draws the app on a hidden window: set `RADCLIP_SHOTS_VIDEO` and run it with `--ignored`. Make them
 again when the player or clip panel looks different.
+
+The interface's screens are kept in `test/screens` like golden files, so a PR's diff shows what it
+changes in the interface (GitHub's image diff: 2-up, swipe, onion skin). Build's `screens` job draws
+them with the PR's code (`window::tests::ui_screens`, on WARP, with the test videos at fixed dates)
+and `cargo xtask screens` updates the ones that differ by more than rounding; `screens-commit` then
+commits them to the PR's branch as "Update the interface's screens", with the `SCREENS_TOKEN` secret
+(a fine-grained token with read and write access to this repository's contents) so CI runs on that
+commit too. Pull before pushing again after that commit. Don't make them on a PC: a graphics card
+draws a little differently. A new panel or state worth seeing gets a screen at the end of
+`ui_screens`, drawn the same every time (no clock, no tooltip, no text caret).
 
 Startup time is checked on every PR: Build's `startup` job starts the PR's exe (built as it ships) and main's in turn and fails
 if the PR is clearly slower (`cargo xtask startup`), and checks the first frame is painted before

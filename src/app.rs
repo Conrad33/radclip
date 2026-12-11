@@ -7,7 +7,6 @@ use crate::encoders::Encoders;
 use crate::engine::{Engine, Media, Now};
 use crate::logic::{audio as la, clip as lc, format as lf, frames as lfr, player as lp, playlist as pl, range as lr};
 use crate::picture::Pixels;
-use crate::pl_file;
 use crate::probe::{Probe, TrackInfo};
 use crate::recover::{Cause, Resume};
 use crate::report::Consent;
@@ -53,6 +52,8 @@ pub enum Req {
     Title(String),
     PickFile,
     PickFolder,
+    /// another window, in a copy of the app of its own, with this video in it or none
+    NewWindow(Option<String>),
     SaveClip {
         from: String,
         to: String,
@@ -69,7 +70,6 @@ pub enum Req {
     PasteInto,
     /// a small still of the frame on screen, for the finished clip
     Still,
-    Quit,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -98,6 +98,8 @@ pub struct ClipUi {
     pub err: String,
     pub last: Option<ClipDone>,
     pub saved: Option<String>,
+    /// the finished clip is being copied to where it was saved
+    pub saving: bool,
     /// height, rate, format, length and size limit of the last export
     pub meta: Option<(u32, f64, Format, f64, f64)>,
     /// Auto is testing samples to pick the resolution, before exporting
@@ -159,15 +161,20 @@ pub enum Msg {
     Times(String, Option<Vec<f64>>),
     Probe(String, Result<Probe, String>),
     Thumb(String, thumbs::ListThumb, Option<Pixels>),
-    Sheet(String, Thumbs, Pixels),
+    /// the timeline previews, or None if they couldn't be made
+    Sheet(String, Option<(Thumbs, Pixels)>),
     Encoders(Box<Encoders>),
     Progress(clip::Progress),
     Exported(Result<ClipDone, String>),
+    /// a finished clip, copied to where it was saved, or why not
+    Saved(String, String, Result<(), String>),
     Update(Result<Option<UpdateInfo>, String>, bool),
     Installed(Result<(), String>),
     Cache(CacheInfo),
     /// another start of the app passed on its file (or nothing)
     Path(String),
+    /// a new window started, or why it didn't
+    NewWindow(Result<(), String>),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -306,7 +313,6 @@ pub struct App {
     pub page: Page,
     pub clip: ClipUi,
     pub enc: Option<Encoders>,
-    enc_at: Option<Instant>,
     enc_loading: bool,
     pub exporter: Arc<ClipState>,
     pub about: About,
@@ -370,7 +376,6 @@ impl App {
             page: Page::Main,
             clip: ClipUi::default(),
             enc: None,
-            enc_at: Some(now + Duration::from_secs(3)),
             enc_loading: false,
             exporter: Arc::default(),
             about: About::default(),
@@ -399,7 +404,8 @@ impl App {
         let found: Option<UpdateInfo> = a.set.get("updFound", None);
         a.about.upd = found.filter(|u| lf::ver_newer(&u.version, a.build.version));
         let due = now_ms() - a.set.get("updChecked", 0.0) > 20.0 * 3600e3;
-        if a.set.get("autoUpdate", true) && due {
+        // tests never ask GitHub
+        if a.set.get("autoUpdate", true) && due && !cfg!(test) {
             a.upd_at = Some(now + Duration::from_secs(6));
         }
         a
@@ -492,7 +498,7 @@ impl App {
         if meta.is_dir() {
             return self.spawn(move || Msg::Target(read_folder(&p, None), Opened::Fresh));
         }
-        self.list.files = vec![pl_file(folder::item(&p, &meta))];
+        self.list.files = vec![folder::item(&p, &meta)];
         self.list.folder.clear();
         self.reset_list();
         self.load(0, true);
@@ -1050,7 +1056,6 @@ impl App {
     }
 
     pub fn load_encoders(&mut self) {
-        self.enc_at = None;
         if self.enc.is_none() && !self.enc_loading {
             self.enc_loading = true;
             self.spawn(|| Msg::Encoders(Box::new(crate::encoders::detect())));
@@ -1100,22 +1105,32 @@ impl App {
             }
             Err(e) => self.clip.err = lc::export_error(&e).unwrap_or_default(),
         }
-        // another video was opened meanwhile: this panel is still about the finished clip
         self.dirty = true;
     }
 
-    /// The save dialog's answer for a clip.
-    pub fn clip_saved(&mut self, from: &str, to: String) {
-        match clip::save_clip(from, &to) {
-            Ok(()) => {
-                let same = self.cur().is_some_and(|f| lf::dir_of(&f.path).eq_ignore_ascii_case(lf::dir_of(&to)));
-                self.clip.saved = Some(to);
-                if same {
-                    self.refresh();
-                }
-                self.dirty = true;
-            }
-            Err(e) => self.say(e),
+    /// The save dialog's answer for a clip: it's copied there off the main thread, as a big clip
+    /// on a slow drive takes a while.
+    pub fn clip_saved(&mut self, from: String, to: String) {
+        self.clip.saving = true;
+        self.dirty = true;
+        self.spawn(move || {
+            let r = clip::save_clip(&from, &to);
+            Msg::Saved(from, to, r)
+        });
+    }
+
+    fn saved(&mut self, from: &str, to: String, r: Result<(), String>) {
+        self.clip.saving = false;
+        if let Err(e) = r {
+            return self.say(e);
+        }
+        let same = self.cur().is_some_and(|f| lf::dir_of(&f.path).eq_ignore_ascii_case(lf::dir_of(&to)));
+        // only if it's still the clip on show
+        if self.clip.last.as_ref().is_some_and(|c| c.path == from) {
+            self.clip.saved = Some(to);
+        }
+        if same {
+            self.refresh();
         }
     }
 
@@ -1184,26 +1199,28 @@ impl App {
         });
     }
 
+    /// What About's Diagnostics shows.
+    pub fn diag_lines(&self) -> Vec<lc::DiagLine> {
+        let cache = self.about.cache.as_ref().map(|c| (c.videos, c.bytes));
+        lc::diag_lines(self.enc.as_ref(), self.media.as_ref().map(|m| m.on_card), cache)
+    }
+
+    /// Diagnostics as text, for Copy details: its rows, then each encoder's test.
     pub fn diag_text(&self) -> String {
         let mut l = vec![format!("RadClip {}", self.build.label())];
-        match self.enc.as_ref().filter(|e| e.ffmpeg) {
-            Some(e) => {
-                l.push(format!("ffmpeg: {}", e.version.as_deref().unwrap_or("")));
-                for r in lc::diag_rows(e) {
-                    l.push(format!("{}: {}{}", r.name, r.value, if r.note.is_empty() { String::new() } else { format!(" ({})", r.note) }));
+        for line in self.diag_lines() {
+            match line {
+                lc::DiagLine::Row(r) => {
+                    let note = if r.note.is_empty() { String::new() } else { format!(" ({})", r.note) };
+                    l.push(if r.value.is_empty() { format!("{}{note}", r.name) } else { format!("{}: {}{note}", r.name, r.value) });
                 }
-                for t in &e.tests {
-                    let err = t.error.as_ref().map_or_else(String::new, |e| format!(" - {e}"));
-                    l.push(format!("  {}: {}{err}", t.name, format!("{:?}", t.status).to_lowercase()));
-                }
+                lc::DiagLine::Cache(n) if !n.is_empty() => l.push(format!("Thumbnail cache: {n}")),
+                lc::DiagLine::Section(_) | lc::DiagLine::Cache(_) => {}
             }
-            None => l.push("ffmpeg: missing".into()),
         }
-        if let Some(m) = &self.media {
-            l.push(format!("Playing on: {}", if m.on_card { "graphics card" } else { "CPU" }));
-        }
-        if let Some(c) = &self.about.cache {
-            l.push(format!("Thumbnail cache: {} videos, {}", c.videos, lf::mb_str(c.bytes as f64)));
+        for t in self.enc.iter().flat_map(|e| &e.tests) {
+            let err = t.error.as_ref().map_or_else(String::new, |e| format!(" - {e}"));
+            l.push(format!("  {}: {}{err}", t.name, format!("{:?}", t.status).to_lowercase()));
         }
         l.join("\r\n")
     }
@@ -1345,9 +1362,6 @@ impl App {
             self.sheet_at = None;
             self.load_sheet();
         }
-        if due(self.enc_at) {
-            self.load_encoders();
-        }
         if due(self.upd_at) {
             self.check_update(false);
         }
@@ -1360,7 +1374,6 @@ impl App {
             self.about.copied,
             self.save_at,
             self.sheet_at,
-            self.enc_at,
             self.upd_at,
             self.hold.as_ref().map(|h| h.next),
             (self.step_q != 0 || self.scrub_next.is_some()).then(|| now + Duration::from_millis(5)),
@@ -1412,7 +1425,7 @@ impl App {
                     self.fresh.push((Fresh::Thumb(p), px));
                 }
             }
-            Msg::Sheet(p, t, px) if here(self, &p) => self.fresh.push((Fresh::Sheet(t), px)),
+            Msg::Sheet(p, Some((t, px))) if here(self, &p) => self.fresh.push((Fresh::Sheet(t), px)),
             Msg::Encoders(e) => (self.enc, self.enc_loading) = (Some(*e), false),
             Msg::Progress(clip::Progress::Bar(p)) => self.clip.pct = p,
             Msg::Progress(clip::Progress::Picked(h)) => {
@@ -1422,10 +1435,11 @@ impl App {
                 }
             }
             Msg::Exported(r) => self.exported(r),
+            Msg::Saved(from, to, r) => self.saved(&from, to, r),
             Msg::Update(r, manual) => self.updated(r, manual),
             Msg::Installed(Ok(())) => {
                 self.about.stat = ("Installing…".into(), "RadClip will restart".into());
-                self.reqs.push(Req::Quit);
+                self.reqs.push(Req::Close);
             }
             Msg::Installed(Err(e)) => {
                 (self.about.busy, self.about.installing) = (false, false);
@@ -1433,6 +1447,7 @@ impl App {
             }
             Msg::Cache(c) => self.about.cache = Some(c),
             Msg::Path(p) if !p.is_empty() => self.open_path(&p),
+            Msg::NewWindow(r) => self.fail(r),
             _ => {}
         }
     }
@@ -1459,5 +1474,5 @@ fn read_folder(dir: &std::path::Path, start: Option<&std::path::Path>) -> Result
         files.push(folder::item(p, &std::fs::metadata(p).map_err(|e| e.to_string())?));
     }
     let folder = dir.file_name().map_or_else(|| dir.to_string_lossy().into_owned(), |s| s.to_string_lossy().into_owned());
-    Ok(Target { folder, files: files.into_iter().map(pl_file).collect(), start })
+    Ok(Target { folder, files, start })
 }
