@@ -508,13 +508,6 @@ pub fn len_text(len: f64) -> String {
     if len < 60.0 { format!("{len:.1} s") } else { fmt3(len) }
 }
 
-/// A clip's length and the size an export is expected to come out at: "9.6 s · 8.2 MB", or
-/// "9.6 s · About 31.0 MB" for a GIF or with no max size, where it depends on the video.
-pub fn len_size_text(len: f64, p: &Plan) -> String {
-    let about = if p.mb > 0.0 && p.fmt != Format::Gif { "" } else { "About " };
-    format!("{} · {about}{}", len_text(len), mb_str(p.est))
-}
-
 /// The low quality warning, with the max size that would be enough: "Low quality at this size. 18 MB
 /// keeps 720p."
 pub fn low_text(mb: f64, h: u32) -> String {
@@ -852,9 +845,6 @@ mod tests {
         assert_eq!(labels, ["360p 30 fps", "480p 30 fps", "720p 30 fps", "720p 60 fps", "1080p 60 fps"]);
         assert_eq!(b.on, 3);
         assert_eq!(auto_bar(&base(), &plan(&base())), None);
-        let p = plan(&PlanIn { mb: 8., len: 9.6, ..base() });
-        assert_eq!(len_size_text(9.6, &p), format!("9.6 s · {}", mb_str(p.est)));
-        assert!(len_size_text(9.6, &plan(&base())).starts_with("9.6 s · About "));
         assert_eq!(export_error("cancelled"), None);
         assert_eq!(export_error("ffmpeg failed\n[h264_nvenc @ 0x1] No capable devices found\n").unwrap(), "No capable devices found");
         assert_eq!(export_error(&"x".repeat(200)).unwrap().chars().count(), 89);

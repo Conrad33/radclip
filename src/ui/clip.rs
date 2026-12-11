@@ -42,9 +42,7 @@ pub fn draw(ui: &mut Ui, app: &mut App) {
             left(&p, if done { "Done" } else { "Clip" }, rect(x, y, iw, 20.0), bold(15.0), INK);
             let rt = match &app.clip.last {
                 Some(l) if done => lf::mb_str(l.size as f64),
-                _ if busy || no_ff || app.gif_measuring() => lc::len_text(app.clip.e - app.clip.s),
-                // the size Auto expects, before exporting
-                _ => lc::len_size_text(app.clip.e - app.clip.s, &app.plan()),
+                _ => lc::len_text(app.clip.e - app.clip.s),
             };
             right(&p, &rt, rect(x, y, iw, 20.0), bold(13.0), SOFT);
             if !busy && !done && !no_ff {
