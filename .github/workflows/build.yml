@@ -224,7 +224,7 @@ jobs:
       - run: cargo test --locked -- --ignored export_ ffmpeg_
 
   # what a pull request changes in the interface: its screens (window::tests::ui_screens) drawn with
-  # main's code and the pull request's, one after the other on this machine, and compared (cargo xtask
+  # the pull request's code and main's, one after the other on this machine, and compared (cargo xtask
   # screens). The screens-comment job posts the ones that differ
   screens:
     if: github.event_name == 'pull_request'
@@ -267,6 +267,14 @@ jobs:
           $old = "$env:RUNNER_TEMP\screens\old"
           $new = "$env:RUNNER_TEMP\screens\new"
           $test = 'window::tests::ui_screens'
+          $env:RADCLIP_SCREENS = $new
+          cargo test --locked $test -- --ignored --exact
+          if ($LASTEXITCODE -ne 0) { throw "The pull request's code couldn't draw the screens" }
+          # main's build goes in the same folder, to use the same dependencies, and cargo takes the two
+          # for one crate: its files have to be newer than the pull request's build for cargo to see
+          # them as changed
+          Get-ChildItem base\src, base\build.rs, base\Cargo.toml -Recurse -File | ForEach-Object { $_.LastWriteTime = Get-Date }
+          Remove-Item -Recurse -Force $env:LOCALAPPDATA -EA 0
           # main before this test was added draws none; every screen is new then
           $env:RADCLIP_SCREENS = $old
           cargo test --locked --manifest-path base/Cargo.toml --target-dir target $test -- --ignored --exact
@@ -274,10 +282,6 @@ jobs:
             "::warning::Main's code couldn't draw the screens; they're all shown as new"
             Remove-Item -Recurse -Force $old -EA 0
           }
-          Remove-Item -Recurse -Force $env:LOCALAPPDATA -EA 0
-          $env:RADCLIP_SCREENS = $new
-          cargo test --locked $test -- --ignored --exact
-          if ($LASTEXITCODE -ne 0) { throw "The pull request's code couldn't draw the screens" }
           cargo xtask screens --old $old --new $new --out screens --old-commit $env:OLD_COMMIT --new-commit $env:NEW_COMMIT
           if ($LASTEXITCODE -ne 0) { throw "Comparing the screens failed" }
       - uses: actions/upload-artifact@v7
