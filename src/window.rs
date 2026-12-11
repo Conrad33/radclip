@@ -1455,6 +1455,129 @@ mod tests {
         shot(&mut app, &mut r, &mut u, f64::midpoint(c0, c1), "clip.png");
     }
 
+    /// Draws the app as the window does until `done` and nothing moves any more (egui asks for no
+    /// frame soon), then saves it as `<dir>/<name>.png`. The controls show, without the messages and
+    /// the play/pause flash the steps before left, so each screen looks the same every time.
+    fn screen(app: &mut App, r: &mut Renderer, u: &mut Ui, dir: &std::path::Path, name: &str, done: impl Fn(&App) -> bool) {
+        let (w, h) = r.size;
+        let t = Instant::now();
+        for n in 0.. {
+            let (now, _) = app.tick();
+            (app.win.idle, app.win.osd, app.win.flash, app.win.snack) = (false, None, None, None);
+            let f = now.frame.as_deref();
+            let at = f.map_or((0, 0, w, h), |f| fit_box(f64::from(f.shown.0), f64::from(f.shown.1), w, h));
+            r.blurred(f, at).unwrap();
+            r.draw(f, at).unwrap();
+            let blur = r.blur_view();
+            u.frame(app, &r.gpu.ctx, r.target().unwrap(), (w, h), 1.0, blur).unwrap();
+            let calm = u.wake.is_none_or(|at| at > Instant::now() + Duration::from_millis(200));
+            if n >= 3 && calm && app.fresh.is_empty() && done(app) {
+                break;
+            }
+            assert!(t.elapsed().as_secs() < 60, "timed out: {name}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        // SAFETY: a plain COM call.
+        let back: windows::Win32::Graphics::Direct3D11::ID3D11Texture2D = unsafe { r.swap.GetBuffer(0).unwrap() };
+        let data = r.read(&back, w, h).unwrap();
+        let path = dir.join(format!("{name}.png"));
+        std::fs::write(&path, png(&Pixels { w, h, data }).unwrap()).unwrap();
+        println!("wrote {}", path.display());
+    }
+
+    /// Draws the interface's screens, kept in test/screens like golden files so a pull request's diff
+    /// shows what it changes. Build draws them on every pull request and commits the ones that
+    /// differ (`cargo xtask screens`); drawn on a PC with a graphics card they come out a little
+    /// different, so the kept ones only come from Build. The real renderer and interface on a hidden
+    /// window, with the test videos (or a copy of them in RADCLIP_SCREENS_MEDIA, as Build makes with
+    /// fixed dates), thumbnailed with ffmpeg.exe from PATH. Not a check, so it only runs when asked:
+    ///
+    ///   $env:RADCLIP_SCREENS = "$env:TEMP\screens"
+    ///   cargo test window::tests::ui_screens -- --ignored --exact
+    ///
+    /// A new screen goes at the end, with a name of its own, and is drawn the same every time: no
+    /// clock, no tooltip, no text caret.
+    #[test]
+    #[ignore = "draws the interface's screens; needs RADCLIP_SCREENS"]
+    fn ui_screens() {
+        use crate::app::Open;
+        use crate::logic::range::Edge;
+        let dir = std::path::PathBuf::from(std::env::var_os("RADCLIP_SCREENS").expect("set RADCLIP_SCREENS to a folder"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let media = std::env::var("RADCLIP_SCREENS_MEDIA").unwrap_or_else(|_| format!("{}/test/media", env!("CARGO_MANIFEST_DIR")));
+        let (w, h) = (1280, 720);
+        // SAFETY: plain window and COM calls; the window is never shown.
+        let hwnd = unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            CreateWindowExW(WINDOW_EX_STYLE(0), w!("STATIC"), None, WS_POPUP, 0, 0, w as i32, h as i32, None, None, None, None).unwrap()
+        };
+        let gpu = Gpu::new().unwrap();
+        let e = Engine::new(|| {});
+        e.set_gpu(gpu.clone());
+        let mut app = App::new(e, Arc::new(|| {}));
+        app.set_volume(0.0, true);
+        // the same in every build: a pull request's number and commit would show as a change
+        app.build =
+            crate::about::BuildInfo { kind: crate::about::Kind::Release, pr: None, commit: None, run: None, run_id: None, ..app.build };
+        let mut r = Renderer::new(gpu, hwnd, (w, h)).unwrap();
+        let mut u = Ui::new(&r.gpu.dev, None).unwrap();
+        let mut shoot = |app: &mut App, u: &mut Ui, name: &str, done: &dyn Fn(&App) -> bool| screen(app, &mut r, u, &dir, name, done);
+
+        shoot(&mut app, &mut u, "empty", &|_| true);
+
+        // with Windows' separators, as the folder lists it, or Up next shows it twice
+        app.open_path(&std::path::Path::new(&media).join("alpha.mp4").to_string_lossy());
+        until(&mut app, "the video", |a| a.ready() && a.starting.is_none());
+        app.set_playing(false);
+        let at = (app.dur() / 2.0).min(1.0);
+        app.seek_to(at);
+        let still = move |a: &App| !a.engine.seeking() && a.engine.now().frame.is_some_and(|f| (f.pts - at).abs() < 0.1);
+        shoot(&mut app, &mut u, "player", &still);
+
+        app.show(Open::Side);
+        let thumbs = |a: &App| {
+            a.list.thumb_jobs == 0
+                && !a.list.visible.is_empty()
+                // each row on screen has its picture, or there's none to have (as run_thumbs sees it)
+                && a.list.visible.iter().all(|p| {
+                    a.list.thumbs.get(p).is_some_and(|t| !t.loading && (t.img.is_some() || t.bad || (t.known && t.path.is_none())))
+                })
+        };
+        shoot(&mut app, &mut u, "up-next", &|a| still(a) && thumbs(a));
+
+        app.show(Open::Settings);
+        shoot(&mut app, &mut u, "settings", &still);
+
+        app.show(Open::Info);
+        let info = |a: &App| (a.info.probe.is_some() || a.info.probe_err) && !a.info.counting;
+        shoot(&mut app, &mut u, "info", &|a| still(a) && info(a));
+
+        // a clip from a quarter to three quarters of the video
+        let (c0, c1) = (app.dur() / 4.0, app.dur() * 3.0 / 4.0);
+        for (t, edge) in [(c0, Edge::Start), (c1, Edge::End)] {
+            app.seek_to(t);
+            until(&mut app, "the clip's edge", |a| !a.engine.seeking());
+            app.act(keys::Action::ClipSet(edge), false);
+        }
+        app.seek_to(at);
+        shoot(&mut app, &mut u, "clip", &|a| still(a) && info(a) && a.enc.is_some());
+
+        app.show(Open::None);
+        let mid = (w as f32 / 2.0, h as f32 * 0.4);
+        u.pointer_moved(mid.0, mid.1);
+        u.button(mid.0, mid.1, egui::PointerButton::Secondary, true);
+        u.button(mid.0, mid.1, egui::PointerButton::Secondary, false);
+        shoot(&mut app, &mut u, "menu", &still);
+        u.close_menu();
+        u.pointer_gone();
+
+        app.show_about(true);
+        shoot(&mut app, &mut u, "about", &still);
+
+        app.show_diag(true);
+        shoot(&mut app, &mut u, "diagnostics", &|a| still(a) && a.list.thumb_jobs == 0 && a.enc.is_some() && a.about.cache.is_some());
+    }
+
     /// The window's own loop, on a hidden window: when egui asks to draw again later, it has to,
     /// even with the video paused and nothing else changing. A tooltip that waits is such a frame.
     /// The pointer moves are handed to the window's code, so the real pointer doesn't move.
