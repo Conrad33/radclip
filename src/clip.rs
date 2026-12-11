@@ -4,7 +4,7 @@
 //! The ffmpeg arguments are built by the plain functions at the bottom, which the tests check.
 
 use crate::{encoders, process};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use std::fmt::Write as _;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
@@ -15,7 +15,8 @@ use std::sync::{Arc, Mutex};
 /// Told how far an export is, 0 to 1.
 pub type OnProgress = Arc<dyn Fn(f64) + Send + Sync>;
 
-#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
+/// Kept in settings by its lowercase name.
+#[derive(Serialize, Clone, Copy, PartialEq, Eq, Debug)]
 #[serde(rename_all = "lowercase")]
 pub enum Format {
     H264,
@@ -58,8 +59,7 @@ impl Bar {
     }
 }
 
-#[derive(Deserialize, Clone, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug)]
 pub struct ClipOpts {
     pub path: String,
     pub start: f64,
@@ -76,14 +76,9 @@ pub struct ClipOpts {
     /// Upper limit for the video bitrate, so short clips aren't encoded far above the source's quality.
     pub max_video_kbps: Option<f64>,
     /// The user picked the GIF frame rate, so fitting the size only lowers the resolution.
-    #[serde(default)]
     pub fps_locked: bool,
     /// AAC bitrate for the (mixed) audio: 128, or 96 when the size limit is tight.
-    #[serde(default = "default_audio_kbps")]
     pub audio_kbps: f64,
-}
-fn default_audio_kbps() -> f64 {
-    128.0
 }
 
 impl ClipOpts {
@@ -92,7 +87,7 @@ impl ClipOpts {
     }
 }
 
-#[derive(Serialize, Clone)]
+#[derive(Clone)]
 pub struct ClipDone {
     pub path: String,
     pub size: u64,
@@ -327,8 +322,9 @@ impl ClipState {
     }
 
     fn export_gif(&self, app: &OnProgress, o: &ClipOpts, dur: f64, target: u64, part: &Path) -> Result<(), String> {
-        let mut h = o.height.unwrap_or(o.src_height.min(480)).max(64);
-        let mut fps = o.fps.unwrap_or(15.0).max(4.0);
+        // a GIF's options always have both (`export_opts`)
+        let (Some(mut h), Some(mut fps)) = (o.height, o.fps) else { return Err("No size or frame rate for the GIF".into()) };
+        (h, fps) = (h.max(64), fps.max(4.0));
         for attempt in 1..=6 {
             self.next_try(target > 0 && attempt < 6);
             self.run(app, gif_args(o, dur, h, fps, part), &Pass { gif: true, ..Pass::whole(dur) })?;
@@ -379,10 +375,7 @@ fn error_tail(stderr: &str) -> String {
 /// The lowest video bitrate ever used (kbps).
 const MIN_KBPS: f64 = 30.0;
 
-#[cfg(windows)]
 const NULL_DEVICE: &str = "NUL";
-#[cfg(not(windows))]
-const NULL_DEVICE: &str = "/dev/null";
 
 /// The stats files x264 and x265 leave in the working folder during a two-pass encode.
 const TWO_PASS_FILES: [&str; 6] =
@@ -582,19 +575,6 @@ mod tests {
 
     fn joined(a: &[String]) -> String {
         a.join(" ")
-    }
-
-    #[test]
-    fn options_parse_from_the_pages_json() {
-        let o: ClipOpts = serde_json::from_value(serde_json::json!({
-            "path": "a.mp4", "start": 1.5, "end": 4.0, "maxMb": 8, "format": "hevc", "height": 720, "fps": null,
-            "audio": [0, 1], "srcHeight": 1080, "maxVideoKbps": 9000
-        }))
-        .unwrap();
-        assert_eq!(o.format, Format::Hevc);
-        assert_eq!(o.height, Some(720));
-        assert!(!o.fps_locked);
-        assert!((o.audio_kbps - 128.0).abs() < f64::EPSILON);
     }
 
     #[test]

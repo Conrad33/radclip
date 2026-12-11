@@ -6,7 +6,6 @@
 //! Everything is sent with Windows' own curl.exe, like the updater, so the app carries no TLS code.
 //! The user's profile folder and the open video's path are taken out of reports before they leave.
 
-use serde::Serialize;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -16,8 +15,7 @@ use std::sync::{Arc, Mutex, Once};
 const DSN: &str = "https://9b670acb63a8b0cb33825072ce34abea@o4512562607161344.ingest.us.sentry.io/4512562620989440";
 
 /// The user's answer about sending crash reports.
-#[derive(Serialize, Clone, Copy, Debug, PartialEq)]
-#[serde(rename_all = "lowercase")]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Consent {
     /// not asked yet
     Ask,
@@ -32,7 +30,7 @@ static VIDEO: Mutex<Option<String>> = Mutex::new(None);
 
 /// Where the answer is kept.
 fn consent_path() -> PathBuf {
-    std::env::var_os("LOCALAPPDATA").map_or_else(std::env::temp_dir, PathBuf::from).join("RadClip").join("crash-reports.txt")
+    crate::settings::dir().join("crash-reports.txt")
 }
 
 pub fn read_consent(path: &Path) -> Consent {

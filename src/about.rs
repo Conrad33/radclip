@@ -3,10 +3,8 @@
 //! (its commit and run). A build on a PC sets none of them and counts as a development build.
 
 use crate::update::REPO;
-use serde::Serialize;
 
-#[derive(Serialize, Debug, PartialEq, Clone, Copy)]
-#[serde(rename_all = "lowercase")]
+#[derive(Debug, PartialEq, Clone, Copy)]
 pub enum Kind {
     Release,
     Pr,
@@ -14,7 +12,7 @@ pub enum Kind {
     Dev,
 }
 
-#[derive(Serialize, Debug, PartialEq, Clone)]
+#[derive(Debug, PartialEq, Clone)]
 pub struct BuildInfo {
     pub version: &'static str,
     pub kind: Kind,

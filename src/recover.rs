@@ -26,8 +26,7 @@ pub struct Resume {
 }
 
 /// Why the app restarted, for the notice.
-#[derive(Serialize, Clone, Copy, Debug, PartialEq)]
-#[serde(rename_all = "lowercase")]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Cause {
     Crash,
     Hang,
@@ -88,7 +87,7 @@ impl Relaunch {
 }
 
 /// What a start picks up: where to pick up and why, after a recovery.
-#[derive(Serialize, Debug, PartialEq, Default)]
+#[derive(Debug, PartialEq, Default)]
 pub struct Recovery {
     pub resume: Option<Resume>,
     pub cause: Option<Cause>,
@@ -221,7 +220,7 @@ fn clock(t: f64) -> String {
 
 /// The folder with the crash log and the crash dumps.
 pub fn crash_dir() -> PathBuf {
-    std::env::var_os("LOCALAPPDATA").map_or_else(std::env::temp_dir, PathBuf::from).join("RadClip").join("crashes")
+    crate::settings::dir().join("crashes")
 }
 
 /// The crash log.
@@ -279,18 +278,9 @@ fn prune_dumps(dir: &Path) {
 
 /// The local time, as the log shows it.
 fn now() -> String {
-    #[cfg(windows)]
-    {
-        // SAFETY: GetLocalTime only fills the struct it's given.
-        let t = unsafe {
-            let mut t = std::mem::zeroed();
-            windows_sys::Win32::System::SystemInformation::GetLocalTime(&raw mut t);
-            t
-        };
-        format!("{}-{:02}-{:02} {:02}:{:02}:{:02}", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond)
-    }
-    #[cfg(not(windows))]
-    String::new()
+    // SAFETY: GetLocalTime only fills in the time it returns.
+    let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
+    format!("{}-{:02}-{:02} {:02}:{:02}:{:02}", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond)
 }
 
 /// Opens the crash folder in File Explorer.
@@ -304,21 +294,15 @@ pub fn open_folder() -> Result<(), String> {
 
 /// Waits (up to 10 s) for the app that restarted this one to exit, so this one can take over.
 pub fn wait_for(pid: u32) {
-    #[cfg(windows)]
-    {
-        use windows_sys::Win32::Foundation::CloseHandle;
-        use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject};
-        // SAFETY: plain Win32 calls; the handle is closed before returning.
-        unsafe {
-            let h = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid);
-            if !h.is_null() {
-                WaitForSingleObject(h, 10_000);
-                CloseHandle(h);
-            }
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject};
+    // SAFETY: plain Win32 calls; the handle is closed before returning.
+    unsafe {
+        if let Ok(h) = OpenProcess(PROCESS_SYNCHRONIZE, false, pid) {
+            WaitForSingleObject(h, 10_000);
+            let _ = CloseHandle(h);
         }
     }
-    #[cfg(not(windows))]
-    let _ = pid;
 }
 
 /* ---------- noticing a failure ---------- */
