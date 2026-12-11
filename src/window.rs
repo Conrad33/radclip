@@ -903,7 +903,18 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
                 return done;
             }
             WM_ACTIVATE if (w.0 & 0xffff) as u32 != WA_INACTIVE => mark_used(hwnd),
-            WM_KILLFOCUS | WM_CAPTURECHANGED if msg == WM_KILLFOCUS => {
+            // another window took the mouse with the button still down (mid-drag): the drag ends
+            // there, as if the button came up
+            WM_CAPTURECHANGED if l.0 != hwnd.0 as isize && down_(VK_LBUTTON) => {
+                with(|h| {
+                    if let (Some(u), Some(m)) = (&mut h.ui, h.mouse) {
+                        u.button(m.0, m.1, egui::PointerButton::Primary, false);
+                    }
+                    h.app.hold_end();
+                    h.app.dirty = true;
+                });
+            }
+            WM_KILLFOCUS => {
                 with(|h| {
                     h.app.win.drag = None;
                     h.app.hold_end();
@@ -1034,7 +1045,7 @@ fn request(hwnd: HWND, r: Req) {
             Req::SaveClip { from, to, gif } => {
                 let kind = if gif { (w!("GIF"), w!("*.gif"), w!("gif")) } else { (w!("MP4 video"), w!("*.mp4"), w!("mp4")) };
                 if let Some(p) = save(hwnd, w!("Save clip"), &to, kind) {
-                    with(|h| h.app.clip_saved(&from, p));
+                    with(|h| h.app.clip_saved(from, p));
                 }
             }
             Req::SaveFrame { to } => {

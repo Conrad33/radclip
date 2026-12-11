@@ -4,7 +4,7 @@
 
 use crate::stretch::{Sample, Stretch};
 use std::collections::VecDeque;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{CloseHandle, HANDLE};
 use windows::Win32::Media::Audio::*;
@@ -87,13 +87,19 @@ impl Mix {
     }
 }
 
+/// The mix, and a signal for the audio thread when something changes while it isn't playing.
+struct Shared {
+    mix: Mutex<Mix>,
+    changed: Condvar,
+}
+
 #[derive(Clone)]
-pub struct Audio(Arc<Mutex<Mix>>);
+pub struct Audio(Arc<Shared>);
 
 impl Audio {
     pub fn start() -> Audio {
         let clock = Clock { t: 0.0, at: Instant::now(), running: false };
-        let a = Audio(Arc::new(Mutex::new(Mix {
+        let a = Audio::new(Mix {
             tracks: vec![],
             on: vec![],
             pos: 0,
@@ -105,14 +111,23 @@ impl Audio {
             volume: 1.0,
             clock,
             quit: false,
-        })));
+        });
         let b = a.clone();
         let _ = std::thread::Builder::new().name("audio".into()).spawn(move || b.run());
         a
     }
 
+    fn new(mix: Mix) -> Audio {
+        Audio(Arc::new(Shared { mix: Mutex::new(mix), changed: Condvar::new() }))
+    }
+
     fn lock(&self) -> MutexGuard<'_, Mix> {
-        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+        self.0.mix.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Wakes the audio thread, which may be waiting for something to play.
+    fn changed(&self) {
+        self.0.changed.notify_all();
     }
 
     /// Empties the buffers for playing from t, held until `release`.
@@ -125,6 +140,8 @@ impl Audio {
         m.eof = false;
         m.hold = true;
         m.set_clock(t, false);
+        drop(m);
+        self.changed();
     }
 
     /// Decoded sound for a track starting at sample number `at`. Gaps become silence; anything before
@@ -142,6 +159,8 @@ impl Audio {
         let skip = if gap < -slack { (-gap).min(s.len() as i64) as usize } else { 0 };
         t.buf.extend(&s[skip..]);
         t.end += (s.len() - skip) as i64;
+        drop(m);
+        self.changed();
     }
 
     /// Fills a track with silence up to t: the file has no sound for it there.
@@ -156,6 +175,7 @@ impl Audio {
 
     pub fn set_eof(&self) {
         self.lock().eof = true;
+        self.changed();
     }
 
     /// Pauses the clock and sound while there's no frame to show, or lets them go on.
@@ -166,6 +186,8 @@ impl Audio {
             let t = m.now();
             m.set_clock(t, false);
         }
+        drop(m);
+        self.changed();
     }
 
     pub fn set_playing(&self, on: bool) {
@@ -175,6 +197,8 @@ impl Audio {
             let t = m.now();
             m.set_clock(t, false);
         }
+        drop(m);
+        self.changed();
     }
 
     pub fn set_rate(&self, r: f64) {
@@ -201,6 +225,7 @@ impl Audio {
 
     pub fn quit(&self) {
         self.lock().quit = true;
+        self.changed();
     }
 
     fn run(&self) {
@@ -280,7 +305,11 @@ impl Audio {
             let mut gain = 0.0f32;
             let mut checked = Instant::now();
             loop {
-                WaitForSingleObject(event.0, if started { 100 } else { 5 });
+                // playing, the device asks for more; otherwise a change does (or the time to check the
+                // device again)
+                if started {
+                    WaitForSingleObject(event.0, 100);
+                }
                 if checked.elapsed() > Duration::from_secs(1) {
                     checked = Instant::now();
                     // the default device changed: start over on the new one
@@ -317,6 +346,8 @@ impl Audio {
                         started = false;
                         let t = m.now();
                         m.set_clock(t, false);
+                    } else {
+                        drop(self.0.changed.wait_timeout(m, Duration::from_millis(250)));
                     }
                     continue;
                 }
@@ -394,7 +425,7 @@ mod tests {
 
     fn mix(n: usize) -> Audio {
         let clock = Clock { t: 0.0, at: Instant::now(), running: false };
-        let a = Audio(Arc::new(Mutex::new(Mix {
+        let a = Audio::new(Mix {
             tracks: vec![],
             on: vec![],
             pos: 0,
@@ -406,7 +437,7 @@ mod tests {
             volume: 1.0,
             clock,
             quit: false,
-        })));
+        });
         a.seek(1.0, n);
         a
     }
