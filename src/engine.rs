@@ -997,7 +997,7 @@ mod tests {
 
     #[test]
     fn a_file_that_is_not_a_video_is_an_error() {
-        let p = std::env::temp_dir().join("radclip-test-bad.mp4");
+        let p = std::env::temp_dir().join("radplayer-test-bad.mp4");
         std::fs::write(&p, b"not a video").unwrap();
         let e = Engine::new(|| {});
         e.set_gpu(Gpu::new().unwrap());

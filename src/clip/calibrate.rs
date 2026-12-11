@@ -77,7 +77,7 @@ fn vmaf(o: &ClipOpts, dur: f64, src: (u32, f64), export: &Path, dir: &Path) -> R
     vmaf_mean(&text).ok_or_else(|| "Couldn't read the VMAF score".into())
 }
 
-/// The clips in a folder: the video files RadClip reads, by name.
+/// The clips in a folder: the video files RadPlayer reads, by name.
 fn clips(dir: &Path) -> Vec<PathBuf> {
     let video = |p: &Path| {
         p.extension().is_some_and(|e| ["mp4", "mkv", "mov", "webm", "avi", "ts"].contains(&e.to_string_lossy().to_lowercase().as_str()))
@@ -98,7 +98,7 @@ fn list(name: &str, all: &[f64]) -> Vec<f64> {
 
 /// The formats asked for: H.264, HEVC and AV1 when none are, and GIF only when asked for.
 fn formats() -> Vec<Format> {
-    let s = std::env::var("RADCLIP_CALIBRATE_FORMATS").unwrap_or_default();
+    let s = std::env::var("RADPLAYER_CALIBRATE_FORMATS").unwrap_or_default();
     if s.trim().is_empty() {
         return vec![Format::H264, Format::Hevc, Format::Av1];
     }
@@ -108,19 +108,19 @@ fn formats() -> Vec<Format> {
         .collect()
 }
 
-/// Exports and scores every clip in `RADCLIP_CALIBRATE_CLIPS` at every format, frame rate, resolution
-/// and bitrate. `RADCLIP_CALIBRATE_FORMATS` (h264,hevc,av1), `RADCLIP_CALIBRATE_KBPS` and
-/// `RADCLIP_CALIBRATE_HEIGHTS` (lists), and `RADCLIP_CALIBRATE_SOURCE_FPS_ONLY` (set to anything)
+/// Exports and scores every clip in `RADPLAYER_CALIBRATE_CLIPS` at every format, frame rate, resolution
+/// and bitrate. `RADPLAYER_CALIBRATE_FORMATS` (h264,hevc,av1), `RADPLAYER_CALIBRATE_KBPS` and
+/// `RADPLAYER_CALIBRATE_HEIGHTS` (lists), and `RADPLAYER_CALIBRATE_SOURCE_FPS_ONLY` (set to anything)
 /// narrow it down.
 #[test]
 #[ignore = "exports and scores clips for hours: run it with cargo xtask calibrate-auto"]
 fn calibrate_auto() {
-    let dir = PathBuf::from(std::env::var("RADCLIP_CALIBRATE_CLIPS").expect("set RADCLIP_CALIBRATE_CLIPS to a folder of clips"));
+    let dir = PathBuf::from(std::env::var("RADPLAYER_CALIBRATE_CLIPS").expect("set RADPLAYER_CALIBRATE_CLIPS to a folder of clips"));
     let clips = clips(&dir);
     assert!(!clips.is_empty(), "no videos in {}", dir.display());
-    let sweep: Vec<f64> = list("RADCLIP_CALIBRATE_KBPS", &SWEEP);
-    let heights = list("RADCLIP_CALIBRATE_HEIGHTS", &[]);
-    let source_fps_only = std::env::var_os("RADCLIP_CALIBRATE_SOURCE_FPS_ONLY").is_some();
+    let sweep: Vec<f64> = list("RADPLAYER_CALIBRATE_KBPS", &SWEEP);
+    let heights = list("RADPLAYER_CALIBRATE_HEIGHTS", &[]);
+    let source_fps_only = std::env::var_os("RADPLAYER_CALIBRATE_SOURCE_FPS_ONLY").is_some();
     let fmts = formats();
     let work = clip_dir().join(format!("calibrate-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&work);
@@ -204,7 +204,7 @@ fn gifs(
     let mut out = vec![];
     let hs = [480, 360, 240].into_iter().filter(|h| *h <= src_h && (heights.is_empty() || heights.contains(&f64::from(*h))));
     for h in hs {
-        for f in list("RADCLIP_CALIBRATE_GIF_FPS", &GIF_FPS) {
+        for f in list("RADPLAYER_CALIBRATE_GIF_FPS", &GIF_FPS) {
             let o = ClipOpts {
                 path: path.to_string_lossy().into_owned(),
                 start: 0.0,
@@ -232,10 +232,10 @@ fn gifs(
     out
 }
 
-/// The GIF as lossless H.264 (4:4:4), made by the ffmpeg in `RADCLIP_CALIBRATE_GIF_FFMPEG`, for an
+/// The GIF as lossless H.264 (4:4:4), made by the ffmpeg in `RADPLAYER_CALIBRATE_GIF_FFMPEG`, for an
 /// ffmpeg with libvmaf that can't read GIFs; the GIF itself when it isn't set.
 fn lossless(gif: &Path, work: &Path) -> PathBuf {
-    let Some(ff) = std::env::var_os("RADCLIP_CALIBRATE_GIF_FFMPEG") else { return gif.to_path_buf() };
+    let Some(ff) = std::env::var_os("RADPLAYER_CALIBRATE_GIF_FFMPEG") else { return gif.to_path_buf() };
     let out = work.join("clip.mkv");
     let a = ["-hide_banner", "-nostdin", "-y", "-loglevel", "error", "-i"];
     let st = std::process::Command::new(ff)

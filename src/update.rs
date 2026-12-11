@@ -12,6 +12,9 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
 pub const REPO: &str = "Conrad33/radclip";
+/// The names the repository may have, to download from: it can be renamed to radplayer, and GitHub
+/// then sends the old address on to the new one.
+const REPOS: [&str; 2] = [REPO, "Conrad33/radplayer"];
 const PUBKEY: [u8; 32] = [
     0xa8, 0x7e, 0xfd, 0x11, 0xcd, 0x87, 0x2a, 0x59, 0xcc, 0xb2, 0xb5, 0xe0, 0xb3, 0xbe, 0x13, 0xf7, 0x0d, 0xb0, 0xbe, 0x2b, 0x6c, 0xa1,
     0x05, 0x50, 0x45, 0x16, 0x67, 0x1e, 0x28, 0x33, 0x33, 0xa4,
@@ -28,7 +31,7 @@ pub struct UpdateInfo {
 pub fn curl() -> Command {
     let mut c = Command::new("curl.exe");
     process::no_window(&mut c);
-    c.args(["-fsSL", "--retry", "2", "-H", "User-Agent: RadClip"]);
+    c.args(["-fsSL", "--retry", "2", "-H", "User-Agent: RadPlayer"]);
     c.stdin(Stdio::null()).stderr(Stdio::piped());
     c
 }
@@ -92,13 +95,13 @@ fn verify_with(public_key: &[u8; 32], data: &[u8], sig: &[u8]) -> Result<(), Str
 }
 
 fn update_dir() -> PathBuf {
-    std::env::temp_dir().join("RadClip Update")
+    std::env::temp_dir().join("RadPlayer Update")
 }
 
 /// Download the installer and its signature, check the signature, then start the installer silently.
 /// The installer closes the app, installs, and starts the new version.
 pub fn install(info: &UpdateInfo) -> Result<(), String> {
-    if !info.installer_url.starts_with(&format!("https://github.com/{REPO}/releases/download/")) {
+    if !REPOS.iter().any(|r| info.installer_url.starts_with(&format!("https://github.com/{r}/releases/download/"))) {
         return Err("Unexpected download address".into());
     }
     // the version names the saved installer, so it can't be allowed to point anywhere else
@@ -111,7 +114,7 @@ pub fn install(info: &UpdateInfo) -> Result<(), String> {
     let data = fetch(&info.installer_url, "application/octet-stream", "600")?;
     let sig = fetch(&info.sig_url, "application/octet-stream", "60")?;
     verify(&data, &sig)?;
-    let path = dir.join(format!("RadClip-Setup-{}.exe", info.version));
+    let path = dir.join(format!("RadPlayer-Setup-{}.exe", info.version));
     std::fs::write(&path, &data).map_err(|e| e.to_string())?;
     let mut c = Command::new(&path);
     c.args(["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
@@ -142,20 +145,20 @@ mod tests {
 
     #[test]
     fn from_release_picks_the_signed_setup() {
-        let j = release("v1.2.0", &["RadClip-1.2.0.zip", "RadClip-Setup-1.2.0.exe", "RadClip-Setup-1.2.0.exe.sig"]);
+        let j = release("v1.2.0", &["RadPlayer-1.2.0.zip", "RadPlayer-Setup-1.2.0.exe", "RadPlayer-Setup-1.2.0.exe.sig"]);
         let u = from_release(&j, "1.1.0").unwrap();
         assert_eq!(u.version, "1.2.0");
         assert_eq!(u.notes, "What's new");
-        assert!(u.installer_url.ends_with("/RadClip-Setup-1.2.0.exe"));
-        assert!(u.sig_url.ends_with("/RadClip-Setup-1.2.0.exe.sig"));
+        assert!(u.installer_url.ends_with("/RadPlayer-Setup-1.2.0.exe"));
+        assert!(u.sig_url.ends_with("/RadPlayer-Setup-1.2.0.exe.sig"));
     }
 
     #[test]
     fn from_release_ignores_old_or_unsigned_releases() {
-        let signed = ["RadClip-Setup-1.2.0.exe", "RadClip-Setup-1.2.0.exe.sig"];
+        let signed = ["RadPlayer-Setup-1.2.0.exe", "RadPlayer-Setup-1.2.0.exe.sig"];
         assert!(from_release(&release("v1.2.0", &signed), "1.2.0").is_none());
-        assert!(from_release(&release("v1.2.0", &["RadClip-Setup-1.2.0.exe"]), "1.0.0").is_none());
-        assert!(from_release(&release("v1.2.0", &["RadClip-1.2.0.zip"]), "1.0.0").is_none());
+        assert!(from_release(&release("v1.2.0", &["RadPlayer-Setup-1.2.0.exe"]), "1.0.0").is_none());
+        assert!(from_release(&release("v1.2.0", &["RadPlayer-1.2.0.zip"]), "1.0.0").is_none());
         assert!(from_release(&json!({}), "1.0.0").is_none());
     }
 
@@ -204,10 +207,15 @@ mod tests {
             installer_url: url.into(),
             sig_url: String::new(),
         };
-        let ok_url = format!("https://github.com/{REPO}/releases/download/v1/RadClip-Setup-1.exe");
-        assert_eq!(install(&info("https://example.com/RadClip-Setup.exe", "1.0")), Err("Unexpected download address".into()));
+        let ok_url = format!("https://github.com/{REPO}/releases/download/v1/RadPlayer-Setup-1.exe");
+        assert_eq!(install(&info("https://example.com/RadPlayer-Setup.exe", "1.0")), Err("Unexpected download address".into()));
         assert_eq!(install(&info(&ok_url, r"..\..\evil")), Err("Unexpected version".into()));
         assert_eq!(install(&info(&ok_url, "1.0/../../evil")), Err("Unexpected version".into()));
         assert_eq!(install(&info(&ok_url, "")), Err("Unexpected version".into()));
+        // the repository under its new name passes the address check, and only that name
+        let renamed = "https://github.com/Conrad33/radplayer/releases/download/v1/RadPlayer-Setup-1.exe";
+        assert_eq!(install(&info(renamed, "")), Err("Unexpected version".into()));
+        let other = "https://github.com/Conrad33/radplayer-x/releases/download/v1/RadPlayer-Setup-1.exe";
+        assert_eq!(install(&info(other, "1.0")), Err("Unexpected download address".into()));
     }
 }

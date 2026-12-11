@@ -52,7 +52,7 @@ mod tests {
 
     #[test]
     fn videos_lists_only_video_files() {
-        let dir = std::env::temp_dir().join(format!("radclip-folder-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("radplayer-folder-test-{}", std::process::id()));
         std::fs::create_dir_all(dir.join("sub.mp4")).unwrap();
         std::fs::write(dir.join("a.mp4"), b"1234").unwrap();
         std::fs::write(dir.join("b.txt"), b"x").unwrap();

@@ -1,6 +1,7 @@
-//! Installs RadClip with the given installer and checks it, then updates it the way the updater does
-//! and uninstalls it. For CI's Build workflow, on a clean machine: it really installs RadClip for the
-//! current user, so don't run it on your own PC.
+//! Installs RadPlayer with the given installer and checks it, then updates it the way the updater does
+//! and uninstalls it. For CI's Build workflow, on a clean machine: it really installs RadPlayer for the
+//! current user, so don't run it on your own PC. With `--from`, an installer from when the app was
+//! called RadClip, it installs that first and checks the update moves everything to the new name.
 
 use crate::Args;
 use crate::win::{processes, reg_has, reg_key, reg_subkeys, reg_text};
@@ -45,15 +46,19 @@ fn env_dir(var: &str) -> PathBuf {
 
 pub fn run(a: &Args) -> Result<(), String> {
     let installer = Path::new(a.first().ok_or("give the installer")?);
-    let app = env_dir("LOCALAPPDATA").join(r"Programs\RadClip");
-    let exe = app.join("RadClip.exe");
-    let data = env_dir("LOCALAPPDATA").join("RadClip");
-    let shortcut = env_dir("APPDATA").join(r"Microsoft\Windows\Start Menu\Programs\RadClip.lnk");
+    let from = a.get("from").map(Path::new);
+    // an update keeps the folder RadClip was installed in
+    let app = env_dir("LOCALAPPDATA").join(if from.is_some() { r"Programs\RadClip" } else { r"Programs\RadPlayer" });
+    let exe = app.join("RadPlayer.exe");
+    let data = env_dir("LOCALAPPDATA").join("RadPlayer");
+    let programs = env_dir("APPDATA").join(r"Microsoft\Windows\Start Menu\Programs");
+    let shortcut = programs.join("RadPlayer.lnk");
+    // the installer's id is still RadClip's, so updates replace that install
     let uninstall_key = format!(r"{UNINSTALL}\RadClip_is1");
     let mut c = Checks(0);
 
-    // waits for the installer alone, not the RadClip it starts
-    let install = |c: &mut Checks, what: &str| {
+    // waits for the installer alone, not the app it starts
+    let run_installer = |c: &mut Checks, installer: &Path, what: &str| {
         let code = Command::new(installer).args(SILENT).spawn().ok().and_then(|mut p| {
             let t = Instant::now();
             loop {
@@ -70,10 +75,47 @@ pub fn run(a: &Args) -> Result<(), String> {
         c.check(&format!("{what} exits with 0 (got {:?})", code.flatten()), code == Some(Some(0)));
     };
 
+    let install = |c: &mut Checks, what: &str| run_installer(c, installer, what);
+
+    let old_data = env_dir("LOCALAPPDATA").join("RadClip");
+    let mut old_running = Vec::new();
+    if let Some(old) = from {
+        println!("=== install RadClip, from before the rename");
+        // what an earlier run left (crash logs) would stop the folder being moved
+        let _ = std::fs::remove_dir_all(&data);
+        run_installer(&mut c, old, "RadClip's install");
+        let old_exe = app.join("RadClip.exe");
+        c.check("RadClip is running", wait_until(20, || !processes(&old_exe).is_empty()));
+        sleep(Duration::from_secs(3));
+        old_running = processes(&old_exe);
+        std::fs::create_dir_all(&old_data).map_err(|e| e.to_string())?;
+        std::fs::write(old_data.join("settings.json"), r#"{"renameTest":1}"#).map_err(|e| e.to_string())?;
+    }
+
     println!("=== install");
     install(&mut c, "install");
+    if from.is_some() {
+        println!("=== what RadClip had is RadPlayer's");
+        c.check("RadClip was closed", wait_until(20, || old_running.iter().all(|p| p.exited())));
+        c.check("RadClip.exe is gone", !app.join("RadClip.exe").exists());
+        c.check("RadClip's shortcut is gone", !programs.join("RadClip.lnk").exists());
+        c.check("RadClip.Video is gone", !reg_key(r"Software\Classes\RadClip.Video"));
+        c.check(r"Applications\RadClip.exe is gone", !reg_key(r"Software\Classes\Applications\RadClip.exe"));
+        c.check("RadClip is out of Default apps", reg_text(r"Software\RegisteredApplications", Some("RadClip")).is_none());
+        c.check(r"Software\RadClip is gone", !reg_key(r"Software\RadClip"));
+        for e in EXTS {
+            c.check(
+                &format!("RadClip is out of .{e}'s Open with list"),
+                !reg_has(&format!(r"Software\Classes\.{e}\OpenWithProgids"), "RadClip.Video"),
+            );
+        }
+        // moved by RadPlayer as it starts
+        let moved = || std::fs::read_to_string(data.join("settings.json")).is_ok_and(|t| t.contains("renameTest"));
+        c.check("RadClip's settings are in the RadPlayer folder", wait_until(20, moved));
+        c.check("the RadClip folder is gone", !old_data.exists());
+    }
     for f in [
-        "RadClip.exe",
+        "RadPlayer.exe",
         "radclip-av.dll",
         "ffmpeg.exe",
         "LICENSE.txt",
@@ -85,35 +127,35 @@ pub fn run(a: &Args) -> Result<(), String> {
         c.check(&format!("installed {f}"), app.join(f).exists());
     }
     c.check("Start menu shortcut", shortcut.exists());
-    c.check("in Apps (uninstall entry)", reg_text(&uninstall_key, Some("DisplayName")).as_deref() == Some("RadClip"));
+    c.check("in Apps (uninstall entry)", reg_text(&uninstall_key, Some("DisplayName")).as_deref() == Some("RadPlayer"));
     let open = format!("\"{}\" \"%1\"", exe.display());
-    c.check("opens videos with RadClip", reg_text(r"Software\Classes\RadClip.Video\shell\open\command", None) == Some(open));
+    c.check("opens videos with RadPlayer", reg_text(r"Software\Classes\RadPlayer.Video\shell\open\command", None) == Some(open));
     c.check(
         "in Default apps",
-        reg_text(r"Software\RegisteredApplications", Some("RadClip")).as_deref() == Some(r"Software\RadClip\Capabilities"),
+        reg_text(r"Software\RegisteredApplications", Some("RadPlayer")).as_deref() == Some(r"Software\RadPlayer\Capabilities"),
     );
     for e in EXTS {
-        c.check(&format!("in .{e}'s Open with list"), reg_has(&format!(r"Software\Classes\.{e}\OpenWithProgids"), "RadClip.Video"));
+        c.check(&format!("in .{e}'s Open with list"), reg_has(&format!(r"Software\Classes\.{e}\OpenWithProgids"), "RadPlayer.Video"));
         c.check(
             &format!(".{e} in Default apps"),
-            reg_text(r"Software\RadClip\Capabilities\FileAssociations", Some(&format!(".{e}"))).as_deref() == Some("RadClip.Video"),
+            reg_text(r"Software\RadPlayer\Capabilities\FileAssociations", Some(&format!(".{e}"))).as_deref() == Some("RadPlayer.Video"),
         );
     }
     let ffmpeg = Command::new(app.join("ffmpeg.exe")).args(["-hide_banner", "-version"]).output();
     c.check("the installed ffmpeg runs", ffmpeg.is_ok_and(|o| o.status.success()));
 
-    println!("=== RadClip starts after installing");
-    c.check("RadClip is running", wait_until(20, || !processes(&exe).is_empty()));
+    println!("=== RadPlayer starts after installing");
+    c.check("RadPlayer is running", wait_until(20, || !processes(&exe).is_empty()));
     sleep(Duration::from_secs(3));
     let first = processes(&exe);
     c.check("and still running 3 s later", first.len() == 1);
 
     println!("=== update over the running app, as the updater does");
     install(&mut c, "update");
-    c.check("the old RadClip was closed", wait_until(20, || first.iter().all(|p| p.exited())));
+    c.check("the old RadPlayer was closed", wait_until(20, || first.iter().all(|p| p.exited())));
     let old: Vec<u32> = first.iter().map(|p| p.id).collect();
-    c.check("the new RadClip is running", wait_until(20, || processes(&exe).iter().any(|p| !old.contains(&p.id))));
-    let entries = reg_subkeys(UNINSTALL).iter().filter(|k| k.starts_with("RadClip")).count();
+    c.check("the new RadPlayer is running", wait_until(20, || processes(&exe).iter().any(|p| !old.contains(&p.id))));
+    let entries = reg_subkeys(UNINSTALL).iter().filter(|k| k.starts_with("RadClip") || k.starts_with("RadPlayer")).count();
     c.check("still one uninstall entry", entries == 1);
 
     println!("=== uninstall");
@@ -121,7 +163,7 @@ pub fn run(a: &Args) -> Result<(), String> {
         p.kill();
     }
     wait_until(20, || processes(&exe).is_empty());
-    // what RadClip leaves in its data folder: settings and thumbnails go, crash logs stay
+    // what RadPlayer leaves in its data folder: settings and thumbnails go, crash logs stay
     for (dir, file, text) in [("", "settings.json", "{}"), ("thumbs", "a.jpg", "x"), ("crashes", "a.txt", "x")] {
         std::fs::create_dir_all(data.join(dir)).map_err(|e| e.to_string())?;
         std::fs::write(data.join(dir).join(file), text).map_err(|e| e.to_string())?;
@@ -131,12 +173,12 @@ pub fn run(a: &Args) -> Result<(), String> {
     c.check("the install folder is gone", wait_until(60, || !app.exists()));
     c.check("the uninstall entry is gone", wait_until(30, || !reg_key(&uninstall_key)));
     c.check("the shortcut is gone", !shortcut.exists());
-    c.check("RadClip.Video is gone", !reg_key(r"Software\Classes\RadClip.Video"));
-    c.check(r"Applications\RadClip.exe is gone", !reg_key(r"Software\Classes\Applications\RadClip.exe"));
-    c.check("out of Default apps", reg_text(r"Software\RegisteredApplications", Some("RadClip")).is_none());
-    c.check(r"Software\RadClip is gone", !reg_key(r"Software\RadClip"));
+    c.check("RadPlayer.Video is gone", !reg_key(r"Software\Classes\RadPlayer.Video"));
+    c.check(r"Applications\RadPlayer.exe is gone", !reg_key(r"Software\Classes\Applications\RadPlayer.exe"));
+    c.check("out of Default apps", reg_text(r"Software\RegisteredApplications", Some("RadPlayer")).is_none());
+    c.check(r"Software\RadPlayer is gone", !reg_key(r"Software\RadPlayer"));
     for e in EXTS {
-        c.check(&format!("out of .{e}'s Open with list"), !reg_has(&format!(r"Software\Classes\.{e}\OpenWithProgids"), "RadClip.Video"));
+        c.check(&format!("out of .{e}'s Open with list"), !reg_has(&format!(r"Software\Classes\.{e}\OpenWithProgids"), "RadPlayer.Video"));
     }
     c.check("settings deleted", !data.join("settings.json").exists());
     c.check("thumbnails deleted", !data.join("thumbs").exists());

@@ -1,5 +1,5 @@
-; RadClip's installer (Inno Setup 6.6 or later). One click: it installs for this user, without admin
-; rights, then starts RadClip. The updater runs it with /VERYSILENT, and RadClip starts the same way.
+; RadPlayer's installer (Inno Setup 6.6 or later). One click: it installs for this user, without admin
+; rights, then starts RadPlayer. The updater runs it with /VERYSILENT, and RadPlayer starts the same way.
 
 #if VER < EncodeVer(6, 6, 0)
   #error Inno Setup 6.6 or later is needed, for the dark mode
@@ -18,12 +18,13 @@
 #else
   #define SHOWN_VERSION VERSION
 #endif
-#define APP "RadClip"
-#define EXE "RadClip.exe"
-#define PROGID "RadClip.Video"
+#define APP "RadPlayer"
+#define EXE "RadPlayer.exe"
+#define PROGID "RadPlayer.Video"
 
 [Setup]
-AppId={#APP}
+; from when it was called RadClip: the same id, so an update replaces that install, in its folder
+AppId=RadClip
 AppName={#APP}
 AppVersion={#SHOWN_VERSION}
 AppVerName={#APP} {#SHOWN_VERSION}
@@ -32,18 +33,18 @@ VersionInfoDescription={#APP} Setup
 DefaultDirName={autopf}\{#APP}
 PrivilegesRequired=lowest
 OutputDir=.
-OutputBaseFilename=RadClip-Setup-{#VERSION}{#SUFFIX}
+OutputBaseFilename=RadPlayer-Setup-{#VERSION}{#SUFFIX}
 SetupIconFile=icon.ico
 UninstallDisplayIcon={app}\{#EXE}
 UninstallDisplayName={#APP}
 WizardStyle=modern dynamic
-; nothing to choose: straight to installing, and RadClip opens when it's done
+; nothing to choose: straight to installing, and RadPlayer opens when it's done
 DisableWelcomePage=yes
 DisableDirPage=yes
 DisableProgramGroupPage=yes
 DisableReadyPage=yes
 DisableFinishedPage=yes
-; closes RadClip, and an export's ffmpeg, if they're running from the install folder
+; closes RadPlayer, and an export's ffmpeg, if they're running from the install folder
 CloseApplications=force
 RestartApplications=no
 ChangesAssociations=yes
@@ -55,8 +56,14 @@ Compression=lzma2/ultra64
 #endif
 SolidCompression=yes
 
+[InstallDelete]
+; what an install from when it was called RadClip had under that name
+Type: files; Name: "{app}\RadClip.exe"
+Type: files; Name: "{userprograms}\RadClip.lnk"
+
 [Files]
 Source: "{#EXE}"; DestDir: "{app}"
+; keeps its old name: replacing it is how the update closes a RadClip that's still running
 Source: "radclip-av.dll"; DestDir: "{app}"
 Source: "ffmpeg.exe"; DestDir: "{app}"
 Source: "LICENSE.txt"; DestDir: "{app}"
@@ -68,22 +75,22 @@ Source: "COPYING.LGPLv2.1.txt"; DestDir: "{app}"
 Name: "{userprograms}\{#APP}"; Filename: "{app}\{#EXE}"
 
 [Registry]
-; "Open with" and Default apps: RadClip as a video player, without taking over any file type
+; "Open with" and Default apps: RadPlayer as a video player, without taking over any file type
 Root: HKCU; Subkey: "Software\Classes\{#PROGID}"; ValueType: string; ValueData: "Video file"; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\Classes\{#PROGID}\DefaultIcon"; ValueType: string; ValueData: """{app}\{#EXE}"",0"
 Root: HKCU; Subkey: "Software\Classes\{#PROGID}\shell\open\command"; ValueType: string; ValueData: """{app}\{#EXE}"" ""%1"""
 Root: HKCU; Subkey: "Software\Classes\Applications\{#EXE}"; ValueType: string; ValueName: "FriendlyAppName"; ValueData: "{#APP}"; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\Classes\Applications\{#EXE}\shell\open\command"; ValueType: string; ValueData: """{app}\{#EXE}"" ""%1"""
 ; the key itself, which only holds Capabilities
-Root: HKCU; Subkey: "Software\RadClip"; Flags: uninsdeletekeyifempty
-Root: HKCU; Subkey: "Software\RadClip\Capabilities"; ValueType: string; ValueName: "ApplicationName"; ValueData: "{#APP}"; Flags: uninsdeletekey
-Root: HKCU; Subkey: "Software\RadClip\Capabilities"; ValueType: string; ValueName: "ApplicationDescription"; ValueData: "Video player"
-Root: HKCU; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueName: "{#APP}"; ValueData: "Software\RadClip\Capabilities"; Flags: uninsdeletevalue
-; each video type: RadClip in its "Open with" list, and in Default apps
+Root: HKCU; Subkey: "Software\RadPlayer"; Flags: uninsdeletekeyifempty
+Root: HKCU; Subkey: "Software\RadPlayer\Capabilities"; ValueType: string; ValueName: "ApplicationName"; ValueData: "{#APP}"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\RadPlayer\Capabilities"; ValueType: string; ValueName: "ApplicationDescription"; ValueData: "Video player"
+Root: HKCU; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueName: "{#APP}"; ValueData: "Software\RadPlayer\Capabilities"; Flags: uninsdeletevalue
+; each video type: RadPlayer in its "Open with" list, and in Default apps
 #define Assoc(str Ext) \
   'Root: HKCU; Subkey: "Software\Classes\.' + Ext + '\OpenWithProgids"; ValueType: string; ValueName: "' + PROGID + '"; ValueData: ""; Flags: uninsdeletevalue' + NewLine + \
   'Root: HKCU; Subkey: "Software\Classes\Applications\' + EXE + '\SupportedTypes"; ValueType: string; ValueName: ".' + Ext + '"; ValueData: ""' + NewLine + \
-  'Root: HKCU; Subkey: "Software\RadClip\Capabilities\FileAssociations"; ValueType: string; ValueName: ".' + Ext + '"; ValueData: "' + PROGID + '"'
+  'Root: HKCU; Subkey: "Software\RadPlayer\Capabilities\FileAssociations"; ValueType: string; ValueName: ".' + Ext + '"; ValueData: "' + PROGID + '"'
 #emit Assoc("mp4")
 #emit Assoc("m4v")
 #emit Assoc("mkv")
@@ -94,9 +101,33 @@ Root: HKCU; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueN
 [Run]
 Filename: "{app}\{#EXE}"; Flags: nowait
 
+[Code]
+procedure ForgetOldType(Ext: String);
+begin
+  RegDeleteValue(HKCU, 'Software\Classes\.' + Ext + '\OpenWithProgids', 'RadClip.Video');
+end;
+
+// an install from when it was called RadClip: its file types and Default apps entry go before
+// RadPlayer's are written
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if CurStep <> ssInstall then
+    Exit;
+  RegDeleteKeyIncludingSubkeys(HKCU, 'Software\Classes\RadClip.Video');
+  RegDeleteKeyIncludingSubkeys(HKCU, 'Software\Classes\Applications\RadClip.exe');
+  RegDeleteKeyIncludingSubkeys(HKCU, 'Software\RadClip');
+  RegDeleteValue(HKCU, 'Software\RegisteredApplications', 'RadClip');
+  ForgetOldType('mp4');
+  ForgetOldType('m4v');
+  ForgetOldType('mkv');
+  ForgetOldType('webm');
+  ForgetOldType('mov');
+  ForgetOldType('ogv');
+end;
+
 [UninstallDelete]
 ; settings and thumbnails; crash logs stay, in case the uninstall was because of a crash
-Type: filesandordirs; Name: "{localappdata}\RadClip\thumbs"
-Type: files; Name: "{localappdata}\RadClip\settings.json"
-Type: files; Name: "{localappdata}\RadClip\startup.txt"
-Type: dirifempty; Name: "{localappdata}\RadClip"
+Type: filesandordirs; Name: "{localappdata}\RadPlayer\thumbs"
+Type: files; Name: "{localappdata}\RadPlayer\settings.json"
+Type: files; Name: "{localappdata}\RadPlayer\startup.txt"
+Type: dirifempty; Name: "{localappdata}\RadPlayer"

@@ -175,7 +175,7 @@ impl sentry::Transport for Curl {
             return;
         }
         let Ok(dsn) = DSN.parse::<sentry::types::Dsn>() else { return };
-        let auth = format!("X-Sentry-Auth: Sentry sentry_version=7, sentry_key={}, sentry_client=radclip", dsn.public_key());
+        let auth = format!("X-Sentry-Auth: Sentry sentry_version=7, sentry_key={}, sentry_client=radplayer", dsn.public_key());
         let child = crate::update::curl()
             .args(["--max-time", "15", "-X", "POST", "-H", "Content-Type: application/x-sentry-envelope", "-H", &auth])
             .args(["--data-binary", "@-", dsn.envelope_api_url().as_str()])
@@ -250,7 +250,7 @@ mod tests {
 
     #[test]
     fn consent_reads_the_saved_answer() {
-        let dir = std::env::temp_dir().join(format!("radclip-test-{}-consent", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("radplayer-test-{}-consent", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let p = dir.join("crash-reports.txt");
         assert_eq!(read_consent(&p), Consent::Ask);
@@ -293,7 +293,7 @@ mod tests {
 
     #[test]
     fn the_dump_is_the_one_the_entry_names() {
-        let dir = std::env::temp_dir().join(format!("radclip-test-{}-entry-dump", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("radplayer-test-{}-entry-dump", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("2026-12-07 13-57-50.dmp"), b"").unwrap();

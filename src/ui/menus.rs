@@ -83,7 +83,7 @@ pub fn video(resp: &Response, app: &mut App) {
             new_window(ui, app);
             line(ui);
             on_top(ui, app);
-            if entry(ui, "About RadClip", "", None, false) {
+            if entry(ui, "About RadPlayer", "", None, false) {
                 app.show_about(true);
             }
             return;
@@ -104,7 +104,7 @@ pub fn video(resp: &Response, app: &mut App) {
         file(ui, app, &f.path);
         line(ui);
         new_window(ui, app);
-        if entry(ui, "About RadClip", "", None, false) {
+        if entry(ui, "About RadPlayer", "", None, false) {
             app.show_about(true);
         }
     });

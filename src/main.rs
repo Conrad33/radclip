@@ -1,5 +1,5 @@
 #![windows_subsystem = "windows"]
-//! RadClip: a video player with a clip exporter.
+//! RadPlayer: a video player with a clip exporter.
 
 mod about;
 mod actions;
@@ -38,6 +38,7 @@ fn path_arg(args: &[String]) -> Option<String> {
 
 fn main() {
     timing::mark("main");
+    settings::move_from_radclip();
     let args: Vec<String> = std::env::args_os().map(|a| a.to_string_lossy().into_owned()).collect();
     let mut relaunch = recover::Relaunch::parse(&args);
     let mut path = path_arg(&args).map(|p| std::path::absolute(&p).map_or(p, |a| a.to_string_lossy().into_owned()));
@@ -75,8 +76,8 @@ mod tests {
     #[test]
     fn path_arg_skips_the_exe_and_switches() {
         let args = |a: &[&str]| a.iter().map(|s| (*s).to_string()).collect::<Vec<_>>();
-        assert_eq!(path_arg(&args(&["RadClip.exe", "--flag", r"D:\a.mkv"])).as_deref(), Some(r"D:\a.mkv"));
-        assert_eq!(path_arg(&args(&["RadClip.exe"])), None);
+        assert_eq!(path_arg(&args(&["RadPlayer.exe", "--flag", r"D:\a.mkv"])).as_deref(), Some(r"D:\a.mkv"));
+        assert_eq!(path_arg(&args(&["RadPlayer.exe"])), None);
         assert_eq!(path_arg(&args(&[r"D:\only-the-exe.exe"])), None);
     }
 }

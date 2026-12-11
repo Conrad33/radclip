@@ -1,6 +1,6 @@
-//! RadClip's development tasks, run with `cargo xtask <task>`: checks CI runs on the built app and the
+//! RadPlayer's development tasks, run with `cargo xtask <task>`: checks CI runs on the built app and the
 //! installer, a startup measurement for a real graphics card, the interface's kept screens, and
-//! measuring Auto's quality thresholds. Most start RadClip again and again (or install it), so not
+//! measuring Auto's quality thresholds. Most start RadPlayer again and again (or install it), so not
 //! while you're using the PC.
 
 mod calibrate;
@@ -20,13 +20,14 @@ cargo xtask startup --new <exe> --old <exe> [--runs 7] [--video <file>]
     than 15 ms and more than 15% above old's
 cargo xtask startup --new <exe> --before <ms> [--runs 7] [--video <file>]
     fails unless every start shows the early picture (painted before the graphics device is ready)
-    and the interface over it within that many ms; set RADCLIP_SLOW_GPU_MS to make the device slower
+    and the interface over it within that many ms; set RADPLAYER_SLOW_GPU_MS to make the device slower
 cargo xtask measure-startup --old <exe> --new <exe> [--runs 10] [--video <file>]
     times each until the magenta test video shows in its window, from outside the app, for changes
     CI can't judge, like starting on a real graphics card
-cargo xtask test-installer <installer>
+cargo xtask test-installer <installer> [--from <RadClip installer>]
     installs, updates over the running app as the updater does, and uninstalls, checking each step.
-    It really installs RadClip for the current user: for CI's clean machines, not your own PC
+    With --from, first installs that version from before the rename and checks the update moves
+    it to RadPlayer. It really installs for the current user: for CI's clean machines, not your own PC
 cargo xtask screens --golden <dir> --new <dir>
     updates the kept screens (test/screens) to the ones window::tests::ui_screens drew in --new,
     leaving those that only differ by rounding
@@ -96,7 +97,7 @@ impl Args {
     }
 
     /// The video to open: `--video`, else one of the clips in test/media. An absolute path without
-    /// the `\\?\` prefix `canonicalize` adds, which RadClip would show as the file's name.
+    /// the `\\?\` prefix `canonicalize` adds, which RadPlayer would show as the file's name.
     pub fn video(&self, clip: &str) -> Result<PathBuf, String> {
         let p = self.get("video").map_or_else(|| repo().join("test/media").join(clip), PathBuf::from);
         if !p.is_file() {

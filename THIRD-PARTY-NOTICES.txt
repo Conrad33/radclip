@@ -1,15 +1,15 @@
-RadClip third-party notices
+RadPlayer third-party notices
 ===========================
 
-RadClip is MIT licensed (see LICENSE.txt). It includes or uses the software below.
+RadPlayer is MIT licensed (see LICENSE.txt). It includes or uses the software below.
 
 ffmpeg.exe
 ----------
 A build of FFmpeg 9.1 (https://ffmpeg.org) with x264, x265, SVT-AV1, dav1d and
 NVIDIA's nv-codec-headers. This build is licensed under the GNU General Public
-License version 3; the full text is in COPYING.GPLv3.txt. RadClip runs it as a
+License version 3; the full text is in COPYING.GPLv3.txt. RadPlayer runs it as a
 separate program. The complete corresponding source code, with the exact build
-script, is published with every release as RadClip-Source-ffmpeg.tar.xz at
+script, is published with every release as RadPlayer-Source-ffmpeg.tar.xz at
 https://github.com/Conrad33/radclip/releases
 
 radclip-av.dll
@@ -17,13 +17,13 @@ radclip-av.dll
 FFmpeg 9.1's decoding libraries (https://ffmpeg.org) with dav1d, licensed under the
 GNU Lesser General Public License version 2.1 or later; the full text is in
 COPYING.LGPLv2.1.txt. dav1d is BSD-2-Clause (Copyright VideoLAN and dav1d authors).
-RadClip loads it as a separate file, which you may replace with your own build. The
-source code, with the exact build script, is in RadClip-Source-ffmpeg.tar.xz with
+RadPlayer loads it as a separate file, which you may replace with your own build. The
+source code, with the exact build script, is in RadPlayer-Source-ffmpeg.tar.xz with
 every release at https://github.com/Conrad33/radclip/releases
 
 Rust crates
 -----------
-Compiled into RadClip.exe. Each is used under the licence shown; the MIT and
+Compiled into RadPlayer.exe. Each is used under the licence shown; the MIT and
 Apache 2.0 texts follow the list, and each crate's copyright notice is in its
 source repository.
 

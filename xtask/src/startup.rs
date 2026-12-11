@@ -1,4 +1,4 @@
-//! How long RadClip takes to show a video's first frame, from the times it writes to startup.txt
+//! How long RadPlayer takes to show a video's first frame, from the times it writes to startup.txt
 //! (`src/timing.rs`). CI runs it on every pull request.
 
 use crate::{Args, median};
@@ -87,7 +87,7 @@ fn mark(line: &str, name: &str) -> Option<f64> {
 }
 
 fn log() -> PathBuf {
-    PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default()).join("RadClip").join("startup.txt")
+    PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default()).join("RadPlayer").join("startup.txt")
 }
 
 fn written() -> Option<SystemTime> {
@@ -109,7 +109,7 @@ fn start_once(exe: &str, video: &Path) -> Result<String, String> {
             }
             sleep(Duration::from_millis(50));
         }
-        // written off RadClip's main thread: wait until it can be read whole
+        // written off RadPlayer's main thread: wait until it can be read whole
         sleep(Duration::from_millis(100));
         let text = std::fs::read_to_string(log()).map_err(|e| e.to_string())?;
         Ok(text.lines().next().unwrap_or_default().to_string())

@@ -79,7 +79,7 @@ fn about(ui: &mut Ui, app: &mut App, pw: f32, iw: f32) {
     stroke(&p, logo, 12.5, rgba(0xffffff24), 1.0);
     icons::paint(&p, icons::LOGO, logo, WHITE);
     icons::paint(&p, icons::LOGO_PLAY, logo, rgba(0xff1f3dff));
-    left(&p, "RadClip", rect(x + 70.0, y + 5.0, 200.0, 26.0), bold(20.0), INK);
+    left(&p, "RadPlayer", rect(x + 70.0, y + 5.0, 200.0, 26.0), bold(20.0), INK);
     // the version, and for test builds where they came from; each part opens its page
     let mut vx = x + 70.0;
     let label = app.build.label();

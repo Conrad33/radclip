@@ -95,7 +95,7 @@ fn form(ui: &mut Ui, app: &mut App, x: f32, mut y: f32, iw: f32, has_err: bool, 
         fill(&p, b, 12.0, rgba(0xff6b6b14));
         stroke(&p, b, 12.0, rgba(0xff6b6b40), 1.0);
         let (a, c) = if no_ff {
-            ("Can't export", "ffmpeg.exe isn't in the RadClip folder".to_string())
+            ("Can't export", "ffmpeg.exe isn't in the RadPlayer folder".to_string())
         } else {
             ("Export failed", app.clip.err.clone())
         };

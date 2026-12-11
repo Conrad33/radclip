@@ -184,11 +184,11 @@ pub fn detect() -> Encoders {
 mod tests {
     use super::*;
 
-    /// The ffmpeg.exe RadClip ships has every encoder it uses: the CPU ones encode a frame, and the
+    /// The ffmpeg.exe RadPlayer ships has every encoder it uses: the CPU ones encode a frame, and the
     /// graphics cards' are built in (they need the card to run).
     #[test]
     #[ignore = "runs ffmpeg.exe"]
-    fn ffmpeg_has_every_encoder_radclip_uses() {
+    fn ffmpeg_has_every_encoder_radplayer_uses() {
         for e in ["libx264", "libx265", "libsvtav1"] {
             let t = try_encoder(e, "CPU");
             assert_eq!(t.status, Status::Ok, "{e}: {:?}", t.error);

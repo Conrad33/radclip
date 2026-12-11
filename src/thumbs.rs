@@ -182,7 +182,7 @@ pub fn cache_info() -> CacheInfo {
     c
 }
 
-/// The clips in test/media/formats, one in each container and codec RadClip reads, made by
+/// The clips in test/media/formats, one in each container and codec RadPlayer reads, made by
 /// tools/make-format-clips.sh. Each is 2 s at 30 fps.
 #[cfg(test)]
 pub fn format_clips() -> Vec<String> {
@@ -198,7 +198,7 @@ pub fn format_clips() -> Vec<String> {
 mod tests {
     use super::*;
 
-    /// With the ffmpeg.exe RadClip ships: the Up next thumbnail, the seek bar's previews and the
+    /// With the ffmpeg.exe RadPlayer ships: the Up next thumbnail, the seek bar's previews and the
     /// length, in each format. Their caches are cleared first, so ffmpeg runs every time.
     #[test]
     #[ignore = "runs ffmpeg.exe"]

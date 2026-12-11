@@ -1,8 +1,14 @@
-# RadClip: notes for working on it
+# RadPlayer: notes for working on it
 
-RadClip is a Windows video player with a clip exporter: one Rust program, no webview. It decodes with
+RadPlayer is a Windows video player with a clip exporter: one Rust program, no webview. It decodes with
 FFmpeg's libraries (`radclip-av.dll`), draws the video with Direct3D 11 and the interface with egui,
 and exports with `ffmpeg.exe`. Opening a video has to be fast: the goal is the first frame on screen within 100 ms.
+
+It was called RadClip before 1.3.0. Some names stay from then, so updates keep working: the
+installer's `AppId` (so an update replaces that install, in its `Programs\RadClip` folder),
+`radclip-av.dll` (replacing it is how the installer closes a running RadClip), the repository's
+name and the `RADCLIP_UPDATE_KEY` secret. The installer removes RadClip's exe, shortcut and file
+types, and the app moves `%LOCALAPPDATA%\RadClip` to `%LOCALAPPDATA%\RadPlayer` the first time it starts.
 
 ## Layout
 
@@ -22,7 +28,7 @@ Each module starts with a `//!` comment saying what it does.
 | `av.rs`, `avsys.rs` | FFmpeg wrappers, and its generated declarations |
 | `audio.rs`, `stretch.rs` | mixing tracks into WASAPI, the playback clock, speed without pitch change |
 | `gpu.rs`, `video.hlsl` | the device, frames as textures, colours and HDR to SDR, the swap chain |
-| `timing.rs` | startup times (`%LOCALAPPDATA%\RadClip\startup.txt`; Build checks it) |
+| `timing.rs` | startup times (`%LOCALAPPDATA%\RadPlayer\startup.txt`; Build checks it) |
 | `logic/` | rules with no window or files; unit tested |
 | `clip.rs`, `encoders.rs`, `thumbs.rs` | ffmpeg.exe work |
 | `probe.rs`, `frames.rs` | file details and frame times, read with FFmpeg's libraries |
@@ -80,17 +86,17 @@ by name and check `App`. A change to something a user does should add or update 
 the silent clips in `test/media`, with the volume at zero, and never read or save settings.
 
 Tests and the app need `radclip-av.dll` next to the exe or on PATH, and exporting needs `ffmpeg.exe`:
-take both from an installed RadClip or a Build run. `tools/build-av.sh` and `tools/build-ffmpeg.sh`
+take both from an installed RadPlayer or a Build run. `tools/build-av.sh` and `tools/build-ffmpeg.sh`
 make them on Linux.
 
 The tests that run `ffmpeg.exe` go through the app's own code, so there's one copy of each command:
 the real exports (`clip::exports`, `export_…`), and thumbnails, previews and encoders
-(`ffmpeg_…`) on a clip in each container and codec RadClip reads (`test/media/formats`, made by
+(`ffmpeg_…`) on a clip in each container and codec RadPlayer reads (`test/media/formats`, made by
 `tools/make-format-clips.sh`). Plain `cargo test` skips them; run them with
 `cargo test -- --ignored export_ ffmpeg_` and `ffmpeg.exe` on PATH. CI runs them in Build's `exports`
 job with the `ffmpeg.exe` it built, so a component missing from `tools/ffmpeg-components.sh` fails
 there. On a PC with a graphics card the exports use its encoder, which CI can't test, so after
-changing hardware encoder settings also export with one. A new format RadClip should read gets a clip
+changing hardware encoder settings also export with one. A new format RadPlayer should read gets a clip
 in `make-format-clips.sh`.
 
 Decoding on a graphics card can't be tested in CI either: after an FFmpeg update, or a change to how
@@ -98,7 +104,7 @@ Decoding on a graphics card can't be tested in CI either: after an FFmpeg update
 codec cards take and checks every frame stays on the card.
 
 The README screenshots (`docs/`) come from `window::tests::readme_screenshots`, an ignored test that
-draws the app on a hidden window: set `RADCLIP_SHOTS_VIDEO` and run it with `--ignored`. Make them
+draws the app on a hidden window: set `RADPLAYER_SHOTS_VIDEO` and run it with `--ignored`. Make them
 again when the player or clip panel looks different.
 
 The interface's screens are kept in `test/screens` like golden files, so a PR's diff shows what it
@@ -113,7 +119,7 @@ draws a little differently. A new panel or state worth seeing gets a screen at t
 
 Startup time is checked on every PR: Build's `startup` job starts the PR's exe (built as it ships) and main's in turn and fails
 if the PR is clearly slower (`cargo xtask startup`), and checks the first frame is painted before
-a graphics device made slow with `RADCLIP_SLOW_GPU_MS`. CI has no graphics card, so for changes to how
+a graphics device made slow with `RADPLAYER_SLOW_GPU_MS`. CI has no graphics card, so for changes to how
 the device is made, measure on a real one with `cargo xtask measure-startup`, which watches the screen
 for the magenta test clip.
 

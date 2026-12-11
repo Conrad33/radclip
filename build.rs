@@ -49,12 +49,12 @@ fn compile(_: &[u8], _: &str, _: &str) -> Vec<u8> {
 fn main() {
     println!("cargo:rerun-if-changed=src/video.hlsl");
     println!("cargo:rerun-if-changed=src/ui/ui.hlsl");
-    println!("cargo:rerun-if-changed=radclip.rc");
-    println!("cargo:rerun-if-changed=radclip.manifest");
+    println!("cargo:rerun-if-changed=radplayer.rc");
+    println!("cargo:rerun-if-changed=radplayer.manifest");
     let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR"));
     for (file, entry, target) in SHADERS {
         let src = std::fs::read(file).expect(file);
         std::fs::write(out.join(format!("{entry}.cso")), compile(&src, entry, target)).expect("write shader");
     }
-    embed_resource::compile("radclip.rc", embed_resource::NONE).manifest_optional().expect("resources");
+    embed_resource::compile("radplayer.rc", embed_resource::NONE).manifest_optional().expect("resources");
 }

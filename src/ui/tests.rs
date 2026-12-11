@@ -400,9 +400,9 @@ fn a_finished_clip_saves_in_the_background() {
     h.run_steps(2);
     let dir = crate::clip::clip_dir();
     std::fs::create_dir_all(&dir).unwrap();
-    let from = dir.join(format!("radclip-save-test-{}.mp4", std::process::id())).to_string_lossy().into_owned();
+    let from = dir.join(format!("radplayer-save-test-{}.mp4", std::process::id())).to_string_lossy().into_owned();
     std::fs::copy(media("bravo.mp4"), &from).unwrap();
-    let to = std::env::temp_dir().join(format!("radclip-saved-test-{}.mp4", std::process::id())).to_string_lossy().into_owned();
+    let to = std::env::temp_dir().join(format!("radplayer-saved-test-{}.mp4", std::process::id())).to_string_lossy().into_owned();
     {
         let c = &mut h.state_mut().clip;
         (c.done, c.last, c.meta) =
@@ -428,7 +428,7 @@ fn a_finished_clip_saves_in_the_background() {
 #[test]
 fn diagnostics_opens_from_about_and_copies_its_details() {
     let mut h = opened("alpha.mp4");
-    h.state_mut().about.open = true; // as About RadClip does, without reading the crash report setting
+    h.state_mut().about.open = true; // as About RadPlayer does, without reading the crash report setting
     h.state_mut().dirty = true;
     h.run_steps(2);
     h.get_by_label("Diagnostics").click();
@@ -439,7 +439,7 @@ fn diagnostics_opens_from_about_and_copies_its_details() {
     h.get_by_label("Copy details").click();
     h.run_steps(2);
     let copied: Vec<_> = h.state().reqs.iter().filter_map(|r| if let Req::CopyText(t, _) = r { Some(t.clone()) } else { None }).collect();
-    assert!(matches!(&copied[..], [t] if t.starts_with("RadClip ") && t.contains("\r\nDecoding: ")), "{copied:?}");
+    assert!(matches!(&copied[..], [t] if t.starts_with("RadPlayer ") && t.contains("\r\nDecoding: ")), "{copied:?}");
     h.get_by_label("Back").click();
     h.run_steps(2);
     assert!(!h.state().about.diag && h.state().about.open);
