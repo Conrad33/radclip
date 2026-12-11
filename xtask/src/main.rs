@@ -1,7 +1,9 @@
 //! RadClip's development tasks, run with `cargo xtask <task>`: checks CI runs on the built app and the
-//! installer, a startup measurement for a real graphics card, and the interface's kept screens. They
-//! start RadClip again and again (or install it), so not while you're using the PC.
+//! installer, a startup measurement for a real graphics card, the interface's kept screens, and
+//! measuring Auto's quality thresholds. Most start RadClip again and again (or install it), so not
+//! while you're using the PC.
 
+mod calibrate;
 mod installer;
 mod measure;
 mod screens;
@@ -27,7 +29,12 @@ cargo xtask test-installer <installer>
     It really installs RadClip for the current user: for CI's clean machines, not your own PC
 cargo xtask screens --golden <dir> --new <dir>
     updates the kept screens (test/screens) to the ones window::tests::ui_screens drew in --new,
-    leaving those that only differ by rounding";
+    leaving those that only differ by rounding
+cargo xtask calibrate-auto <clips folder> --ffmpeg <ffmpeg.exe with libvmaf> [--formats h264,hevc,av1] [--kbps 600,2000,6500]
+        [--heights 1080,720,480] [--rates source|both]
+    exports each clip in every format, frame rate and resolution Auto can pick at a sweep of
+    bitrates, scores each with VMAF, and prints where each resolution starts looking better than
+    the next one down and what the current thresholds lose. Hours for a few clips";
 
 fn main() -> ExitCode {
     let mut args = std::env::args().skip(1);
@@ -37,13 +44,14 @@ fn main() -> ExitCode {
         "measure-startup" => measure::run(&a),
         "test-installer" => installer::run(&a),
         "screens" => screens::run(&a),
+        "calibrate-auto" => calibrate::run(&a),
         _ => Err(format!("no task {task:?}")),
     });
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("error: {e}");
-            if task.is_empty() || !["startup", "measure-startup", "test-installer", "screens"].contains(&task.as_str()) {
+            if task.is_empty() || !["startup", "measure-startup", "test-installer", "screens", "calibrate-auto"].contains(&task.as_str()) {
                 eprintln!("\n{USAGE}");
             }
             ExitCode::FAILURE

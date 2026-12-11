@@ -6,6 +6,7 @@ use crate::app::{App, Open, Req};
 use crate::clip::Format;
 use crate::engine::Engine;
 use crate::gpu::Gpu;
+use crate::logic::clip as lc;
 use crate::logic::keys::Action;
 use egui::accesskit::Role;
 use egui_kittest::Harness;
@@ -83,6 +84,8 @@ fn the_clip_panel_opens_and_changes_format() {
     h.get_by_label("Clip").click();
     h.run_steps(2);
     assert_eq!(h.state().open, Open::Clip);
+    // the panel changes height once it knows whether ffmpeg.exe is there
+    until(&mut h, "the encoders", |a| a.enc.is_some());
     h.get_by_label("Export");
     h.get_by_role_and_label(Role::RadioButton, "GIF").click();
     h.run_steps(2);
@@ -242,6 +245,150 @@ fn the_finished_clip_drags_out_as_its_file() {
     h.run_steps(2);
     let drags: Vec<_> = h.state().reqs.iter().filter(|r| matches!(r, Req::DragClip(_))).collect();
     assert!(matches!(drags[..], [Req::DragClip(p)] if *p == path), "{drags:?}");
+}
+
+#[test]
+fn the_clip_panel_picks_a_frame_rate_and_a_resolution() {
+    let mut h = opened("alpha.mp4");
+    h.get_by_label("Clip").click();
+    h.run_steps(2);
+    // as if ffmpeg.exe were there, which shows the rows that need it
+    until(&mut h, "the encoders", |a| a.enc.is_some());
+    h.state_mut().enc = Some(crate::encoders::Encoders { ffmpeg: true, ..Default::default() });
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::RadioButton, "H.264").click();
+    h.run_steps(2);
+    // Auto, with the frame rate and resolution rows only under Custom
+    assert!(h.query_by_role_and_label(Role::RadioButton, "30 fps").is_none());
+    // its tooltip shows over the word Auto, not the rest of the box
+    h.state_mut().mb = "10".into();
+    h.state_mut().mb_changed();
+    h.run_steps(2);
+    let tip = "Automatically sets the quality for this clip";
+    let r = h.get_by_label("Quality: Auto").rect();
+    h.event(egui::Event::PointerMoved(egui::pos2(r.center().x, r.center().y)));
+    h.run_steps(2);
+    assert!(h.query_by_label_contains(tip).is_none());
+    h.event(egui::Event::PointerMoved(egui::pos2(r.min.x + 20.0, r.center().y)));
+    h.run_steps(2);
+    h.get_by_label_contains(tip);
+    h.event(egui::Event::PointerGone);
+    h.state_mut().mb.clear();
+    h.state_mut().mb_changed();
+    h.run_steps(2);
+    let auto = h.state().plan();
+    h.get_by_label("Quality: Auto").click();
+    h.run_steps(2);
+    // Custom starts from what Auto picked
+    assert_eq!((h.state().clip.res, h.state().clip.fps), (Some(auto.h), Some(auto.f)));
+    h.get_by_role_and_label(Role::RadioButton, "30 fps").click();
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::RadioButton, "360p").click();
+    h.run_steps(2);
+    assert_eq!((h.state().clip.res, h.state().clip.fps), (Some(360), Some(30.0)));
+    assert_eq!((h.state().plan().h, h.state().plan().f), (360, 30.0));
+    // closing it goes back to Auto
+    h.get_by_label("Quality: Custom").click();
+    h.run_steps(2);
+    assert_eq!((h.state().clip.res, h.state().clip.fps), (None, None));
+    // a GIF starts on Auto, and its Custom picks only the frame rate: each shows the height it gets,
+    // the largest that fits
+    h.get_by_label("Quality: Auto").click();
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::RadioButton, "GIF").click();
+    h.run_steps(2);
+    assert_eq!((h.state().clip.fps, h.state().clip.res), (None, None));
+    h.state_mut().mb = "0.5".into();
+    h.state_mut().mb_changed();
+    until(&mut h, "the test GIF", |a| !a.gif_measuring());
+    h.get_by_label("Quality: Auto").click();
+    h.run_steps(2);
+    assert!(h.query_by_role_and_label(Role::RadioButton, "360p").is_none());
+    let ten = lc::plan(&lc::PlanIn { fps: Some(10.0), ..h.state().plan_in() }).h;
+    h.get_by_role_and_label(Role::RadioButton, &format!("10 fps {ten}p")).click();
+    h.run_steps(2);
+    assert_eq!((h.state().clip.fps, h.state().clip.res), (Some(10.0), None));
+    assert_eq!((h.state().plan().h, h.state().plan().f), (ten, 10.0));
+    assert!(h.state().plan().shrink);
+}
+
+/// The test GIF is made once a video, as soon as the clip panel is open, whatever the format, so GIF
+/// Auto rarely waits for it; Export pressed before it's done waits for it, and can be cancelled.
+#[test]
+fn the_test_gif_is_made_once_ahead_and_export_waits_for_it() {
+    let mut h = opened("alpha.mp4");
+    h.get_by_label("Clip").click();
+    h.run_steps(2);
+    until(&mut h, "the encoders", |a| a.enc.is_some());
+    h.state_mut().enc = Some(crate::encoders::Encoders { ffmpeg: true, ..Default::default() });
+    h.state_mut().set_format(Format::Gif);
+    h.state_mut().mb = "1".into();
+    h.state_mut().mb_changed();
+    // before a frame starts the test GIF: Export waits for it
+    assert!(h.state().gif_measuring() && h.state().can_export());
+    h.state_mut().export();
+    assert!(h.state().clip.busy && h.state().clip.waiting);
+    h.state_mut().cancel_export();
+    assert!(!h.state().clip.busy && !h.state().clip.waiting);
+    // done, whether or not this PC's ffmpeg.exe could make it: a failed one leaves Auto guessing
+    until(&mut h, "the test GIF", |a| !a.gif_measuring() && !a.clip.gif_testing);
+    assert!(!h.state().clip.busy);
+    // another range uses the same measure
+    h.state_mut().clip.e -= 0.5;
+    h.run_steps(2);
+    assert!(!h.state().gif_measuring() && !h.state().clip.gif_testing);
+}
+
+/// A max size too small for the clip shows a warning that says what size would be enough.
+#[test]
+fn a_max_size_too_small_says_what_would_be_enough() {
+    let mut h = opened("alpha.mp4");
+    h.get_by_label("Clip").click();
+    h.run_steps(2);
+    until(&mut h, "the encoders", |a| a.enc.is_some());
+    h.state_mut().enc = Some(crate::encoders::Encoders { ffmpeg: true, ..Default::default() });
+    h.get_by_role_and_label(Role::RadioButton, "H.264").click();
+    h.run_steps(2);
+    assert!(h.query_by_label("Low quality").is_none());
+    h.state_mut().mb = "0.01".into();
+    h.state_mut().mb_changed();
+    h.run_steps(2);
+    let p = h.state().plan();
+    let want = crate::logic::clip::low_text(p.low.expect("low quality"), p.h);
+    let at = h.get_by_label("Low quality").rect().center();
+    h.event(egui::Event::PointerMoved(at));
+    h.run_steps(2);
+    h.get_by_label(&want);
+}
+
+#[test]
+fn the_speaker_in_the_clip_panel_picks_the_audio_tracks() {
+    let mut h = opened("charlie.mp4");
+    h.get_by_label("Clip").click();
+    h.run_steps(2);
+    until(&mut h, "the encoders", |a| a.enc.is_some());
+    h.state_mut().enc = Some(crate::encoders::Encoders { ffmpeg: true, ..Default::default() });
+    h.get_by_role_and_label(Role::RadioButton, "H.264").click();
+    h.run_steps(2);
+    let had = h.state().clip_tracks();
+    h.get_by_label_contains("Audio:").click();
+    h.run_steps(2);
+    let track2 =
+        |n: &egui_kittest::kittest::AccessKitNode<'_>| n.role() == Role::CheckBox && n.label().is_some_and(|l| l.starts_with("Track 2"));
+    h.get_by(track2).click();
+    h.run_steps(2);
+    // the menu stays open, so a second track can be ticked too
+    assert_ne!(h.state().clip_tracks(), had);
+    h.get_by(track2);
+    assert_eq!(h.state().heard_tracks(), h.state().clip_tracks());
+    // a GIF has no sound, so there's nothing to pick, but the video doesn't go quiet
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::RadioButton, "GIF").click();
+    h.run_steps(2);
+    assert!(h.query_by_label_contains("Audio:").is_none() && h.query_by_label("No sound").is_none());
+    assert_eq!(h.state().heard_tracks(), h.state().play_tracks());
+    assert_ne!(h.state().heard_tracks(), Vec::<usize>::new());
 }
 
 /// Save as copies the finished clip off the main thread, so a big clip on a slow drive doesn't stop

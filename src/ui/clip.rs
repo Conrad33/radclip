@@ -1,4 +1,5 @@
-//! The clip panel: the range's length, max size, format, quality, and exporting.
+//! The clip panel: the range's length, the audio tracks, format, quality (Auto, or a resolution and
+//! frame rate under Custom), max size, and exporting.
 
 use super::bar::cover;
 use super::icons;
@@ -7,41 +8,36 @@ use super::widgets::*;
 use crate::app::{App, Open};
 use crate::clip::Format;
 use crate::logic::{audio as la, clip as lc, format as lf};
-use crate::probe::TrackInfo;
 use egui::{Id, Rect, Role, Sense, Ui, WidgetInfo, pos2, vec2};
+
+/// Where the controls start, after their labels.
+const LABEL: f32 = 88.0;
 
 pub fn draw(ui: &mut Ui, app: &mut App) {
     let (w, h) = app.win.size;
     let (pw, most) = (410f32.min(w - 28.0), (h - 140.0).max(120.0));
-    let tracks = app.track_info();
     let (busy, done) = (app.clip.busy, app.clip.done && !app.clip.busy);
-    let custom = app.custom();
     let no_ff = app.no_ffmpeg();
     let has_err = no_ff || !app.clip.err.is_empty();
-    let rows = if app.fmt() == Format::Gif { 0 } else { tracks.len() };
-    // each part's height, with 14 between parts
-    let card = if custom {
-        66.0 + 14.0 + 64.0 + 14.0 + 64.0 + if rows > 0 { 14.0 + 22.0 + rows as f32 * 56.0 - 6.0 } else { 0.0 } + 12.0
-    } else {
-        78.0
-    };
     let over = app.clip.meta.zip(app.clip.last.as_ref()).map_or(0.0, |(m, l)| if m.4 > 0.0 { l.size as f64 - m.4 } else { 0.0 });
+    // each part's height, with 14 between parts
     let body = if busy {
         20.0 + 14.0 + 6.0 + 10.0 + 40.0
     } else if done {
         20.0 + 14.0 + 70.0 + 10.0 + 36.0 + if over > 0.0 { 26.0 } else { 0.0 }
     } else {
-        20.0 + 14.0 + 40.0 + 14.0 + 40.0 + 14.0 + if has_err { 66.0 + 14.0 } else { 0.0 } + if no_ff { 0.0 } else { card + 14.0 } + 44.0
+        let quality = if no_ff { 0.0 } else { quality_h(app) + 10.0 };
+        20.0 + 10.0 + 50.0 + quality + if has_err { 76.0 } else { 0.0 } + 40.0
     };
-    let ph = (body + 32.0).min(most);
+    let ph = (body + 28.0f32).min(most);
     let r = rect(w - 14.0 - pw, h - 112.0 - ph, pw, ph);
     panel(ui.painter(), r, 18.0, PANEL);
     block(ui, r, "clip");
     ui.scope_builder(egui::UiBuilder::new().max_rect(r).id_salt("clip panel"), |ui| {
         egui::ScrollArea::vertical().max_height(ph).auto_shrink(false).show(ui, |ui| {
-            let (all, _) = ui.allocate_exact_size(vec2(pw, body + 32.0), Sense::hover());
-            let (x, iw) = (all.min.x + 16.0, pw - 32.0);
-            let mut y = all.min.y + 16.0;
+            let (all, _) = ui.allocate_exact_size(vec2(pw, body + 28.0), Sense::hover());
+            let (x, iw) = (all.min.x + 14.0, pw - 28.0);
+            let mut y = all.min.y + 14.0;
             let p = ui.painter().clone();
             left(&p, if done { "Done" } else { "Clip" }, rect(x, y, iw, 20.0), bold(15.0), INK);
             let rt = match &app.clip.last {
@@ -49,38 +45,336 @@ pub fn draw(ui: &mut Ui, app: &mut App) {
                 _ => lc::len_text(app.clip.e - app.clip.s),
             };
             right(&p, &rt, rect(x, y, iw, 20.0), bold(13.0), SOFT);
-            y += 34.0;
+            if !busy && !done && !no_ff {
+                let lw = width(ui.ctx(), &rt, bold(13.0));
+                audio(ui, app, rect(x + iw - lw - 38.0, y - 4.0, 28.0, 28.0));
+            }
+            y += if busy || done { 34.0 } else { 30.0 };
             if busy {
                 exporting(ui, app, rect(x, y, iw, 60.0));
             } else if done {
                 finished(ui, app, x, y, iw, over);
             } else {
-                form(ui, app, x, y, iw, card, &tracks, rows, has_err, no_ff, custom);
+                form(ui, app, x, y, iw, has_err, no_ff);
             }
         });
     });
 }
 
-#[allow(clippy::too_many_arguments)]
-fn form(
-    ui: &mut Ui,
-    app: &mut App,
-    x: f32,
-    mut y: f32,
-    iw: f32,
-    card: f32,
-    tracks: &[TrackInfo],
-    rows: usize,
-    has_err: bool,
-    no_ff: bool,
-    custom: bool,
-) {
+/// The audio tracks' names, for a video; none for a GIF, which has no sound.
+fn audio_labels(app: &App) -> Vec<String> {
+    if app.fmt() == Format::Gif {
+        return vec![];
+    }
+    let dvr = app.shadowplay();
+    app.track_info().iter().enumerate().map(|(i, t)| la::track_label(i, &la::track_text(t, i, dvr).0)).collect()
+}
+
+fn form(ui: &mut Ui, app: &mut App, x: f32, mut y: f32, iw: f32, has_err: bool, no_ff: bool) {
     let p = ui.painter().clone();
-    left(&p, "Max size", rect(x, y, 62.0, 40.0), bold(13.0), SOFT);
-    let b = rect(x + 72.0, y, 150.0, 40.0);
+    let (cx, cw) = (x + LABEL, iw - LABEL);
+    left(&p, "Format", rect(x, y, LABEL, 40.0), bold(13.0), SOFT);
+    let f = [
+        (Format::Av1, "Best quality · Least compatible"),
+        (Format::H264, "Most compatible · Lower quality"),
+        (Format::Hevc, "Better quality · Less compatible"),
+        (Format::Gif, "Plays anywhere · No sound"),
+    ];
+    let on = f.iter().position(|x| x.0 == app.fmt()).unwrap_or(0);
+    let items: Vec<(String, &str)> = f.iter().map(|(f, t)| (lc::name(*f).to_string(), *t)).collect();
+    if let Some(i) = segments(ui, rect(cx, y, cw, 40.0), &items, on) {
+        app.set_format(f[i].0);
+    }
+    y += 50.0;
+    let plan = app.plan();
+    if !no_ff {
+        y += quality(ui, app, x, y, cw, &plan) + 10.0;
+    }
+    if has_err {
+        let b = rect(x, y, iw, 66.0);
+        fill(&p, b, 12.0, rgba(0xff6b6b14));
+        stroke(&p, b, 12.0, rgba(0xff6b6b40), 1.0);
+        let (a, c) = if no_ff {
+            ("Can't export", "ffmpeg.exe isn't in the RadClip folder".to_string())
+        } else {
+            ("Export failed", app.clip.err.clone())
+        };
+        para(&p, a, pos2(x + 14.0, y + 8.0), iw - 28.0, bold(20.0), rgba(0xff8a80ff), 1, 0.0);
+        para(&p, &c, pos2(x + 14.0, y + 38.0), iw - 28.0, text(12.5), rgba(0xe0b4b0ff), 1, 0.0);
+        y += 76.0;
+    }
+    max_size(ui, app, rect(x, y, iw, 40.0));
+    let s = if app.clip.err.is_empty() { "Export" } else { "Try again" };
+    let bw = width(ui.ctx(), s, bold(15.0)) + 44.0;
+    let b = rect(x + iw - bw, y, bw, 40.0);
+    if pill_at(ui, b, s, bold(15.0), LIGHT, !app.can_export()).clicked() {
+        app.export();
+    }
+    if let Some(mb) = plan.low.filter(|_| !no_ff) {
+        let c = rect(b.max.x - 15.0, b.min.y - 7.0, 22.0, 22.0);
+        p.circle_filled(c.center(), 14.0, rgba(0x161616ff));
+        p.circle_filled(c.center(), 11.0, AMBER);
+        mid(&p, "!", c, bold(14.0), rgba(0x1a1300ff));
+        let resp = ui.interact(c, Id::unique("low"), Sense::hover());
+        resp.widget_info(|| WidgetInfo::labeled(Role::Image, true, "Low quality"));
+        tip(&resp, (&lc::low_text(mb, plan.h), ""));
+    }
+}
+
+/// The quality box: Auto, showing what it picked, with a tooltip of how it picks. Clicked, it opens
+/// Custom, with a resolution and a frame rate to pick; clicked again, it goes back to Auto.
+fn quality(ui: &mut Ui, app: &mut App, x: f32, y: f32, cw: f32, plan: &lc::Plan) -> f32 {
+    let p = ui.painter().clone();
+    let custom = app.clip.fps.is_some();
+    let gif = plan.fmt == Format::Gif;
+    let measuring = app.gif_measuring();
+    let cx = x + LABEL;
+    let h = quality_h(app);
+    left(&p, "Quality", rect(x, y, LABEL, 40.0), bold(13.0), SOFT);
+    fill(&p, rect(cx, y, cw, h), 12.0, rgba(0xffffff14));
+    let head = rect(cx, y, cw, 40.0);
+    let mode = if custom { "Custom" } else { "Auto" };
+    let resp = hit(ui, head, "quality", Role::Button, &format!("Quality: {mode}"), None);
+    if resp.hovered() {
+        fill(&p, head, 12.0, rgba(0xffffff0a));
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    focus_ring(&p, &resp);
+    left(&p, mode, rect(cx + 12.0, y, 80.0, 40.0), bold(13.0), INK);
+    chevron(&p, pos2(head.max.x - 18.0, head.center().y), custom);
+    if measuring {
+        // a GIF's height isn't known until the test GIF is done
+        let s = "Measuring";
+        let tw = width(ui.ctx(), s, text(13.0));
+        right(&p, s, rect(cx, y, cw - 34.0, 40.0), text(13.0), rgba(0x9a9a9aff));
+        spin(ui, pos2(head.max.x - 34.0 - tw - 12.0, head.center().y));
+    } else if !custom {
+        let s = format!("{}p · {} fps", plan.h, lf::fps_str(plan.f));
+        right(&p, &s, rect(cx, y, cw - 34.0, 40.0), text(13.0), rgba(0x9a9a9aff));
+        // only over the word Auto, so the tooltip doesn't cover the panel while you reach for the box
+        let word = rect(cx + 12.0, y + 8.0, width(ui.ctx(), mode, bold(13.0)), 24.0).expand(4.0);
+        let over = resp.hover_pos().is_some_and(|at| word.contains(at));
+        if let Some(bar) = lc::auto_bar(&app.plan_in(), plan).filter(|_| over || resp.has_focus()) {
+            auto_tip(&resp, &bar);
+        }
+    }
+    if resp.clicked() {
+        app.set_custom(!custom);
+    }
+    if custom && gif {
+        left(&p, "Frame rate", rect(x, y + 54.0, LABEL, 44.0), bold(13.0), SOFT);
+        gif_rates(ui, app, rect(cx, y + 50.0, cw, 52.0));
+    } else if custom {
+        left(&p, "Resolution", rect(x, y + 50.0, LABEL, 40.0), bold(13.0), SOFT);
+        left(&p, "Frame rate", rect(x, y + 100.0, LABEL, 40.0), bold(13.0), SOFT);
+        custom_rows(ui, app, rect(cx, y + 50.0, cw, 40.0), rect(cx, y + 100.0, cw, 40.0), plan);
+    }
+    h
+}
+
+/// The quality box's height: Auto's one line, or Custom's rows under it.
+fn quality_h(app: &App) -> f32 {
+    match (app.clip.fps.is_some(), app.fmt() == Format::Gif) {
+        (false, _) => 40.0,
+        (true, true) => 102.0,
+        (true, false) => 140.0,
+    }
+}
+
+/// A GIF's Custom: the frame rates, each with the height it gets, the largest that fits.
+fn gif_rates(ui: &mut Ui, app: &mut App, r: Rect) {
+    let pin = app.plan_in();
+    let fs = lc::fps_choices(pin.src.fps, Format::Gif);
+    let Some(f) = app.clip.fps else { return };
+    let measuring = app.gif_measuring();
+    let items: Vec<(String, &str)> = fs
+        .iter()
+        .map(|f| {
+            let h = if measuring { "…".to_string() } else { format!("{}p", lc::gif_height(&pin, *f)) };
+            (format!("{} fps\n{h}", lf::fps_str(*f)), "")
+        })
+        .collect();
+    if let Some(i) = segments_bare(ui, r, &items, lc::nearest(&fs, f), &[]) {
+        app.set_clip_fps(fs[i]);
+    }
+}
+
+/// Custom's rows. For a GIF, a size or rate that wouldn't fit the max size is greyed out.
+fn custom_rows(ui: &mut Ui, app: &mut App, res_r: Rect, fps_r: Rect, plan: &lc::Plan) {
+    let pin = app.plan_in();
+    let gif = plan.fmt == Format::Gif;
+    let (hs, fs) = (lc::res_options(pin.src.h, plan.fmt), lc::fps_choices(pin.src.fps, plan.fmt));
+    let (Some(h), Some(f)) = (app.clip.res, app.clip.fps) else { return };
+    let mb = lf::mb_str(plan.mb * 1e6);
+    let no_res = format!("Doesn't fit {mb} at {} fps. Raise the max size or lower the frame rate.", lf::fps_str(f));
+    let off: Vec<bool> = hs.iter().map(|h| gif && !lc::gif_fits(&pin, *h, f)).collect();
+    let items: Vec<(String, &str)> = hs.iter().zip(&off).map(|(h, o)| (format!("{h}p"), if *o { no_res.as_str() } else { "" })).collect();
+    let on = hs.iter().position(|x| *x == h).unwrap_or(0);
+    if let Some(i) = segments_bare(ui, res_r, &items, on, &off) {
+        app.set_clip_res(hs[i]);
+    }
+    let least = hs[hs.len() - 1];
+    let no_fps = format!("Doesn't fit {mb} even at {least}p. Raise the max size.");
+    let off: Vec<bool> = fs.iter().map(|f| gif && !lc::gif_fits(&pin, least, *f)).collect();
+    let items: Vec<(String, &str)> =
+        fs.iter().zip(&off).map(|(f, o)| (format!("{} fps", lf::fps_str(*f)), if *o { no_fps.as_str() } else { "" })).collect();
+    if let Some(i) = segments_bare(ui, fps_r, &items, lc::nearest(&fs, f), &off) {
+        app.set_clip_fps(fs[i]);
+    }
+}
+
+/// A chevron pointing down, or up when `open`.
+fn chevron(p: &egui::Painter, c: egui::Pos2, open: bool) {
+    let k = if open { -1.0 } else { 1.0 };
+    let pts = vec![c + vec2(-4.5, -2.25 * k), c + vec2(0.0, 2.25 * k), c + vec2(4.5, -2.25 * k)];
+    p.add(egui::Shape::line(pts, egui::Stroke::new(1.5, SOFT)));
+}
+
+/// A small spinner centred on `c`.
+fn spin(ui: &Ui, c: egui::Pos2) {
+    let p = ui.painter();
+    let t = ui.input(|i| i.time) as f32;
+    p.circle_stroke(c, 6.0, egui::Stroke::new(1.5, rgba(0xffffff26)));
+    let start = t / 0.9 * std::f32::consts::TAU;
+    let pts: Vec<_> =
+        (0..=12).map(|i| start + i as f32 / 12.0 * std::f32::consts::FRAC_PI_2).map(|a| c + 6.0 * vec2(a.cos(), a.sin())).collect();
+    p.add(egui::Shape::line(pts, egui::Stroke::new(1.5, rgba(0xffffffcc))));
+    ui.ctx().request_repaint();
+}
+
+/// The bar's colours, from the lowest step up.
+const STEPS: [u32; 7] = [0x6b4a14ff, 0x3d4b59ff, 0x3b5f80ff, 0x3e7fbfff, 0x3ea6ffff, 0x5cb4ffff, 0x7cc0ffff];
+const GIF_STEPS: [u32; 4] = [0x3b5f80ff, 0x3ea6ffff, 0x5cb4ffff, 0x7cc0ffff];
+
+/// The colour of step `k` of `n`: the top steps get the bright ones, and a video's lowest the amber.
+fn step_colour(k: usize, n: usize, gif: bool) -> egui::Color32 {
+    if gif {
+        return rgba(GIF_STEPS[(GIF_STEPS.len() + k).saturating_sub(n).min(GIF_STEPS.len() - 1)]);
+    }
+    // five steps take the amber, grey, two blues and the light blue
+    const FIVE: [usize; 5] = [0, 1, 2, 4, 6];
+    let i = if n == 5 { FIVE[k] } else { (STEPS.len() + k).saturating_sub(n).min(STEPS.len() - 1) };
+    rgba(STEPS[i])
+}
+
+/// Where `at` kbps goes along steps from `from`, 0 to 1: each step takes the same width, and within
+/// one, kbps run on a log scale.
+fn bar_pos(from: &[f64], at: f64) -> f32 {
+    let n = from.len();
+    let k = from.iter().rposition(|f| at >= *f).unwrap_or(0);
+    let lo = if k == 0 { from.get(1).map_or(at, |x| x / 2.0) } else { from[k] };
+    let hi = from.get(k + 1).copied().unwrap_or(from[k].max(1.0) * 2.0);
+    let t = if hi > lo && lo > 0.0 { ((at.max(lo).ln() - lo.ln()) / (hi.ln() - lo.ln())).clamp(0.0, 1.0) } else { 0.5 };
+    ((k as f64 + t) / n as f64) as f32
+}
+
+/// Auto's tooltip: what it aims at, then its steps along a bar, with where this clip is.
+fn auto_tip(resp: &egui::Response, bar: &lc::Bar) {
+    let mut t = egui::Tooltip::for_enabled(resp);
+    let frame = egui::Frame::new()
+        .fill(rgba(0x3a3a3aff))
+        .stroke(egui::Stroke::new(1.0, rgba(0xffffff14)))
+        .corner_radius(8)
+        .inner_margin(egui::Margin { left: 14, right: 14, top: 10, bottom: 12 })
+        .shadow(egui::Shadow { offset: [0, 4], blur: 12, spread: 0, color: egui::Color32::from_black_alpha(0x60) });
+    t.popup = t.popup.align(egui::RectAlign::TOP).align_alternatives(&[egui::RectAlign::BOTTOM]).gap(10.0).frame(frame);
+    let gif = bar.text[0].contains("GIF");
+    t.show(|ui| {
+        let w = 316.0;
+        ui.set_width(w);
+        ui.spacing_mut().item_spacing.y = 10.0;
+        let mut job = egui::text::LayoutJob::default();
+        for (k, s) in bar.text.iter().enumerate() {
+            let f = egui::TextFormat {
+                font_id: if k == 1 { bold(13.0) } else { text(13.0) },
+                color: if k == 1 { WHITE } else { INK },
+                line_height: Some(18.0),
+                ..Default::default()
+            };
+            job.append(s, 0.0, f);
+        }
+        job.wrap.max_width = w;
+        ui.add(egui::Label::new(job).wrap());
+        let (r, _) = ui.allocate_exact_size(vec2(w, 60.0), Sense::hover());
+        let p = ui.painter();
+        let n = bar.steps.len().max(1);
+        let sw = (w - 2.0 * (n as f32 - 1.0)) / n as f32;
+        let from: Vec<f64> = bar.steps.iter().map(|s| s.2).collect();
+        let by = r.min.y + 16.0;
+        for (k, (a, b, _)) in bar.steps.iter().enumerate() {
+            let sx = r.min.x + k as f32 * (sw + 2.0);
+            let round = egui::CornerRadius {
+                nw: if k == 0 { 4 } else { 0 },
+                sw: if k == 0 { 4 } else { 0 },
+                ne: if k + 1 == n { 4 } else { 0 },
+                se: if k + 1 == n { 4 } else { 0 },
+            };
+            p.rect_filled(rect(sx, by, sw, 14.0), round, step_colour(k, n, gif));
+            let (font, ink) = if k == bar.on { (bold(11.5), WHITE) } else { (text(11.5), rgba(0xd6d6d6ff)) };
+            left(p, a, rect(sx, by + 24.0, sw, 15.0), font.clone(), ink);
+            if !b.is_empty() {
+                left(p, b, rect(sx, by + 39.0, sw, 15.0), font, ink);
+            }
+            if k > 0 {
+                let mut s = lf::thousands(bar.steps[k].2.round() as usize);
+                if k + 1 == n {
+                    s.push_str(" kbps");
+                }
+                let tw = width(ui.ctx(), &s, text(11.0));
+                let tx = (sx - 1.0 - tw / 2.0).clamp(r.min.x, r.max.x - tw);
+                left(p, &s, rect(tx, r.min.y, tw + 2.0, 14.0), text(11.0), SOFT);
+            }
+        }
+        let mx = r.min.x + bar_pos(&from, bar.at) * w;
+        p.rect_filled(rect(mx - 1.0, by - 5.0, 2.0, 24.0), 1.0, WHITE);
+    });
+}
+
+/// A speaker button that opens a menu of the audio tracks, crossed out when none is ticked; its
+/// tooltip names the ticked ones. A GIF has no sound, and a video with no tracks has none to pick.
+fn audio(ui: &mut Ui, app: &mut App, b: Rect) {
+    let labels = audio_labels(app);
+    if labels.is_empty() {
+        return;
+    }
+    let sel = app.clip_tracks();
+    let names: Vec<&str> = labels.iter().enumerate().filter(|(i, _)| sel.contains(i)).map(|(_, l)| l.as_str()).collect();
+    let what = if names.is_empty() { "No sound".to_string() } else { format!("Audio: {}", names.join(", ")) };
+    let id = Id::unique("audio menu");
+    let open = egui::Popup::is_id_open(ui.ctx(), id);
+    let icon = if names.is_empty() { icons::MUTED } else { icons::VOL };
+    let resp = button_at(ui, b, icon, 18.0, (&what, ""), open, false);
+    let (tracks, dvr) = (app.track_info(), app.shadowplay());
+    egui::Popup::menu(&resp).id(id).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+        for (i, t) in tracks.iter().enumerate() {
+            let sub = la::track_text(t, i, dvr).1;
+            let label = &labels[i];
+            let w = (width(ui.ctx(), label, bold(13.5)).max(width(ui.ctx(), &sub, text(12.0))) + 52.0).max(200.0);
+            let (r, row) = ui.allocate_exact_size(vec2(w, 48.0), Sense::click());
+            let on = sel.contains(&i);
+            row.widget_info(|| WidgetInfo::selected(Role::CheckBox, true, on, label.clone()));
+            let p = ui.painter();
+            if row.hovered() || row.has_focus() {
+                p.rect_filled(r, 8.0, rgba(0xffffff1a));
+            }
+            tickbox(p, rect(r.min.x + 8.0, r.center().y - 9.0, 18.0, 18.0), on);
+            left(p, label, rect(r.min.x + 36.0, r.min.y + 5.0, w - 40.0, 20.0), bold(13.5), INK);
+            left(p, &sub, rect(r.min.x + 36.0, r.min.y + 25.0, w - 40.0, 18.0), text(12.0), rgba(0x9a9a9aff));
+            if row.clicked() {
+                app.toggle_clip_track(i);
+            }
+        }
+    });
+}
+
+/// The max size box: a number of MB, or empty for no limit.
+fn max_size(ui: &mut Ui, app: &mut App, r: Rect) {
+    let p = ui.painter().clone();
+    left(&p, "Max size", rect(r.min.x, r.min.y, LABEL, r.height()), bold(13.0), SOFT);
+    let b = rect(r.min.x + LABEL, r.min.y, 140.0, r.height());
     fill(&p, b, 10.0, rgba(0xffffff14));
     let full = !app.mb.is_empty();
-    let field = rect(b.min.x + 12.0, b.min.y, if full { 74.0 } else { 120.0 }, 40.0);
+    let field = rect(b.min.x + 12.0, b.min.y, if full { 64.0 } else { 110.0 }, b.height());
     let edit = egui::TextEdit::singleline(&mut app.mb)
         .id(Id::unique("max size"))
         .font(bold(15.0))
@@ -102,131 +396,12 @@ fn form(
         app.export();
     }
     if full {
-        let c = rect(b.max.x - 62.0, b.min.y + 8.0, 24.0, 24.0);
+        let c = rect(b.max.x - 62.0, b.center().y - 12.0, 24.0, 24.0);
         if button_at(ui, c, icons::X, 16.0, ("No limit", ""), false, false).clicked() {
             app.mb.clear();
             app.mb_changed();
         }
-        right(&p, "MB", rect(b.min.x, b.min.y, b.width() - 10.0, 40.0), bold(15.0), SOFT);
-    }
-    y += 54.0;
-    left(&p, "Format", rect(x, y, 62.0, 40.0), bold(13.0), SOFT);
-    let f = [
-        (Format::Av1, "Best quality · Least compatible"),
-        (Format::H264, "Most compatible · Lower quality"),
-        (Format::Hevc, "Better quality · Less compatible"),
-        (Format::Gif, "Plays anywhere · No sound"),
-    ];
-    let on = f.iter().position(|x| x.0 == app.fmt()).unwrap_or(0);
-    let items: Vec<(String, &str)> = f.iter().map(|(f, t)| (lc::name(*f).to_string(), *t)).collect();
-    if let Some(i) = segments(ui, rect(x + 72.0, y, iw - 72.0, 40.0), &items, on) {
-        app.set_format(f[i].0);
-    }
-    y += 54.0;
-    if has_err {
-        let b = rect(x, y, iw, 66.0);
-        fill(&p, b, 12.0, rgba(0xff6b6b14));
-        stroke(&p, b, 12.0, rgba(0xff6b6b40), 1.0);
-        let (a, c) = if no_ff {
-            ("Can't export", "ffmpeg.exe isn't in the RadClip folder".to_string())
-        } else {
-            ("Export failed", app.clip.err.clone())
-        };
-        para(&p, a, pos2(x + 14.0, y + 8.0), iw - 28.0, bold(20.0), rgba(0xff8a80ff), 1, 0.0);
-        para(&p, &c, pos2(x + 14.0, y + 38.0), iw - 28.0, text(12.5), rgba(0xe0b4b0ff), 1, 0.0);
-        y += 80.0;
-    }
-    let plan = app.plan();
-    if !no_ff {
-        quality(ui, app, rect(x, y, iw, card), &plan, custom, tracks, rows);
-        y += card + 14.0;
-    }
-    let s = if app.clip.err.is_empty() { "Export" } else { "Try again" };
-    let bw = width(ui.ctx(), s, bold(15.0)) + 44.0;
-    let b = rect(x + iw - bw, y, bw, 44.0);
-    if pill_at(ui, b, s, bold(15.0), LIGHT, !app.can_export()).clicked() {
-        app.export();
-    }
-    if plan.low && !no_ff {
-        let c = rect(b.max.x - 15.0, b.min.y - 7.0, 22.0, 22.0);
-        p.circle_filled(c.center(), 14.0, rgba(0x161616ff));
-        p.circle_filled(c.center(), 11.0, AMBER);
-        mid(&p, "!", c, bold(14.0), rgba(0x1a1300ff));
-        let resp = ui.interact(c, Id::unique("low"), Sense::hover());
-        tip(&resp, ("Low quality: max size may be too small for this clip", ""));
-    }
-}
-
-fn quality(ui: &mut Ui, app: &mut App, r: Rect, plan: &lc::Plan, custom: bool, tracks: &[TrackInfo], rows: usize) {
-    let p = ui.painter().clone();
-    fill(&p, r, 12.0, rgba(0xffffff0d));
-    let (x, iw) = (r.min.x + 14.0, r.width() - 28.0);
-    let big = format!("{}p · {} fps", plan.h, lf::fps_str(plan.f));
-    let bw = width(ui.ctx(), &big, bold(22.0));
-    left(&p, &big, rect(x, r.min.y + 10.0, bw + 4.0, 30.0), bold(22.0), INK);
-    let (s, bg, ink) = if custom { ("CUSTOM", rgba(0xffffff24), rgba(0xe8e8e8ff)) } else { ("AUTO", rgba(0x3ea6ff2e), rgba(0x7cc0ffff)) };
-    let b = rect(x + bw + 8.0, r.min.y + 17.0, width(ui.ctx(), s, bold(11.0)) + 14.0, 18.0);
-    fill(&p, b, 5.0, bg);
-    mid(&p, s, b, bold(11.0), ink);
-    if !custom {
-        let t = if plan.mb > 0.0 {
-            "Quality is set automatically to fit the max size"
-        } else {
-            "Quality is set automatically to match the original"
-        };
-        tip(&ui.interact(b, Id::unique("auto"), Sense::hover()), (t, ""));
-    }
-    let est = format!("{}{}", if plan.mb > 0.0 { "" } else { "About " }, lf::mb_str(plan.est));
-    left(&p, &est, rect(x, r.min.y + 44.0, iw, 20.0), text(13.0), SOFT);
-    let s = if custom { "Auto" } else { "Customize" };
-    let mw = width(ui.ctx(), s, bold(13.0)) + 24.0;
-    if pill_at(ui, rect(r.max.x - 14.0 - mw, r.min.y + 12.0, mw, 30.0), s, bold(13.0), (rgba(0xffffff1a), rgba(0xffffff29), INK), false)
-        .clicked()
-    {
-        app.flip_custom();
-    }
-    if !custom {
-        return;
-    }
-    let src = app.source();
-    let mut y = r.min.y + 80.0;
-    para(&p, "Resolution", pos2(x, y), iw, bold(12.0), SOFT, 1, 0.0);
-    let hs = lc::res_choices(src.h);
-    let on = lc::nearest(&hs.iter().map(|h| f64::from(*h)).collect::<Vec<_>>(), f64::from(plan.h));
-    let items: Vec<(String, &str)> = hs.iter().map(|h| (format!("{h}p"), "")).collect();
-    if let Some(i) = segments(ui, rect(x, y + 24.0, iw, 40.0), &items, on) {
-        app.clip.res = Some(hs[i]);
-        app.back_to_form();
-    }
-    y += 78.0;
-    para(&p, "Frame rate (fps)", pos2(x, y), iw, bold(12.0), SOFT, 1, 0.0);
-    let fs = lc::fps_choices(src.fps, plan.fmt);
-    let items: Vec<(String, &str)> = fs.iter().map(|f| (lf::fps_str(*f), "")).collect();
-    if let Some(i) = segments(ui, rect(x, y + 24.0, iw, 40.0), &items, lc::nearest(&fs, plan.f)) {
-        app.clip.fps = Some(fs[i]);
-        app.back_to_form();
-    }
-    y += 78.0;
-    if rows == 0 {
-        return;
-    }
-    para(&p, "Audio", pos2(x, y), iw, bold(12.0), SOFT, 1, 0.0);
-    y += 22.0;
-    let (sel, dvr) = (app.clip_tracks(), app.shadowplay());
-    for (i, t) in tracks.iter().enumerate() {
-        let b = rect(x, y, iw, 50.0);
-        let (name, sub) = la::track_text(t, i, dvr);
-        let label = la::track_label(i, &name);
-        let resp = hit(ui, b, ("clip track", i), Role::CheckBox, &label, Some(sel.contains(&i)));
-        fill(&p, b, 10.0, if resp.hovered() { rgba(0xffffff1a) } else { rgba(0xffffff0d) });
-        tickbox(&p, rect(b.min.x + 10.0, b.center().y - 10.0, 20.0, 20.0), sel.contains(&i));
-        left(&p, &label, rect(b.min.x + 42.0, b.min.y + 5.0, iw - 50.0, 20.0), bold(14.0), INK);
-        left(&p, &sub, rect(b.min.x + 42.0, b.min.y + 25.0, iw - 50.0, 18.0), text(12.0), rgba(0xa8a8a8ff));
-        focus_ring(&p, &resp);
-        if resp.clicked() {
-            app.toggle_clip_track(i);
-        }
-        y += 56.0;
+        right(&p, "MB", rect(b.min.x, b.min.y, b.width() - 10.0, b.height()), bold(15.0), SOFT);
     }
 }
 
@@ -266,7 +441,7 @@ fn exporting(ui: &mut Ui, app: &mut App, r: Rect) {
         }
     }
     if pill_at(ui, rect(r.max.x - 76.0, r.min.y + 16.0, 76.0, 36.0), "Cancel", bold(14.0), GREY, false).clicked() {
-        app.exporter.cancel();
+        app.cancel_export();
     }
 }
 
@@ -289,9 +464,10 @@ fn finished(ui: &mut Ui, app: &mut App, x: f32, mut y: f32, iw: f32, over: f64) 
         app.drag_clip();
     }
     let (Some(last), Some((h, f, _, len, _))) = (app.clip.last.clone(), app.clip.meta) else { return };
-    let (name, sub) = match &app.clip.saved {
-        Some(s) => (lf::base_of(s).to_string(), format!("Saved to {}", lf::base_of(lf::dir_of(s)))),
-        None => (lf::base_of(&last.path).to_string(), format!("{h}p · {} fps · {}", lf::fps_str(f), lc::len_text(len))),
+    let (name, sub) = if let Some(s) = &app.clip.saved {
+        (lf::base_of(s).to_string(), format!("Saved to {}", lf::base_of(lf::dir_of(s))))
+    } else {
+        (lf::base_of(&last.path).to_string(), format!("{h}p · {} fps · {}", lf::fps_str(f), lc::len_text(len)))
     };
     left(&p, &name, rect(x + 116.0, y + 14.0, iw - 126.0, 20.0), bold(13.0), INK);
     left(&p, &sub, rect(x + 116.0, y + 35.0, iw - 126.0, 18.0), text(12.5), SOFT);

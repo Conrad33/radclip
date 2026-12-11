@@ -106,9 +106,16 @@ pub struct ClipUi {
     /// the same still's pixels, for the picture under the pointer while it's dragged out
     pub still_px: Option<Pixels>,
     pub copied: Option<Instant>,
-    /// resolution and rate picks; None for Auto
+    /// resolution and rate picks under Custom (a GIF's only the rate); both None for Auto
     pub res: Option<u32>,
     pub fps: Option<f64>,
+    /// the video the test GIF measured, and its bytes per pixel per frame (None if it failed, so Auto
+    /// guesses)
+    pub gif_bpp: Option<(String, Option<f64>)>,
+    /// a test GIF is being made
+    pub gif_testing: bool,
+    /// Export was pressed for a GIF before the test GIF was done: it starts when it is
+    pub waiting: bool,
 }
 
 #[derive(Default)]
@@ -163,6 +170,8 @@ pub enum Msg {
     Sheet(String, Option<(Thumbs, Pixels)>),
     Encoders(Box<Encoders>),
     Progress(f64),
+    /// the test GIF's video and bytes per pixel per frame, or why it failed
+    GifTest(String, Result<f64, String>),
     Exported(Result<ClipDone, String>),
     /// a finished clip, copied to where it was saved, or why not
     Saved(String, String, Result<(), String>),
@@ -939,10 +948,14 @@ impl App {
     pub fn clip_tracks(&self) -> Vec<usize> {
         if self.fmt() == Format::Gif { vec![] } else { self.clip.tracks.clone().unwrap_or_else(|| self.play_tracks()) }
     }
-    /// Plays the tracks that should be heard now: the clip's while its panel is open.
+    /// The tracks that should be heard now: the clip's while its panel is open. A GIF has no sound,
+    /// but the video keeps its own rather than going quiet.
+    pub fn heard_tracks(&self) -> Vec<usize> {
+        let clip = self.open == Open::Clip && self.fmt() != Format::Gif;
+        if clip { self.clip_tracks() } else { self.play_tracks() }
+    }
     pub fn audio_apply(&self) {
-        let t = if self.open == Open::Clip { self.clip_tracks() } else { self.play_tracks() };
-        self.engine.audio().set_tracks(&t);
+        self.engine.audio().set_tracks(&self.heard_tracks());
     }
 
     // ---------- panels ----------
@@ -1016,15 +1029,14 @@ impl App {
         }
     }
 
-    /// Whether any quality setting isn't Auto.
-    pub fn custom(&self) -> bool {
-        let audio = self.fmt() != Format::Gif && self.clip.tracks.as_ref().is_some_and(|t| *t != self.play_tracks());
-        self.clip.res.is_some() || self.clip.fps.is_some() || audio
-    }
-
     /// What an export with the current settings will produce.
     pub fn plan(&self) -> lc::Plan {
-        lc::plan(&lc::PlanIn {
+        lc::plan(&self.plan_in())
+    }
+
+    /// The current settings, for working out an export.
+    pub fn plan_in(&self) -> lc::PlanIn {
+        lc::PlanIn {
             fmt: self.fmt(),
             src: self.source(),
             len: self.clip.e - self.clip.s,
@@ -1032,9 +1044,9 @@ impl App {
             res: self.clip.res,
             fps: self.clip.fps,
             audio: self.clip_tracks(),
-            n_audio: self.n_tracks(),
-            file: self.cur().map(|f| (f.size, self.dur())),
-        })
+            src_kbps: self.media.as_ref().and_then(|m| m.video_kbps),
+            gif_bpp: self.clip.gif_bpp.as_ref().filter(|(at, _)| Some(at) == self.cur().map(|f| &f.path)).and_then(|x| x.1),
+        }
     }
 
     /// Sets the clip's start or end to the frame on screen.
@@ -1064,8 +1076,45 @@ impl App {
         self.ready() && !self.no_ffmpeg() && self.clip.e - self.clip.s >= 0.05
     }
 
+    /// Whether the test GIF has measured this video (or failed to).
+    fn gif_measured(&self) -> bool {
+        self.clip.gif_bpp.as_ref().map(|x| &x.0) == self.cur().map(|f| &f.path)
+    }
+
+    /// Whether a GIF's height still waits on the test GIF: a max size, and this video not measured yet.
+    /// Until it's done the quality box says Measuring, and Export waits for it.
+    pub fn gif_measuring(&self) -> bool {
+        self.fmt() == Format::Gif && lc::parse_mb(&self.mb) > 0.0 && !self.no_ffmpeg() && !self.gif_measured()
+    }
+
+    /// Makes a test GIF of the video, off the main thread and at low priority, once the clip panel is
+    /// open, whatever the format, so it's usually done before GIF is picked. It's made once a video,
+    /// from across the whole of it, and every range uses what it measured.
+    fn test_gif(&mut self) {
+        if self.clip.gif_testing || self.open != Open::Clip || !self.ready() || self.enc.is_none() || self.no_ffmpeg() {
+            return;
+        }
+        if self.gif_measured() {
+            return;
+        }
+        let Some(at) = self.cur().map(|f| f.path.clone()) else { return };
+        let (src, dur) = (self.source(), self.dur());
+        self.clip.gif_testing = true;
+        self.spawn(move || {
+            let r = clip::gif_probe(&at, (0.0, dur), (src.w, src.h));
+            Msg::GifTest(at, r)
+        });
+    }
+
     pub fn export(&mut self) {
         if self.clip.busy || !self.can_export() {
+            return;
+        }
+        if self.gif_measuring() {
+            // shows as exporting, and starts when the test GIF is done
+            (self.clip.waiting, self.clip.busy, self.clip.pct, self.clip.meta) = (true, true, 0.0, None);
+            self.clip.err.clear();
+            self.dirty = true;
             return;
         }
         let Some(path) = self.cur().map(|f| f.path.clone()) else { return };
@@ -1086,6 +1135,16 @@ impl App {
         let ex = self.exporter.clone();
         self.spawn(move || Msg::Exported(ex.export(&on, opts)));
         self.dirty = true;
+    }
+
+    /// Cancels the export, or one still waiting on the test GIF.
+    pub fn cancel_export(&mut self) {
+        if self.clip.waiting {
+            (self.clip.waiting, self.clip.busy) = (false, false);
+            self.dirty = true;
+        } else {
+            self.exporter.cancel();
+        }
     }
 
     fn exported(&mut self, r: Result<ClipDone, String>) {
@@ -1265,6 +1324,7 @@ impl App {
         while let Ok(m) = self.rx.try_recv() {
             self.message(m);
         }
+        self.test_gif();
         let now = Instant::now();
         let due = |t: Option<Instant>| t.is_some_and(|t| t <= now);
         if !self.loaded && self.list.idx.is_some() {
@@ -1419,6 +1479,16 @@ impl App {
             Msg::Sheet(p, Some((t, px))) if here(self, &p) => self.fresh.push((Fresh::Sheet(t), px)),
             Msg::Encoders(e) => (self.enc, self.enc_loading) = (Some(*e), false),
             Msg::Progress(p) => self.clip.pct = p,
+            Msg::GifTest(at, r) => {
+                self.clip.gif_testing = false;
+                self.clip.gif_bpp = Some((at, r.ok()));
+                self.drop_unfit_size();
+                self.dirty = true;
+                if self.clip.waiting {
+                    (self.clip.waiting, self.clip.busy) = (false, false);
+                    self.export();
+                }
+            }
             Msg::Exported(r) => self.exported(r),
             Msg::Saved(from, to, r) => self.saved(&from, to, r),
             Msg::Update(r, manual) => self.updated(r, manual),

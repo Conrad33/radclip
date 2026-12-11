@@ -16,7 +16,7 @@ FF_COMPONENTS=(
   --enable-bsfs
   --enable-protocol=file,pipe
   --enable-indev=lavfi
-  --enable-filter=scale,fps,format,split,palettegen,paletteuse,amix,aresample,aformat,amerge,pan,volume,null,anull,copy,setpts,asetpts,trim,atrim,color,anullsrc,aevalsrc,tile,thumbnail,showinfo,nullsink
+  --enable-filter=scale,fps,format,split,concat,palettegen,paletteuse,amix,aresample,aformat,amerge,pan,volume,null,anull,copy,setpts,asetpts,trim,atrim,color,anullsrc,aevalsrc,tile,thumbnail,showinfo,nullsink
 )
 # where the AMD encoder headers come from (header-only; the runtime ships with AMD's driver)
 AMF_COMMIT=57ee0cfb0e1a08d9041f77435653794c1b012be0

@@ -75,6 +75,8 @@ pub struct Input {
     pub duration: f64,
     /// seconds taken off every timestamp
     pub origin: f64,
+    /// the file's size in bytes
+    size: u64,
 }
 // SAFETY: only the thread that owns it uses the context.
 unsafe impl Send for Input {}
@@ -99,7 +101,8 @@ impl Input {
             if r < 0 {
                 return Err(err(r));
             }
-            let mut me = Input { ctx, video: 0, audio: vec![], duration: 0.0, origin: 0.0 };
+            let size = std::fs::metadata(path).map_or(0, |m| m.len());
+            let mut me = Input { ctx, video: 0, audio: vec![], duration: 0.0, origin: 0.0, size };
             // MP4 and MKV headers say everything needed. Reading packets to find out more takes a
             // while, so it's only done when something is missing.
             if me.streams().is_empty() || (*ctx).duration <= 0 || me.streams().iter().any(|s| !complete(*s)) {
@@ -142,6 +145,22 @@ impl Input {
     pub fn base(&self, stream: usize) -> f64 {
         // SAFETY: as above.
         unsafe { q((*self.streams()[stream]).time_base) }
+    }
+
+    /// The video's own bitrate (kbps): its stream's, when the file says (FFmpeg works it out for MP4),
+    /// else the file's size ÷ its length − its audio. An audio track that doesn't say
+    /// counts as 128 kbps, the stereo AAC rate YouTube and Twitch recommend.
+    pub fn video_kbps(&self) -> Option<f64> {
+        let kbps = |stream: usize| {
+            // SAFETY: streams and their parameters live as long as the context.
+            let b = unsafe { (*self.params(stream)).bit_rate };
+            (b > 0).then(|| b as f64 / 1000.0)
+        };
+        if let Some(v) = kbps(self.video) {
+            return Some(v);
+        }
+        let audio: f64 = self.audio.iter().map(|a| kbps(*a).unwrap_or(128.0)).sum();
+        (self.size > 0 && self.duration > 0.0).then(|| self.size as f64 * 8.0 / 1000.0 / self.duration - audio).filter(|v| *v > 0.0)
     }
 
     /// The video's average frame rate, if the file says.
@@ -795,6 +814,17 @@ impl Resampler {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_videos_own_bitrate() {
+        let kbps = |name: &str| Input::open(&format!("{}/test/media/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap().video_kbps();
+        // MP4: the video stream's own, below the file's 218 kbps with its audio
+        let mp4 = kbps("steps.mp4").unwrap();
+        assert!((150.0..170.0).contains(&mp4), "{mp4}");
+        // WebM says nothing per stream, and this one has no audio: the whole file's
+        let webm = kbps("steps.webm").unwrap();
+        assert!((140.0..160.0).contains(&webm), "{webm}");
+    }
 
     /// Decodes every frame of a clip as playback does on a graphics card, and counts those that stayed
     /// on the card.

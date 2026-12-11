@@ -39,33 +39,59 @@ impl App {
         let n = lc::parse_mb(&self.mb);
         self.keep("clipMb", n);
         self.clip.err.clear();
+        self.drop_unfit_size();
     }
 
     pub fn set_format(&mut self, now: Format) {
         let was = self.fmt();
         self.keep("clipFormat", now);
         if (was == Format::Gif) != (now == Format::Gif) {
-            // GIF and video frame rates don't carry over either
-            self.clip.fps = None;
-            let res = self.clip.res.take();
-            let auto = self.plan().h;
-            self.clip.res = lc::res_after_format(was, now, res, self.source().h, auto);
+            // GIF and video sizes and frame rates differ, so they go back to their defaults
+            (self.clip.res, self.clip.fps) = (None, None);
         }
         self.clip.err.clear();
         self.audio_apply();
     }
 
-    /// Customize starts from what Auto picked, so nothing changes until you pick something else; Auto
-    /// puts resolution, frame rate and audio back to automatic.
-    pub fn flip_custom(&mut self) {
-        if self.custom() {
-            (self.clip.res, self.clip.fps, self.clip.tracks) = (None, None, None);
-            self.audio_apply();
-        } else {
+    /// Opens Custom, starting from what Auto picked, or closes it back to Auto. A GIF's Custom picks only
+    /// the frame rate: its height is the largest that fits.
+    pub fn set_custom(&mut self, on: bool) {
+        if on && self.fmt() == Format::Gif {
+            self.clip.fps = Some(self.plan().f);
+        } else if on {
             let p = self.plan();
-            (self.clip.res, self.clip.fps) = (Some(p.h), Some(p.f));
+            let i = self.plan_in();
+            let hs = lc::res_options(i.src.h, i.fmt);
+            let h = hs.iter().copied().find(|h| *h <= p.h).unwrap_or(hs[hs.len() - 1]);
+            (self.clip.res, self.clip.fps) = (Some(h), Some(p.f));
+            self.drop_unfit_size();
+        } else {
+            (self.clip.res, self.clip.fps) = (None, None);
         }
-        self.clip.err.clear();
+        self.back_to_form();
+    }
+
+    /// Picks a frame rate under Custom.
+    pub fn set_clip_fps(&mut self, f: f64) {
+        self.clip.fps = Some(f);
+        self.drop_unfit_size();
+        self.back_to_form();
+    }
+
+    /// Picks a resolution under Custom.
+    pub fn set_clip_res(&mut self, h: u32) {
+        self.clip.res = Some(h);
+        self.back_to_form();
+    }
+
+    /// A GIF size picked under Custom that no longer fits the max size goes down to the largest that does.
+    pub(crate) fn drop_unfit_size(&mut self) {
+        let i = self.plan_in();
+        let (Some(h), Some(f)) = (self.clip.res, self.clip.fps) else { return };
+        if i.fmt == Format::Gif && !lc::gif_fits(&i, h, f) {
+            let hs = lc::res_options(i.src.h, i.fmt);
+            self.clip.res = Some(hs.iter().copied().find(|h| lc::gif_fits(&i, *h, f)).unwrap_or(hs[hs.len() - 1]));
+        }
     }
 
     pub fn toggle_clip_track(&mut self, i: usize) {
