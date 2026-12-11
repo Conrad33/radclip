@@ -1537,7 +1537,10 @@ mod tests {
         let thumbs = |a: &App| {
             a.list.thumb_jobs == 0
                 && !a.list.visible.is_empty()
-                && a.list.visible.iter().all(|p| a.list.thumbs.get(p).is_some_and(|t| t.img.is_some() || t.bad))
+                // each row on screen has its picture, or there's none to have (as run_thumbs sees it)
+                && a.list.visible.iter().all(|p| {
+                    a.list.thumbs.get(p).is_some_and(|t| !t.loading && (t.img.is_some() || t.bad || (t.known && t.path.is_none())))
+                })
         };
         shoot(&mut app, &mut u, "up-next", &|a| still(a) && thumbs(a));
 
