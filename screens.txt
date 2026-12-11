@@ -1,0 +1,9 @@
+about: same
+clip: same
+diagnostics: same
+empty: same
+info: same
+menu: same
+player: same
+settings: same
+up-next: changed
