@@ -115,10 +115,11 @@ fn comment(found: &[(String, Img, Change)], gone: &[String], none_before: bool, 
     if !gone.is_empty() {
         let _ = writeln!(s, "No longer drawn: {}.\n", gone.join(", "));
     }
-    s.push_str(
-        "<sub>The moving pictures switch between main (grey label) and this pull request (blue label) every second. \
-         Drawn by `window::tests::ui_screens` with the test videos. Click a picture to see it full size.</sub>\n",
-    );
+    s.push_str("<sub>");
+    if found.iter().any(|f| matches!(&f.2, Change::Changed(_, c) if c.blink.is_some())) {
+        s.push_str("The moving pictures switch between main (grey label) and this pull request (blue label) every second. ");
+    }
+    s.push_str("Drawn by `window::tests::ui_screens` with the test videos. Click a picture to see it full size.</sub>\n");
     s
 }
 
