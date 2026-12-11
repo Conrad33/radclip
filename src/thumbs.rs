@@ -124,29 +124,38 @@ pub fn list_thumb(path: &str) -> Result<ListThumb, String> {
     let jpg = base.with_extension("jpg");
     let durf = base.with_extension("dur");
     let found = |dur: Option<f64>| ListThumb { thumb: jpg.exists().then(|| jpg.to_string_lossy().into_owned()), dur };
+    let part = base.with_extension("jpg.part");
+    let grab = |at: f64| {
+        let ok = process::run(
+            process::ffmpeg_background()
+                .args(["-hide_banner", "-nostdin", "-y", "-loglevel", "error", "-skip_frame", "nokey", "-noaccurate_seek", "-ss"])
+                .arg(format!("{at:.3}"))
+                .args(["-i", path, "-an", "-sn", "-dn", "-frames:v", "1", "-vf", "scale=240:-2", "-q:v", "5", "-f", "image2"])
+                .arg(&part)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null()),
+        );
+        let made = ok && part.exists() && std::fs::rename(&part, &jpg).is_ok();
+        if !made {
+            let _ = std::fs::remove_file(&part);
+        }
+        made
+    };
     if let Ok(s) = std::fs::read_to_string(&durf) {
+        // cached with no picture, maybe by a version that didn't try the first keyframe
+        if !jpg.exists() {
+            grab(0.0);
+        }
         return Ok(found(s.trim().parse().ok().filter(|d: &f64| *d > 0.0)));
     }
     // 1. the length, from the file's header
-    let dur = crate::probe::probe(path).ok().and_then(|p| p.duration);
-    // 2. one keyframe about 10% in (at most 30 s), scaled to 240 px wide
+    let dur = crate::probe::probe(path).ok().and_then(|p| p.duration).filter(|d| *d > 0.0);
+    // 2. one keyframe about 10% in (at most 30 s), scaled to 240 px wide. A video with no keyframe
+    // from there on (a short clip, or a recording with one keyframe at the start) gives no frame and
+    // still succeeds: the first keyframe then
     let at = dur.map_or(0.0, |d| (d * 0.1).min(30.0));
-    let part = base.with_extension("jpg.part");
-    let ok = process::run(
-        process::ffmpeg_background()
-            .args(["-hide_banner", "-nostdin", "-y", "-loglevel", "error", "-skip_frame", "nokey", "-noaccurate_seek", "-ss"])
-            .arg(format!("{at:.3}"))
-            .args(["-i", path, "-an", "-sn", "-dn", "-frames:v", "1", "-vf", "scale=240:-2", "-q:v", "5", "-f", "image2"])
-            .arg(&part)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null()),
-    );
-    if ok && part.exists() {
-        let _ = std::fs::rename(&part, &jpg);
-    } else {
-        let _ = std::fs::remove_file(&part);
-    }
+    let _ = grab(at) || (at > 0.0 && grab(0.0));
     let _ = std::fs::write(&durf, dur.map_or_default(|d| format!("{d:.3}")));
     Ok(found(dur))
 }
@@ -209,6 +218,25 @@ mod tests {
             assert!(std::fs::metadata(&jpg).unwrap().len() > 0, "{f}: empty thumbnail");
             let sheet = timeline(&f, 2.0, 160, 90).unwrap_or_else(|e| panic!("{f}: {e}"));
             assert!(std::fs::metadata(&sheet.sheet).unwrap().len() > 0, "{f}: empty previews");
+        }
+    }
+
+    /// A video whose only keyframe is its first, so there's none 10% in: the thumbnail is that one,
+    /// also for a video an earlier version cached without one.
+    #[test]
+    #[ignore = "runs ffmpeg.exe"]
+    fn ffmpeg_thumbnails_a_video_with_one_keyframe() {
+        for name in ["magenta.mp4", "steps.mkv"] {
+            let f = format!("{}/test/media/{name}", env!("CARGO_MANIFEST_DIR"));
+            let key = cache_key(&f, &std::fs::metadata(&f).unwrap());
+            for ext in ["jpg", "dur"] {
+                let _ = std::fs::remove_file(list_dir().join(&key).with_extension(ext));
+            }
+            let jpg = list_thumb(&f).unwrap().thumb.unwrap_or_else(|| panic!("{name}: no thumbnail"));
+            assert!(std::fs::metadata(&jpg).unwrap().len() > 0, "{name}: empty thumbnail");
+            // cached with its length and no picture, as earlier versions left it: tried again
+            std::fs::remove_file(&jpg).unwrap();
+            assert!(list_thumb(&f).unwrap().thumb.is_some(), "{name}: no thumbnail after a cached failure");
         }
     }
 
