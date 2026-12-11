@@ -152,7 +152,10 @@ fn quality(ui: &mut Ui, app: &mut App, x: f32, y: f32, cw: f32, plan: &lc::Plan)
     } else if !custom {
         let s = format!("{}p · {} fps", plan.h, lf::fps_str(plan.f));
         right(&p, &s, rect(cx, y, cw - 34.0, 40.0), text(13.0), rgba(0x9a9a9aff));
-        if let Some(bar) = lc::auto_bar(&app.plan_in(), plan) {
+        // only over the word Auto, so the tooltip doesn't cover the panel while you reach for the box
+        let word = rect(cx + 12.0, y + 8.0, width(ui.ctx(), mode, bold(13.0)), 24.0).expand(4.0);
+        let over = resp.hover_pos().is_some_and(|at| word.contains(at));
+        if let Some(bar) = lc::auto_bar(&app.plan_in(), plan).filter(|_| over || resp.has_focus()) {
             auto_tip(&resp, &bar);
         }
     }
@@ -268,9 +271,6 @@ fn bar_pos(from: &[f64], at: f64) -> f32 {
 
 /// Auto's tooltip: what it aims at, then its steps along a bar, with where this clip is.
 fn auto_tip(resp: &egui::Response, bar: &lc::Bar) {
-    if !resp.hovered() && !resp.has_focus() {
-        return;
-    }
     let mut t = egui::Tooltip::for_enabled(resp);
     let frame = egui::Frame::new()
         .fill(rgba(0x3a3a3aff))

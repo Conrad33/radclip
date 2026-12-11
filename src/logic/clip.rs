@@ -14,8 +14,8 @@
 //! A GIF's size depends on what's in the picture, so before Auto picks, a test GIF made from four half
 //! seconds spread across the range measures this clip's bytes per pixel per frame (`App::probe_gif`).
 //! Auto then uses 25 fps once 480p fits at 25, else 20 fps while 360p fits at 20, else 12.5 fps
-//! while 360p fits at 12.5, else 10 fps, at the largest height that fits at that rate (up to 480p,
-//! aiming 3% under the max size). Without a max size it uses 480p at 25 fps. Sizes and rates you pick
+//! while 360p fits at 12.5, else 10 fps, at the largest height that fits at that rate (up to the
+//! original's, aiming 3% under the max size). Without a max size it uses the original's size at 25 fps. Sizes and rates you pick
 //! that wouldn't fit can't be picked. GIF frame rates are limited to ones that play evenly, because GIF
 //! stores frame times in hundredths of a second.
 
@@ -389,7 +389,7 @@ pub const GIF_BPP_GUESS: f64 = 0.4;
 /// What a GIF aims at: 3% under the max size, as the test GIF's estimate already runs 3 to 7% over.
 const GIF_AIM: f64 = 0.97;
 
-/// The largest GIF Auto makes, and the height the frame rates below 25 fps try to keep.
+/// The height 25 fps needs before Auto uses it, and the one the rates below 25 fps try to keep.
 const GIF_TOP: u32 = 480;
 const GIF_KEEP: u32 = 360;
 
@@ -404,9 +404,9 @@ pub fn gif_fits(i: &PlanIn, h: u32, f: f64) -> bool {
     i.mb <= 0.0 || gif_bytes(i, h.min(i.src.h), f) <= i.mb * 1e6 * GIF_AIM
 }
 
-/// The height Auto aims for at `f` fps: the largest that fits, up to 480p (or the original's).
+/// The height a GIF gets at `f` fps: the largest that fits, up to the original's.
 pub fn gif_height(i: &PlanIn, f: f64) -> u32 {
-    let top = GIF_TOP.min(i.src.h);
+    let top = i.src.h;
     if i.mb <= 0.0 {
         return top;
     }
@@ -796,16 +796,16 @@ mod tests {
             let p = plan(i);
             (p.h, p.f)
         };
-        // no max size: 480p at 25 fps
-        assert_eq!(pick(&g(0., None, None)), (480, 25.));
+        // no max size: the original's size at 25 fps
+        assert_eq!(pick(&g(0., None, None)), (1080, 25.));
         // 25 fps once 480p fits at it, else 20 while 360p fits, else 12.5, else 10; at each, the
-        // largest height that fits, up to 480p
-        assert_eq!(pick(&g(25., None, None)), (480, 25.));
+        // largest height that fits, up to the original's
+        assert_eq!(pick(&g(25., None, None)), (522, 25.));
         assert_eq!(pick(&g(15., None, None)), (452, 20.));
         assert_eq!(pick(&g(7., None, None)), (390, 12.5));
         assert_eq!(pick(&g(3., None, None)), (286, 10.));
         // the test GIF measured a simpler clip: more fits
-        assert_eq!(pick(&PlanIn { gif_bpp: Some(0.2), ..g(15., None, None) }), (480, 25.));
+        assert_eq!(pick(&PlanIn { gif_bpp: Some(0.2), ..g(15., None, None) }), (572, 25.));
         let p = plan(&g(7., None, None));
         assert!(p.shrink && p.est <= 7e6 && gif_fits(&g(7., None, None), p.h, p.f) && !gif_fits(&g(7., None, None), p.h + 20, p.f));
         // Custom's frame rate gets the largest height that fits it, kept under the max size
@@ -821,7 +821,7 @@ mod tests {
         let i = g(15., None, None);
         let b = auto_bar(&i, &plan(&i)).unwrap();
         let labels: Vec<_> = b.steps.iter().map(|s| (s.0.as_str(), s.1.as_str())).collect();
-        assert_eq!(labels, [("10 fps", "480p"), ("12.5 fps", "480p"), ("20 fps", "452p"), ("25 fps", "404p")]);
+        assert_eq!(labels, [("10 fps", "638p"), ("12.5 fps", "572p"), ("20 fps", "452p"), ("25 fps", "404p")]);
         assert_eq!((b.on, b.at), (2, 24000.));
         assert_eq!(b.steps[0].2, 0.);
         assert_eq!(b.text.concat(), "Automatically sets the quality for this GIF to best fit within 15.0 MB (24,000 kbps over 5.0 s).");

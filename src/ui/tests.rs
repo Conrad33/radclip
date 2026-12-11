@@ -260,6 +260,22 @@ fn the_clip_panel_picks_a_frame_rate_and_a_resolution() {
     h.run_steps(2);
     // Auto, with the frame rate and resolution rows only under Custom
     assert!(h.query_by_role_and_label(Role::RadioButton, "30 fps").is_none());
+    // its tooltip shows over the word Auto, not the rest of the box
+    h.state_mut().mb = "10".into();
+    h.state_mut().mb_changed();
+    h.run_steps(2);
+    let tip = "Automatically sets the quality for this clip";
+    let r = h.get_by_label("Quality: Auto").rect();
+    h.event(egui::Event::PointerMoved(egui::pos2(r.center().x as f32, r.center().y as f32)));
+    h.run_steps(2);
+    assert!(h.query_by_label_contains(tip).is_none());
+    h.event(egui::Event::PointerMoved(egui::pos2(r.min.x as f32 + 20.0, r.center().y as f32)));
+    h.run_steps(2);
+    h.get_by_label_contains(tip);
+    h.event(egui::Event::PointerGone);
+    h.state_mut().mb.clear();
+    h.state_mut().mb_changed();
+    h.run_steps(2);
     let auto = h.state().plan();
     h.get_by_label("Quality: Auto").click();
     h.run_steps(2);
