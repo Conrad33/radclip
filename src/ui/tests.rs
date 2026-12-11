@@ -9,7 +9,7 @@ use crate::gpu::Gpu;
 use crate::logic::keys::Action;
 use egui::accesskit::Role;
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -230,11 +230,8 @@ fn the_finished_clip_drags_out_as_its_file() {
     let path = media("bravo.mp4");
     {
         let c = &mut h.state_mut().clip;
-        (c.done, c.last, c.meta) = (
-            true,
-            Some(crate::clip::ClipDone { path: path.clone(), size: 11272 }),
-            Some((180, 30.0, Format::H264, 2.0, 0.0)),
-        );
+        (c.done, c.last, c.meta) =
+            (true, Some(crate::clip::ClipDone { path: path.clone(), size: 11272 }), Some((180, 30.0, Format::H264, 2.0, 0.0)));
     }
     h.run_steps(2);
     let at = h.get_by_label("Finished clip").rect().center();
@@ -261,14 +258,22 @@ fn the_clip_panel_picks_a_frame_rate_and_a_resolution() {
     h.get_by_role_and_label(Role::RadioButton, "H.264").click();
     h.run_steps(2);
     let src = h.state().source();
+    // both start on Auto, which shows what it will use
+    let auto_fps = format!("Auto {}", crate::logic::format::fps_str(src.fps.min(60.0)));
+    let auto_res = format!("Auto {}p", src.h);
+    assert_eq!(h.get_by_role_and_label(Role::RadioButton, &auto_fps).accesskit_node().toggled(), Some(egui::accesskit::Toggled::True));
+    assert_eq!(h.get_by_role_and_label(Role::RadioButton, &auto_res).accesskit_node().toggled(), Some(egui::accesskit::Toggled::True));
     let f = crate::logic::clip::fps_choices(src.fps, Format::H264)[1];
     h.get_by_role_and_label(Role::RadioButton, &crate::logic::format::fps_str(f)).click();
     h.run_steps(2);
     assert_eq!(h.state().clip.fps, Some(f));
+    h.get_by_role_and_label(Role::RadioButton, &auto_fps).click();
+    h.run_steps(2);
+    assert_eq!(h.state().clip.fps, None);
     h.get_by_role_and_label(Role::RadioButton, &src.h.to_string()).click();
     h.run_steps(2);
     assert_eq!(h.state().clip.res, Some(src.h));
-    h.get_by_role_and_label(Role::RadioButton, "Auto").click();
+    h.get_by_role_and_label(Role::RadioButton, &auto_res).click();
     h.run_steps(2);
     assert_eq!(h.state().clip.res, None);
     // a GIF starts from its own frame rate, and a size that wouldn't fit can't be picked
@@ -287,6 +292,28 @@ fn the_clip_panel_picks_a_frame_rate_and_a_resolution() {
     h.get_by_role_and_label(Role::RadioButton, "240").click();
     h.run_steps(2);
     assert_eq!(h.state().clip.res, Some(240));
+}
+
+/// A max size too small for the clip shows a warning that says what size would be enough.
+#[test]
+fn a_max_size_too_small_says_what_would_be_enough() {
+    let mut h = opened("alpha.mp4");
+    h.get_by_label("Clip").click();
+    h.run_steps(2);
+    until(&mut h, "the encoders", |a| a.enc.is_some());
+    h.state_mut().enc = Some(crate::encoders::Encoders { ffmpeg: true, ..Default::default() });
+    h.get_by_role_and_label(Role::RadioButton, "H.264").click();
+    h.run_steps(2);
+    assert!(h.query_by_label("Low quality").is_none());
+    h.state_mut().mb = "0.01".into();
+    h.state_mut().mb_changed();
+    h.run_steps(2);
+    let p = h.state().plan();
+    let want = crate::logic::clip::low_text(p.low.expect("low quality"), p.h);
+    let at = h.get_by_label("Low quality").rect().center();
+    h.event(egui::Event::PointerMoved(at));
+    h.run_steps(2);
+    h.get_by_label(&want);
 }
 
 #[test]

@@ -53,8 +53,9 @@ impl App {
         self.audio_apply();
     }
 
-    pub fn set_clip_fps(&mut self, f: f64) {
-        self.clip.fps = Some(f);
+    /// Picks a frame rate; None for Auto.
+    pub fn set_clip_fps(&mut self, f: Option<f64>) {
+        self.clip.fps = f;
         self.drop_unfit_size();
         self.back_to_form();
     }

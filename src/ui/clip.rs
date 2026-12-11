@@ -41,7 +41,9 @@ pub fn draw(ui: &mut Ui, app: &mut App) {
             left(&p, if done { "Done" } else { "Clip" }, rect(x, y, iw, 20.0), bold(15.0), INK);
             let rt = match &app.clip.last {
                 Some(l) if done => lf::mb_str(l.size as f64),
-                _ => lc::len_text(app.clip.e - app.clip.s),
+                _ if busy || no_ff => lc::len_text(app.clip.e - app.clip.s),
+                // the size Auto expects, before exporting
+                _ => lc::len_size_text(app.clip.e - app.clip.s, &app.plan()),
             };
             right(&p, &rt, rect(x, y, iw, 20.0), bold(13.0), SOFT);
             if !busy && !done && !no_ff {
@@ -87,13 +89,8 @@ fn form(ui: &mut Ui, app: &mut App, x: f32, mut y: f32, iw: f32, has_err: bool, 
     y += 54.0;
     let plan = app.plan();
     if !no_ff {
-        let src = app.source();
         left(&p, "Frame rate", rect(x, y, LABEL, 40.0), bold(13.0), SOFT);
-        let fs = lc::fps_choices(src.fps, plan.fmt);
-        let items: Vec<(String, &str)> = fs.iter().map(|f| (lf::fps_str(*f), "")).collect();
-        if let Some(i) = segments(ui, rect(cx, y, cw, 40.0), &items, lc::nearest(&fs, plan.f)) {
-            app.set_clip_fps(fs[i]);
-        }
+        frame_rate(ui, app, rect(cx, y, cw, 40.0), &plan);
         y += 54.0;
         left(&p, "Resolution", rect(x, y, LABEL, 40.0), bold(13.0), SOFT);
         resolution(ui, app, rect(cx, y, cw, 40.0), &plan);
@@ -119,30 +116,48 @@ fn form(ui: &mut Ui, app: &mut App, x: f32, mut y: f32, iw: f32, has_err: bool, 
     if pill_at(ui, b, s, bold(15.0), LIGHT, !app.can_export()).clicked() {
         app.export();
     }
-    if plan.low && !no_ff {
+    if let Some(mb) = plan.low.filter(|_| !no_ff) {
         let c = rect(b.max.x - 15.0, b.min.y - 7.0, 22.0, 22.0);
         p.circle_filled(c.center(), 14.0, rgba(0x161616ff));
         p.circle_filled(c.center(), 11.0, AMBER);
         mid(&p, "!", c, bold(14.0), rgba(0x1a1300ff));
         let resp = ui.interact(c, Id::unique("low"), Sense::hover());
-        tip(&resp, ("Low quality: max size may be too small for this clip", ""));
+        resp.widget_info(|| WidgetInfo::labeled(Role::Image, true, "Low quality"));
+        tip(&resp, (&lc::low_text(mb, plan.h), ""));
     }
 }
 
-/// Auto, then the sizes you can pick. Auto shows the size it will use when that's known before
-/// exporting. A GIF size that wouldn't fit the max size is greyed out.
+/// Auto, then the frame rates you can pick. Auto shows the rate it will use.
+fn frame_rate(ui: &mut Ui, app: &mut App, r: Rect, plan: &lc::Plan) {
+    let pin = app.plan_in();
+    let fs = lc::fps_choices(pin.src.fps, plan.fmt);
+    let auto_f = lc::plan(&lc::PlanIn { fps: None, ..pin }).f;
+    let why = match (plan.fmt == Format::Gif, plan.mb > 0.0) {
+        (true, _) => "Uses 20 fps, or the original frame rate when it's lower",
+        (false, true) => {
+            "Keeps the original frame rate, at most 60 fps. Uses 30 fps when the max size is too small for 720p at the original rate."
+        }
+        (false, false) => "Keeps the original frame rate, at most 60 fps",
+    };
+    let items: Vec<(String, &str)> =
+        std::iter::once((format!("Auto\n{}", lf::fps_str(auto_f)), why)).chain(fs.iter().map(|f| (lf::fps_str(*f), ""))).collect();
+    let on = app.clip.fps.map_or(0, |f| lc::nearest(&fs, f) + 1);
+    if let Some(i) = segments(ui, r, &items, on) {
+        app.set_clip_fps(if i == 0 { None } else { Some(fs[i - 1]) });
+    }
+}
+
+/// Auto, then the sizes you can pick. Auto shows the size it will use. A GIF size that wouldn't fit
+/// the max size is greyed out.
 fn resolution(ui: &mut Ui, app: &mut App, r: Rect, plan: &lc::Plan) {
     let gif = plan.fmt == Format::Gif;
     let pin = app.plan_in();
     let hs = lc::res_options(pin.src.h, plan.fmt);
     let limited = plan.mb > 0.0;
-    let auto_h = if gif { Some(lc::plan(&lc::PlanIn { res: None, ..pin.clone() }).h) } else { (!limited).then_some(pin.src.h) };
-    let auto = auto_h.map_or_else(|| "Auto".to_string(), |h| format!("Auto\n{h}p"));
+    let auto_h = lc::plan(&lc::PlanIn { res: None, ..pin.clone() }).h;
+    let auto = format!("Auto\n{auto_h}p");
     let why = match (gif, limited) {
-        (false, true) => {
-            "Picks the resolution that looks best at this max size and frame rate. Tests short samples of the clip at each \
-             resolution and compares them with the VMAF quality metric."
-        }
+        (false, true) => "Uses the highest resolution that looks good at this max size and frame rate",
         (true, true) => "Uses the highest resolution that fits the max size at this frame rate",
         _ => "Keeps the original resolution",
     };
@@ -236,8 +251,7 @@ fn max_size(ui: &mut Ui, app: &mut App, r: Rect) {
 fn exporting(ui: &mut Ui, app: &mut App, r: Rect) {
     let p = ui.painter().clone();
     fill(&p, rect(r.min.x, r.min.y, r.width(), 6.0), 3.0, rgba(0xffffff26));
-    // while Auto tests samples there's no telling how long it takes, so no percentage
-    let pct = if app.clip.testing { 0.0 } else { (app.clip.pct * 100.0).round() };
+    let pct = (app.clip.pct * 100.0).round();
     if pct == 0.0 {
         // no progress to show yet: a bar that moves across
         let k = (ui.input(|i| i.time) as f32 / 1.1).fract();
@@ -252,14 +266,22 @@ fn exporting(ui: &mut Ui, app: &mut App, r: Rect) {
         let v = ui.ctx().animate_value_with_time(Id::unique("export"), app.clip.pct as f32, 0.3);
         fill(&p, rect(r.min.x, r.min.y, r.width() * v, 6.0), 3.0, INK);
     }
-    // Auto tests samples first, before it knows the resolution; the export's bar then starts from 0
-    let what = if app.clip.testing { "Determining best resolution" } else { "Exporting" };
-    let s = if pct > 0.0 { format!("{what} · {pct:.0}%") } else { what.into() };
+    let s = if pct > 0.0 { format!("Exporting · {pct:.0}%") } else { "Exporting".into() };
     left(&p, &s, rect(r.min.x, r.min.y + 14.0, r.width() - 90.0, 20.0), bold(13.0), INK);
     if let Some((h, f, fmt, ..)) = app.clip.meta {
-        let size = if app.clip.testing { String::new() } else { format!("{h}p · ") };
-        let s = format!("{size}{} fps · {}", lf::fps_str(f), lc::name(fmt));
-        left(&p, &s, rect(r.min.x, r.min.y + 34.0, r.width() - 90.0, 18.0), text(12.5), SOFT);
+        let mut s = format!("{h}p · {} fps · {}", lf::fps_str(f), lc::name(fmt));
+        let enc = lc::enc_info(app.enc.as_ref(), fmt);
+        if enc.is_some() {
+            s.push_str(" · ");
+        }
+        let row = rect(r.min.x, r.min.y + 34.0, r.width() - 90.0, 18.0);
+        left(&p, &s, row, text(12.5), SOFT);
+        if let Some((gpu, warn, why)) = enc {
+            let x = row.min.x + width(ui.ctx(), &s, text(12.5));
+            let b = rect(x, row.min.y, 34.0, 18.0);
+            left(&p, if gpu { "GPU" } else { "CPU" }, b, bold(12.5), if warn { rgba(0xffc46bff) } else { SOFT });
+            tip(&ui.interact(b, Id::unique("encoder"), Sense::hover()), (&why, ""));
+        }
     }
     if pill_at(ui, rect(r.max.x - 76.0, r.min.y + 16.0, 76.0, 36.0), "Cancel", bold(14.0), GREY, false).clicked() {
         app.exporter.cancel();

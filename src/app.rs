@@ -102,8 +102,6 @@ pub struct ClipUi {
     pub saving: bool,
     /// height, rate, format, length and size limit of the last export
     pub meta: Option<(u32, f64, Format, f64, f64)>,
-    /// Auto is testing samples to pick the resolution, before exporting
-    pub testing: bool,
     pub still: Option<Image>,
     /// the same still's pixels, for the picture under the pointer while it's dragged out
     pub still_px: Option<Pixels>,
@@ -164,7 +162,7 @@ pub enum Msg {
     /// the timeline previews, or None if they couldn't be made
     Sheet(String, Option<(Thumbs, Pixels)>),
     Encoders(Box<Encoders>),
-    Progress(clip::Progress),
+    Progress(f64),
     Exported(Result<ClipDone, String>),
     /// a finished clip, copied to where it was saved, or why not
     Saved(String, String, Result<(), String>),
@@ -1080,7 +1078,6 @@ impl App {
         }
         self.reqs.push(Req::Still);
         self.clip.meta = Some((p.h, p.f, p.fmt, self.clip.e - self.clip.s, p.mb * 1e6));
-        self.clip.testing = !p.picks.is_empty();
         (self.clip.busy, self.clip.pct) = (true, 0.0);
         self.clip.err.clear();
         let (tx, wake) = (self.tx.clone(), self.wake.clone());
@@ -1097,10 +1094,6 @@ impl App {
         self.clip.busy = false;
         match r {
             Ok(d) => {
-                // Auto compared sizes: the panel shows the one it kept
-                if let (Some((h, f, _)), Some(m)) = (d.picked, self.clip.meta.as_mut()) {
-                    (m.0, m.1) = (h, f);
-                }
                 (self.clip.last, self.clip.saved, self.clip.done, self.clip.copied) = (Some(d), None, true, None);
             }
             Err(e) => self.clip.err = lc::export_error(&e).unwrap_or_default(),
@@ -1427,13 +1420,7 @@ impl App {
             }
             Msg::Sheet(p, Some((t, px))) if here(self, &p) => self.fresh.push((Fresh::Sheet(t), px)),
             Msg::Encoders(e) => (self.enc, self.enc_loading) = (Some(*e), false),
-            Msg::Progress(clip::Progress::Bar(p)) => self.clip.pct = p,
-            Msg::Progress(clip::Progress::Picked(h)) => {
-                (self.clip.testing, self.clip.pct) = (false, 0.0);
-                if let Some(m) = self.clip.meta.as_mut() {
-                    m.0 = h;
-                }
-            }
+            Msg::Progress(p) => self.clip.pct = p,
             Msg::Exported(r) => self.exported(r),
             Msg::Saved(from, to, r) => self.saved(&from, to, r),
             Msg::Update(r, manual) => self.updated(r, manual),

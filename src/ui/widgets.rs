@@ -170,18 +170,21 @@ pub fn segments(ui: &mut Ui, r: Rect, items: &[(String, &str)], on: usize) -> Op
 }
 
 /// Segments, some of which may be greyed out (`off`): they show their tooltip but can't be picked. A
-/// label with a line break shows its second line smaller, under the first; the first line is its name.
+/// label with a line break shows its second line smaller, under the first; its name is both lines
+/// ("Auto 720p"), as the second says what the first will do.
 pub fn segments_with(ui: &mut Ui, r: Rect, items: &[(String, &str)], on: usize, off: &[bool]) -> Option<usize> {
     let p = ui.painter().clone();
     fill(&p, r, 20.0, rgba(0xffffff14));
     let n = items.len().max(1) as f32;
     let sw = (r.width() - 8.0 - 2.0 * (n - 1.0)) / n;
+    // two rows can both have an "Auto", so a segment's id is its row's first lines and its place
+    let row: Vec<&str> = items.iter().map(|(s, _)| s.split_once('\n').map_or(s.as_str(), |x| x.0)).collect();
     let mut picked = None;
     for (i, (s, tip_)) in items.iter().enumerate() {
         let b = Rect::from_min_size(pos2(r.min.x + 4.0 + i as f32 * (sw + 2.0), r.min.y + 4.0), vec2(sw, r.height() - 8.0));
         let grey = off.get(i).copied().unwrap_or(false);
         let (name, sub) = s.split_once('\n').unwrap_or((s, ""));
-        let resp = ui.interact(b, ui.scope_id().with(("seg", name)), if grey { Sense::hover() } else { Sense::click() });
+        let resp = ui.interact(b, ui.scope_id().with(("seg", &row, i)), if grey { Sense::hover() } else { Sense::click() });
         if i == on {
             fill(&p, b, 16.0, INK);
         } else if resp.hovered() && !grey {
@@ -202,7 +205,7 @@ pub fn segments_with(ui: &mut Ui, r: Rect, items: &[(String, &str)], on: usize, 
             mid(&p, sub, Rect::from_min_max(pos2(b.min.x, b.min.y + b.height() * 0.5), b.max), bold(11.0), small);
         }
         focus_ring(&p, &resp);
-        resp.widget_info(|| WidgetInfo::selected(Role::RadioButton, !grey, i == on, name.to_string()));
+        resp.widget_info(|| WidgetInfo::selected(Role::RadioButton, !grey, i == on, s.replace('\n', " ")));
         tip(&resp, (tip_, ""));
         if resp.clicked() && !grey {
             picked = Some(i);

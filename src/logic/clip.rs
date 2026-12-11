@@ -1,13 +1,15 @@
 //! Clip export choices: resolution, frame rate and bitrate for a format and size limit.
 //!
-//! You pick the frame rate. It starts at the original's, at most 60 fps. The resolution is Auto or one
-//! you pick.
+//! Frame rate and resolution are each Auto or one you pick. Auto decides before you export, and the
+//! panel shows what it picked.
 //!
-//! With a max size, Auto works out the bitrate: size ÷ length × 0.97 − 128 kbps for audio. It encodes
-//! short samples of the clip at that bitrate at each resolution from the original's down to 360p, scores
-//! them against the original with VMAF, Netflix's measure of how close a video looks to its source, and
-//! exports the clip once at the resolution that scores highest. Without a max size, Auto keeps the
-//! original resolution.
+//! With a max size, Auto works out the bitrate: size ÷ length × 0.97 − 128 kbps for audio. It keeps the
+//! original's frame rate, at most 60 fps, unless the bitrate is under the threshold for 720p at that
+//! rate (`KEEP_FPS_FROM`); then it drops to 30 fps. It uses the highest resolution, from the original's
+//! down to 360p, whose threshold the bitrate reaches. The thresholds (`threshold`) are YouTube's
+//! minimum live bitrates for now; `cargo xtask calibrate-auto` measures ones to replace them. When the
+//! bitrate is under the threshold for the resolution used, the panel warns and says what max size
+//! would be enough. Without a max size, Auto keeps the original resolution and frame rate (at most 60).
 //!
 //! GIFs start at 20 fps. With a max size, Auto uses the highest resolution that fits, up to the
 //! original's, and a resolution that wouldn't fit can't be picked. Without one, Auto keeps the original
@@ -48,8 +50,11 @@ pub fn gif_rates(sf: f64) -> Vec<f64> {
 /* YouTube's live stream bitrates (kbps) for each size at 30 and 60 fps, minimum and recommended, for
 H.264 and for AV1/H.265. From "Choose live encoder settings, bitrates, and resolutions", read 2026-12-09:
 https://support.google.com/youtube/answer/2853702. YouTube lists 480p and 360p at 30 fps only; where a
-frame rate you pick needs a 60 fps figure there, the 30 fps one is used. */
-type Live = [(f64, f64, f64); 6];
+frame rate you pick needs a 60 fps figure there, the 30 fps one is used.
+
+The minimums are Auto's thresholds until calibrated ones replace them: `threshold` is the one place
+that reads them. */
+pub type Live = [(f64, f64, f64); 6];
 const MIN_H264: Live =
     [(2160., 11000., 14000.), (1440., 7000., 8000.), (1080., 5000., 6000.), (720., 3000., 3000.), (480., 400., 400.), (360., 400., 400.)];
 const MIN_NEW: Live =
@@ -105,6 +110,23 @@ fn tables(h264: bool) -> (&'static Live, &'static Live) {
     if h264 { (&MIN_H264, &REC_H264) } else { (&MIN_NEW, &REC_NEW) }
 }
 
+/// Auto's thresholds for a format: (height, kbps at 30 fps, kbps at 60 fps), largest first.
+pub fn thresholds(fmt: Format) -> &'static Live {
+    tables(fmt == Format::H264).0
+}
+
+/// The video bitrate (kbps) from which Auto uses a resolution at a frame rate.
+pub fn threshold(fmt: Format, h: u32, f: f64) -> f64 {
+    live(thresholds(fmt), f64::from(h), f)
+}
+
+/// With a max size, Auto keeps the original's frame rate only while the bitrate reaches the threshold
+/// for this resolution (or the original's, when it's smaller) at that rate; below, it drops to 30 fps.
+pub const KEEP_FPS_FROM: u32 = 720;
+
+/// The frame rate Auto drops to when the bitrate is too low to keep the original's.
+const LOW_FPS: f64 = 30.0;
+
 /// The resolutions you can pick. Video: the original's and the standard ones down to 360p. GIF: the
 /// standard ones from 480p down, or the original's when it's smaller.
 pub fn res_options(src_h: u32, fmt: Format) -> Vec<u32> {
@@ -125,12 +147,30 @@ pub fn default_fps(src_fps: f64, fmt: Format) -> f64 {
     l.iter().copied().find(|f| *f <= most + 0.5).unwrap_or(l[l.len() - 1])
 }
 
-/// What Auto tries with a max size, largest first: each size you could pick, at your frame rate.
-fn candidates(i: &PlanIn, f: f64) -> Vec<(u32, f64)> {
-    match i.res {
-        Some(r) => vec![(r.min(i.src.h), f)],
-        None => res_options(i.src.h, i.fmt).into_iter().map(|h| (h, f)).collect(),
+/// Auto's frame rate for a video at `vk` kbps (None without a max size): the original's, at most 60,
+/// or the highest rate at or under 30 that keeps every 2nd, 3rd… frame when `vk` is under the
+/// threshold for `KEEP_FPS_FROM` at the original's rate.
+pub fn auto_fps(src: &Source, fmt: Format, vk: Option<f64>) -> f64 {
+    let f = default_fps(src.fps, fmt);
+    let short = vk.is_some_and(|vk| vk < threshold(fmt, KEEP_FPS_FROM.min(src.h), f));
+    if !short || fmt == Format::Gif {
+        return f;
     }
+    fps_choices(src.fps, fmt).into_iter().find(|x| *x <= LOW_FPS + 0.5).unwrap_or(f)
+}
+
+/// Auto's resolution for a video at `vk` kbps and `f` fps: the highest you can pick whose threshold
+/// `vk` reaches, else the smallest.
+pub fn auto_res(src_h: u32, fmt: Format, vk: f64, f: f64) -> u32 {
+    let hs = res_options(src_h, fmt);
+    hs.iter().copied().find(|h| vk >= threshold(fmt, *h, f)).unwrap_or(hs[hs.len() - 1])
+}
+
+/// The max size (MB) whose bitrate reaches the threshold for `h` at `f`: what a clip of `len` seconds
+/// needs not to be low quality there. Rounded up, to tenths under 10 MB.
+pub fn mb_for(fmt: Format, h: u32, f: f64, len: f64, audio_kbps: f64) -> f64 {
+    let mb = (threshold(fmt, h, f) + audio_kbps) * len.max(0.05) / 8000.0 / 0.97;
+    if mb < 10.0 { (mb * 10.0).ceil() / 10.0 } else { mb.ceil() }
 }
 
 /// Frame rates you can pick: the source's own rate and the ones that keep every 2nd, 3rd… frame, so
@@ -193,16 +233,15 @@ pub struct Plan {
     /// estimated size, bytes
     pub est: f64,
     pub mb: f64,
-    /// the size limit leaves noticeably low quality
-    pub low: bool,
+    /// The size limit leaves the bitrate under the threshold for this resolution: the max size (MB)
+    /// that would reach it.
+    pub low: Option<f64>,
     pub audio: Vec<usize>,
     pub audio_kbps: f64,
     /// a GIF made smaller until it fits the max size (Auto), not one at a size you picked
     pub shrink: bool,
     /// upper limit for the video bitrate, kbps
     pub cap: Option<f64>,
-    /// with a max size and Auto: the sizes and frame rates to sample and score, each with its cap
-    pub picks: Vec<(u32, f64, Option<f64>)>,
 }
 
 pub fn plan(i: &PlanIn) -> Plan {
@@ -214,9 +253,8 @@ pub fn plan(i: &PlanIn) -> Plan {
     if i.fmt == Format::Gif {
         return plan_gif(i, dur, mb);
     }
-    let f = i.fps.map_or_else(|| default_fps(src_f, i.fmt), |f| f.min(src_f));
     let aud = if i.audio.is_empty() { 0.0 } else { AUDIO_K };
-    let (min, rec) = tables(i.fmt == Format::H264);
+    let rec = tables(i.fmt == Format::H264).1;
     let src_rec = tables(!(i.src.codec.contains("HEVC") || i.src.codec == "AV1")).1;
     // the source's own video bitrate, scaled by YouTube's recommended bitrates for the export against
     // the source's size, frame rate and codec, with 15% for the quality a second encode loses
@@ -224,36 +262,24 @@ pub fn plan(i: &PlanIn) -> Plan {
         let vk = i.src_kbps?;
         Some((vk * live(rec, f64::from(h), f) / live(src_rec, src_h, src_f) * 1.15).max(300.0))
     };
-    let out = |h, f, est, low, cap| Plan {
-        fmt: i.fmt,
-        h,
-        f,
-        est,
-        mb,
-        low,
-        audio: i.audio.clone(),
-        audio_kbps: AUDIO_K,
-        shrink: false,
-        cap,
-        picks: vec![],
-    };
+    let out =
+        |h, f, est, low, cap| Plan { fmt: i.fmt, h, f, est, mb, low, audio: i.audio.clone(), audio_kbps: AUDIO_K, shrink: false, cap };
     if no_limit {
         // full resolution and frame rate (or your picks) at about the recording's own bitrate, or
         // YouTube's recommended one when the file doesn't say
+        let f = i.fps.map_or_else(|| auto_fps(&i.src, i.fmt, None), |f| f.min(src_f));
         let h = i.res.map_or(i.src.h, |r| r.min(i.src.h));
         let vk = cap_at(h, f).unwrap_or_else(|| live(rec, f64::from(h), f));
-        return out(h, f, (vk + aud) * 1000.0 / 8.0 * dur, false, Some(vk));
+        return out(h, f, (vk + aud) * 1000.0 / 8.0 * dur, None, Some(vk));
     }
     let vk = (max_b * 8.0 / 1000.0 / dur * 0.97 - aud).max(30.0);
-    // samples at each candidate are scored with VMAF; the plan shows the largest
-    let cands = candidates(i, f);
-    let (h, f) = cands[0];
-    let picks = if cands.len() > 1 { cands.iter().map(|&(h, f)| (h, f, cap_at(h, f))).collect() } else { vec![] };
+    let f = i.fps.map_or_else(|| auto_fps(&i.src, i.fmt, Some(vk)), |f| f.min(src_f));
+    let h = i.res.map_or_else(|| auto_res(i.src.h, i.fmt, vk, f), |r| r.min(i.src.h));
     let cap = cap_at(h, f);
     let used = cap.map_or(vk, |c| vk.min(c));
-    // low quality: the size limit (not the source) leaves less than YouTube's lowest minimum, for 360p
-    let low = cap.is_none_or(|c| vk < c) && vk < live(min, 360.0, 30.0);
-    Plan { picks, ..out(h, f, (used + aud) * 1000.0 / 8.0 * dur * 1.01, low, cap) }
+    // low quality: the size limit (not the source) leaves the bitrate under the threshold for the size
+    let low = (cap.is_none_or(|c| vk < c) && vk < threshold(i.fmt, h, f)).then(|| mb_for(i.fmt, h, f, dur, aud));
+    out(h, f, (used + aud) * 1000.0 / 8.0 * dur * 1.01, low, cap)
 }
 
 /// A GIF's estimated size in bytes: about 0.1 bytes a pixel a frame, RadClip's own measure. The export
@@ -293,12 +319,11 @@ fn plan_gif(i: &PlanIn, dur: f64, mb: f64) -> Plan {
         f,
         est: if mb > 0.0 { est.min(mb * 1e6) } else { est },
         mb,
-        low: false,
+        low: None,
         audio: vec![],
         audio_kbps: AUDIO_K,
         shrink: picked.is_none(),
         cap: None,
-        picks: vec![],
     }
 }
 
@@ -318,35 +343,7 @@ pub fn export_opts(path: &str, (s, e): (f64, f64), src: &Source, p: &Plan) -> Cl
         src_height: src.h,
         max_video_kbps: p.cap,
         audio_kbps: p.audio_kbps,
-        picks: p.picks.clone(),
-        src_fps: src.fps,
     }
-}
-
-/// How long each of Auto's samples is, seconds.
-pub const SAMPLE_S: f64 = 2.0;
-
-/// Where Auto's samples of a clip are, as (start, length) in seconds from the clip's start. A clip up to
-/// 8 s is one sample. A longer one gets three 2-second samples, picked by the bytes the original spends
-/// on each 2 seconds, which is how hard they are to encode: the hardest, the one a quarter of the way
-/// down, and the median. They lean to the hard parts, where a small size shows first. Without the
-/// bytes, the samples are spread evenly.
-pub fn sample_spans(len: f64, bytes: Option<&[u64]>) -> Vec<(f64, f64)> {
-    if len <= 8.0 {
-        return vec![(0.0, len)];
-    }
-    let n = (len / SAMPLE_S).floor() as usize;
-    let mut ks = match bytes.filter(|b| b.len() >= n && b[..n].iter().any(|x| *x > 0)) {
-        Some(b) => {
-            let mut order: Vec<usize> = (0..n).collect();
-            order.sort_by_key(|k| std::cmp::Reverse(b[*k]));
-            vec![order[0], order[n / 4], order[n / 2]]
-        }
-        None => vec![n / 6, n / 2, n * 5 / 6],
-    };
-    ks.sort_unstable();
-    ks.dedup();
-    ks.into_iter().map(|k| (k as f64 * SAMPLE_S, SAMPLE_S)).collect()
 }
 
 /// The max size box's number, accepting a comma as the decimal mark; 0 when it isn't a number.
@@ -365,6 +362,20 @@ pub fn nearest(opts: &[f64], val: f64) -> usize {
 /// A clip's length: tenths of a second under a minute (9.6 s), else 1:05.3.
 pub fn len_text(len: f64) -> String {
     if len < 60.0 { format!("{len:.1} s") } else { fmt3(len) }
+}
+
+/// A clip's length and the size an export is expected to come out at: "9.6 s · 8.2 MB", or
+/// "9.6 s · About 31.0 MB" for a GIF or with no max size, where it depends on the video.
+pub fn len_size_text(len: f64, p: &Plan) -> String {
+    let about = if p.mb > 0.0 && p.fmt != Format::Gif { "" } else { "About " };
+    format!("{} · {about}{}", len_text(len), mb_str(p.est))
+}
+
+/// The low quality warning, with the max size that would be enough: "Low quality at this size. 18 MB
+/// keeps 720p."
+pub fn low_text(mb: f64, h: u32) -> String {
+    let mb = if mb.fract() == 0.0 { format!("{mb:.0}") } else { format!("{mb:.1}") };
+    format!("Low quality at this size. {mb} MB keeps {h}p.")
 }
 
 /// ffmpeg's last line for a failed export, kept short. None when it was cancelled.
@@ -390,6 +401,21 @@ fn fmt_enc(e: &Encoders, f: Format) -> &FormatEnc {
         Format::Hevc => &e.hevc,
         _ => &e.av1,
     }
+}
+
+/// Where a format will be encoded: (graphics card?, warn?, hover text).
+pub fn enc_info(enc: Option<&Encoders>, f: Format) -> Option<(bool, bool, String)> {
+    let e = enc.filter(|e| e.ffmpeg && f != Format::Gif)?;
+    let x = fmt_enc(e, f);
+    if x.hw.is_some() {
+        return Some((true, false, "Using your graphics card".into()));
+    }
+    Some(match x.reason {
+        // a card that's there but failed is the one case the user can fix, so it's marked
+        Some(CpuReason::Failed) => (false, true, "Your graphics card didn't respond. See Diagnostics in About.".into()),
+        Some(CpuReason::Unsupported) => (false, false, format!("Your graphics card doesn't support {}", name(f))),
+        _ => (false, false, "No compatible graphics card".into()),
+    })
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -520,11 +546,14 @@ mod tests {
     #[test]
     fn no_limit_keeps_the_source() {
         let p = plan(&PlanIn { src_kbps: Some(7840.), ..base() });
-        assert_eq!((p.h, p.f, p.low), (1080, 60., false));
+        assert_eq!((p.h, p.f, p.low), (1080, 60., None));
         near(p.cap.unwrap(), 7840. * 1.15);
         near(p.est, (p.cap.unwrap() + 128.) * 1000. / 8. * 30.);
         // no bitrate from the file: YouTube's recommended bitrate for the size and frame rate
         near(plan(&base()).cap.unwrap(), 17000.);
+        // above 60 fps: the highest rate at 60 or under that keeps every 2nd, 3rd… frame
+        let src = Source { fps: 144., ..base().src };
+        assert_eq!(plan(&PlanIn { src, ..base() }).f, 48.);
     }
 
     #[test]
@@ -539,52 +568,53 @@ mod tests {
             }
         }
         let p = plan(&PlanIn { mb: 10., ..base() });
-        assert_eq!((p.audio_kbps, p.low), (128., false));
-        // 1 MB for a minute leaves 5 kbps: under YouTube's 400 for 360p
-        assert!(plan(&PlanIn { mb: 1., len: 60., ..base() }).low);
-        assert!(!plan(&PlanIn { mb: 1., len: 10., ..base() }).low);
+        assert_eq!((p.audio_kbps, p.low), (128., None));
+        // 1 MB for a minute leaves 5 kbps, under the 400 that 360p needs: it says what would reach it
+        let p = plan(&PlanIn { mb: 1., len: 60., ..base() });
+        assert_eq!((p.h, p.f, p.low), (360, 30., Some(4.1)));
+        near(mb_for(Format::H264, 360, 30., 60., 128.), 4.1);
+        assert_eq!(plan(&PlanIn { mb: 1., len: 10., ..base() }).low, None);
+        // a size you picked: what keeps it
+        let p = plan(&PlanIn { mb: 1., len: 60., res: Some(1080), fps: Some(60.), ..base() });
+        assert_eq!((p.h, p.low), (1080, Some(48.)));
     }
 
     #[test]
-    fn your_frame_rate_and_auto_sizes() {
-        assert_eq!(default_fps(60., Format::H264), 60.);
-        // above 60 fps: the highest rate at 60 or under that keeps every 2nd, 3rd… frame
-        assert_eq!(default_fps(144., Format::H264), 48.);
-        assert_eq!(default_fps(120., Format::Av1), 60.);
-        assert_eq!(default_fps(60., Format::Gif), 20.);
-        assert_eq!(default_fps(8., Format::Gif), 8.);
+    fn auto_picks_by_the_thresholds() {
+        let pick = |i: PlanIn| {
+            let p = plan(&i);
+            (p.h, p.f)
+        };
+        // 25 MB for 30 s leaves about 6340 kbps: 1080p at 60 fps needs 6000
+        assert_eq!(pick(PlanIn { mb: 25., ..base() }), (1080, 60.));
+        // about 3750: enough for 720p at 60 (3000)
+        assert_eq!(pick(PlanIn { mb: 15., ..base() }), (720, 60.));
+        // about 2460: under 720p at 60, so 30 fps, and then the largest size that reaches its threshold
+        assert_eq!(pick(PlanIn { mb: 10., ..base() }), (480, 30.));
+        assert_eq!(auto_fps(&base().src, Format::H264, Some(2460.)), 30.);
+        // HEVC needs less: 720p at 60 is 2000
+        assert_eq!(pick(PlanIn { mb: 10., fmt: Format::Hevc, ..base() }), (720, 60.));
+        // a frame rate you pick stays, and the size follows it
+        assert_eq!(pick(PlanIn { mb: 10., fps: Some(60.), ..base() }), (480, 60.));
+        // 59.94 drops to 29.97, keeping every 2nd frame
+        let src = Source { fps: 59.94, ..base().src };
+        assert_eq!(auto_fps(&src, Format::H264, Some(100.)), 29.97);
+        // no rate at 30 or under that keeps frames evenly: it stays
+        let src = Source { fps: 144., ..base().src };
+        assert_eq!(auto_fps(&src, Format::H264, Some(100.)), 48.);
+        // a source under 720p is judged at its own size
+        let src = Source { w: 854, h: 480, ..base().src };
+        assert_eq!(auto_fps(&src, Format::H264, Some(500.)), 60.);
+        // a size you pick stays; one above the original's is the original's
+        assert_eq!(pick(PlanIn { mb: 10., res: Some(1080), ..base() }), (1080, 30.));
+        assert_eq!(pick(PlanIn { mb: 1., len: 60., res: Some(2160), fps: Some(120.), ..base() }), (1080, 60.));
+        assert_eq!(auto_res(1080, Format::H264, 10., 30.), 360);
         assert_eq!(res_options(1080, Format::H264), [1080, 720, 480, 360]);
         assert_eq!(res_options(1080, Format::Gif), [480, 360, 240]);
         assert_eq!(res_options(200, Format::Gif), [200]);
-        let picks = |i: PlanIn| plan(&i).picks.iter().map(|(h, f, _)| (*h, *f)).collect::<Vec<_>>();
-        assert_eq!(picks(PlanIn { mb: 10., ..base() }), [(1080, 60.), (720, 60.), (480, 60.), (360, 60.)]);
-        let p = plan(&PlanIn { mb: 10., ..base() });
-        assert_eq!((p.h, p.f), (1080, 60.));
-        // your frame rate at every size
-        assert!(picks(PlanIn { mb: 10., fps: Some(30.), ..base() }).iter().all(|(_, f)| *f == 30.));
-        let src = Source { fps: 144., ..base().src };
-        assert!(picks(PlanIn { mb: 10., src, ..base() }).iter().all(|(_, f)| *f == 48.));
-        // a picked size is the only one, so nothing is compared
-        let p = plan(&PlanIn { mb: 10., res: Some(480), ..base() });
-        assert_eq!((p.h, p.f, p.picks.len()), (480, 60., 0));
-        let p = plan(&PlanIn { mb: 1., len: 60., res: Some(2160), fps: Some(120.), ..base() });
-        assert_eq!((p.h, p.f), (1080, 60.));
-        // no max size: the original's size, nothing to compare
-        let p = plan(&PlanIn { fps: Some(30.), ..base() });
-        assert_eq!((p.h, p.f, p.picks.len()), (1080, 30., 0));
-        let o = export_opts("a", (0., 30.), &base().src, &plan(&PlanIn { mb: 10., ..base() }));
-        assert_eq!((o.picks.len(), o.src_fps), (4, 60.));
-    }
-
-    #[test]
-    fn samples() {
-        assert_eq!(sample_spans(6., None), [(0., 6.)]);
-        assert_eq!(sample_spans(30., None), [(4., 2.), (14., 2.), (24., 2.)]);
-        // the hardest 2 seconds, a quarter of the way down, and the median
-        let b = [5, 9, 1, 7, 3, 8, 2, 6, 4, 0];
-        assert_eq!(sample_spans(20., Some(&b)), [(2., 2.), (6., 2.), (16., 2.)]);
-        // nothing measured: spread evenly
-        assert_eq!(sample_spans(20., Some(&[0; 10])), sample_spans(20., None));
+        assert_eq!(default_fps(60., Format::Gif), 20.);
+        assert_eq!(default_fps(8., Format::Gif), 8.);
+        assert_eq!(default_fps(120., Format::Av1), 60.);
     }
 
     #[test]
@@ -620,6 +650,11 @@ mod tests {
     fn text() {
         assert_eq!(["20", "20,5", "8.25 MB", "", "abc"].map(parse_mb), [20., 20.5, 8.25, 0., 0.]);
         assert_eq!([len_text(9.64), len_text(65.3)], ["9.6 s", "1:05.3"]);
+        assert_eq!(low_text(18., 720), "Low quality at this size. 18 MB keeps 720p.");
+        assert_eq!(low_text(4.1, 360), "Low quality at this size. 4.1 MB keeps 360p.");
+        let p = plan(&PlanIn { mb: 8., len: 9.6, ..base() });
+        assert_eq!(len_size_text(9.6, &p), format!("9.6 s · {}", mb_str(p.est)));
+        assert!(len_size_text(9.6, &plan(&base())).starts_with("9.6 s · About "));
         assert_eq!(export_error("cancelled"), None);
         assert_eq!(export_error("ffmpeg failed\n[h264_nvenc @ 0x1] No capable devices found\n").unwrap(), "No capable devices found");
         assert_eq!(export_error(&"x".repeat(200)).unwrap().chars().count(), 89);
