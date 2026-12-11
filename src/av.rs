@@ -428,7 +428,8 @@ impl AvFrame {
     }
 
     /// Puts the frame in textures. `turns` and `sar` are the file's rotation and pixel shape.
-    pub fn upload(&self, up: &Uploader, pts: f64, dur: f64, turns: u32, sar: f64) -> Result<Frame, String> {
+    /// `scaler` converts formats the shader doesn't read; one per video, so it's made once.
+    pub fn upload(&self, up: &Uploader, scaler: &mut Scaler, pts: f64, dur: f64, turns: u32, sar: f64) -> Result<Frame, String> {
         // SAFETY: the frame is valid; its planes are as big as its format says, and a D3D11 frame's
         // first two pointers are its texture and the index in it.
         unsafe {
@@ -445,7 +446,7 @@ impl AvFrame {
             }
             // rows stored bottom up (some raw video) go through the scaler, which reads them either way
             let planar = planar(f.format).filter(|_| f.linesize[..3].iter().all(|l| *l >= 0));
-            let Some((cw, ch, depth)) = planar else { return self.converted()?.upload(up, pts, dur, turns, sar) };
+            let Some((cw, ch, depth)) = planar else { return scaler.convert(self)?.upload(up, scaler, pts, dur, turns, sar) };
             let (fw, fh) = (f.width as u32, f.height as u32);
             let plane = |i: usize, w, h| PlaneData { ptr: f.data[i], stride: f.linesize[i] as u32, w, h };
             let (uw, uh) = (fw.div_ceil(cw), fh.div_ceil(ch));
@@ -548,27 +549,53 @@ impl AvFrame {
             Some((crate::picture::Pixels { w: ow as u32, h: oh as u32, data }, shown))
         }
     }
+}
 
-    /// The frame as 4:4:4, for formats the shader doesn't read.
-    fn converted(&self) -> Result<AvFrame, String> {
-        // SAFETY: the new frame's planes are allocated here to the size the scaler writes, and kept
-        // alive by FFmpeg's buffer reference.
+/// Turns frames into 4:4:4, for formats the shader doesn't read. FFmpeg's scaler is made for the
+/// first frame and kept while the size and format stay the same.
+pub struct Scaler {
+    sws: *mut SwsContext,
+    from: (c_int, c_int, c_int),
+}
+// SAFETY: only the thread that owns it uses the context.
+unsafe impl Send for Scaler {}
+
+impl Drop for Scaler {
+    fn drop(&mut self) {
+        // SAFETY: the context is this struct's own; FFmpeg ignores a null one.
+        unsafe { sws_freeContext(self.sws) }
+    }
+}
+
+impl Scaler {
+    pub fn new() -> Self {
+        Scaler { sws: null_mut(), from: (0, 0, 0) }
+    }
+
+    fn convert(&mut self, frame: &AvFrame) -> Result<AvFrame, String> {
+        // SAFETY: the context was made for this frame's size and format; the new frame's planes are
+        // allocated here to the size the scaler writes, and kept alive by FFmpeg's buffer reference.
         unsafe {
-            let f = &*self.0;
-            let sws = sws_getContext(
-                f.width,
-                f.height,
-                f.format,
-                f.width,
-                f.height,
-                AV_PIX_FMT_YUV444P,
-                SWS_POINT as c_int,
-                null_mut(),
-                null_mut(),
-                null(),
-            );
-            if sws.is_null() {
-                return Err("This format isn't supported".into());
+            let f = &*frame.0;
+            let from = (f.width, f.height, f.format);
+            if from != self.from || self.sws.is_null() {
+                sws_freeContext(self.sws);
+                self.sws = sws_getContext(
+                    f.width,
+                    f.height,
+                    f.format,
+                    f.width,
+                    f.height,
+                    AV_PIX_FMT_YUV444P,
+                    SWS_POINT as c_int,
+                    null_mut(),
+                    null_mut(),
+                    null(),
+                );
+                if self.sws.is_null() {
+                    return Err("This format isn't supported".into());
+                }
+                self.from = from;
             }
             let out = AvFrame::new();
             let o = &mut *out.0;
@@ -576,11 +603,11 @@ impl AvFrame {
             (o.color_range, o.color_trc, o.color_primaries) = (f.color_range, f.color_trc, f.color_primaries);
             o.colorspace = if f.colorspace == AVCOL_SPC_RGB { AVCOL_SPC_SMPTE170M } else { f.colorspace };
             let r = av_frame_get_buffer(out.0, 0);
-            if r >= 0 {
-                sws_scale(sws, f.data.as_ptr().cast(), f.linesize.as_ptr(), 0, f.height, o.data.as_ptr(), o.linesize.as_ptr());
+            if r < 0 {
+                return Err(err(r));
             }
-            sws_freeContext(sws);
-            if r < 0 { Err(err(r)) } else { Ok(out) }
+            sws_scale(self.sws, f.data.as_ptr().cast(), f.linesize.as_ptr(), 0, f.height, o.data.as_ptr(), o.linesize.as_ptr());
+            Ok(out)
         }
     }
 }
@@ -671,6 +698,40 @@ mod tests {
         dec.send(None);
         count(&mut dec);
         (all, card)
+    }
+
+    /// A grey RGB frame, a format the shader doesn't read.
+    fn grey(w: c_int, h: c_int) -> AvFrame {
+        let frame = AvFrame::new();
+        // SAFETY: the frame is new; its buffer is filled to the size FFmpeg allocated.
+        unsafe {
+            let f = &mut *frame.0;
+            (f.width, f.height, f.format) = (w, h, AV_PIX_FMT_RGB24);
+            assert!(av_frame_get_buffer(frame.0, 0) >= 0);
+            for y in 0..h as usize {
+                std::ptr::write_bytes(f.data[0].add(y * f.linesize[0] as usize), 128, w as usize * 3);
+            }
+        }
+        frame
+    }
+
+    #[test]
+    fn the_scaler_is_made_once_per_size_and_format() {
+        let mut s = Scaler::new();
+        let out = s.convert(&grey(64, 36)).unwrap();
+        let made = s.sws;
+        // SAFETY: the converted frame is valid and 4:4:4, so every plane is full size.
+        unsafe {
+            let o = &*out.0;
+            assert_eq!((o.width, o.height, o.format), (64, 36, AV_PIX_FMT_YUV444P));
+            let mid = |i: usize| *o.data[i].add(18 * o.linesize[i] as usize + 32);
+            assert!(mid(0).abs_diff(126) <= 2 && mid(1).abs_diff(128) <= 1 && mid(2).abs_diff(128) <= 1);
+        }
+        s.convert(&grey(64, 36)).unwrap();
+        assert_eq!(s.sws, made, "the same size and format keep the scaler");
+        let out = s.convert(&grey(32, 18)).unwrap();
+        // SAFETY: as above.
+        assert_eq!(unsafe { ((*out.0).width, (*out.0).height) }, (32, 18), "a new size gets a new scaler");
     }
 
     /// CI has no graphics card, so run this by hand after an FFmpeg update:

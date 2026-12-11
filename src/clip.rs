@@ -116,30 +116,44 @@ pub fn clip_dir() -> PathBuf {
     std::env::temp_dir().join("RadClip Clips")
 }
 
-/// Removes finished clips older than a day from the temp folder.
+/// Removes finished clips, and working folders left by a crash, older than a day from the temp folder.
 fn clean_clip_dir() {
     let Ok(rd) = std::fs::read_dir(clip_dir()) else { return };
     let day = std::time::Duration::from_hours(24);
     for e in rd.flatten() {
         let old = e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age > day);
         if old {
-            let _ = std::fs::remove_file(e.path());
+            let p = e.path();
+            let _ = if p.is_dir() { std::fs::remove_dir_all(p) } else { std::fs::remove_file(p) };
         }
     }
 }
 
-/// `<name>_clip.mp4` in the clip folder, numbered if that name is taken.
-fn output_path(src: &Path, ext: &str) -> PathBuf {
-    let dir = clip_dir();
-    let _ = std::fs::create_dir_all(&dir);
+/// This copy of the app's own folder for an export in progress: its file as it's written, and the
+/// stats files of a two-pass encode, whose names are fixed. Every window is a copy of the app, so
+/// two exports at once don't touch each other's.
+fn work_dir() -> PathBuf {
+    clip_dir().join(format!("export-{}", std::process::id()))
+}
+
+/// Moves a finished export to `<name>_clip.mp4` in `dir`, numbered if that name is taken. The name
+/// is taken with a hard link, which fails if another window took it meanwhile.
+fn publish(part: &Path, dir: &Path, src: &Path, ext: &str) -> Result<PathBuf, String> {
     let stem = src.file_stem().map_or_else(|| "clip".into(), |s| s.to_string_lossy().into_owned());
-    let mut p = dir.join(format!("{stem}_clip.{ext}"));
-    let mut n = 2;
-    while p.exists() {
-        p = dir.join(format!("{stem}_clip ({n}).{ext}"));
-        n += 1;
+    for n in 1.. {
+        let p = dir.join(if n == 1 { format!("{stem}_clip.{ext}") } else { format!("{stem}_clip ({n}).{ext}") });
+        match std::fs::hard_link(part, &p) {
+            Ok(()) => {
+                let _ = std::fs::remove_file(part);
+                return Ok(p);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            // a drive without hard links
+            Err(_) if !p.exists() => return std::fs::rename(part, &p).map(|()| p).map_err(|e| e.to_string()),
+            Err(_) => {}
+        }
     }
-    p
+    unreachable!()
 }
 
 /// Copies a finished clip from the temp folder to where the user chose.
@@ -258,38 +272,33 @@ impl ClipState {
         // 0 means no size limit
         let target = if o.max_mb > 0.0 { (o.max_mb * 1_000_000.0) as u64 } else { 0 };
         clean_clip_dir();
+        let work = work_dir();
+        let _ = std::fs::remove_dir_all(&work);
+        std::fs::create_dir_all(&work).map_err(|e| format!("Couldn't make the export folder: {e}"))?;
         *self.bar.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Bar::default();
         let ext = if o.format == Format::Gif { "gif" } else { "mp4" };
-        let out = output_path(Path::new(&o.path), ext);
-        let part = out.with_extension(format!("{ext}.part"));
+        let part = work.join(format!("clip.{ext}"));
 
         let result = if o.format == Format::Gif {
             self.export_gif(app, &o, dur, target, &part)
         } else {
-            self.export_video(app, &o, dur, target, &part)
+            self.export_video(app, &o, dur, target, &part, &work)
         };
-        match result {
-            Ok(()) => {
-                std::fs::rename(&part, &out).map_err(|e| e.to_string())?;
-                let size = std::fs::metadata(&out).map_or(0, |m| m.len());
-                Ok(ClipDone { path: out.to_string_lossy().into_owned(), size })
-            }
-            Err(e) => {
-                let _ = std::fs::remove_file(&part);
-                Err(e)
-            }
-        }
+        let done = result.and_then(|()| publish(&part, &clip_dir(), Path::new(&o.path), ext));
+        let _ = std::fs::remove_dir_all(&work);
+        let out = done?;
+        let size = std::fs::metadata(&out).map_or(0, |m| m.len());
+        Ok(ClipDone { path: out.to_string_lossy().into_owned(), size })
     }
 
     /// Video export. With a size limit the first try is made to fit: two-pass on the CPU encoders (the
     /// first pass measures the clip, so the second spends bits where they're needed and lands on the size),
     /// and on a graphics card a peak cap equal to the average. A smaller retry stays only as a safety net.
     /// With no limit, it encodes at about the recording's own bitrate (`max_video_kbps`).
-    fn export_video(&self, app: &OnProgress, o: &ClipOpts, dur: f64, target: u64, part: &Path) -> Result<(), String> {
+    fn export_video(&self, app: &OnProgress, o: &ClipOpts, dur: f64, target: u64, part: &Path, dir: &Path) -> Result<(), String> {
         let hw = encoders::detect().hw(o.format).map(str::to_owned);
         let limited = target > 0;
         let mut kbps = start_video_kbps(o, dur, target);
-        let dir = clip_dir();
         for attempt in 1..=3u32 {
             self.next_try(limited && attempt < 3);
             let b = kbps.round() as u64;
@@ -298,15 +307,9 @@ impl ClipState {
                 self.run(app, a, &Pass::whole(dur))?;
             } else if limited && matches!(o.format, Format::H264 | Format::Hevc) {
                 let p1 = [input_args(o, dur, false), two_pass_args(o.format, b, 1), sv(&["-f", "null", NULL_DEVICE])].concat();
-                let res = self.run(app, p1, &Pass { span: (0.0, 0.35), cwd: Some(&dir), ..Pass::whole(dur) }).and_then(|()| {
-                    let p2 = [input_args(o, dur, true), two_pass_args(o.format, b, 2), output_args(o, part)].concat();
-                    self.run(app, p2, &Pass { span: (0.35, 1.0), cwd: Some(&dir), ..Pass::whole(dur) })
-                });
-                // the stats files go whether it finished, failed or was cancelled
-                for f in TWO_PASS_FILES {
-                    let _ = std::fs::remove_file(dir.join(f));
-                }
-                res?;
+                self.run(app, p1, &Pass { span: (0.0, 0.35), cwd: Some(dir), ..Pass::whole(dur) })?;
+                let p2 = [input_args(o, dur, true), two_pass_args(o.format, b, 2), output_args(o, part)].concat();
+                self.run(app, p2, &Pass { span: (0.35, 1.0), cwd: Some(dir), ..Pass::whole(dur) })?;
             } else {
                 let a = [input_args(o, dur, true), cpu_encoder_args(o.format, b), output_args(o, part)].concat();
                 self.run(app, a, &Pass::whole(dur))?;
@@ -376,10 +379,6 @@ fn error_tail(stderr: &str) -> String {
 const MIN_KBPS: f64 = 30.0;
 
 const NULL_DEVICE: &str = "NUL";
-
-/// The stats files x264 and x265 leave in the working folder during a two-pass encode.
-const TWO_PASS_FILES: [&str; 6] =
-    ["fp2pass-0.log", "fp2pass-0.log.mbtree", "fp2pass-0.log.temp", "fp2pass.log", "fp2pass.log.cutree", "fp2pass.log.temp"];
 
 fn sv(x: &[&str]) -> Vec<String> {
     x.iter().map(std::string::ToString::to_string).collect()
@@ -776,6 +775,25 @@ mod tests {
         assert_eq!(error_tail("\n \n"), "ffmpeg failed");
     }
 
+    /// Two windows finishing a clip of the same video each keep their own.
+    #[test]
+    fn a_finished_clip_never_replaces_another() {
+        let dir = std::env::temp_dir().join(format!("radclip-publish-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("work")).unwrap();
+        let mut got = vec![];
+        for n in 0..3 {
+            let part = dir.join("work").join("clip.mp4");
+            std::fs::write(&part, [n]).unwrap();
+            let p = publish(&part, &dir, Path::new(r"D:\Videos\match.mkv"), "mp4").unwrap();
+            assert!(!part.exists());
+            got.push((p.file_name().unwrap().to_string_lossy().into_owned(), std::fs::read(&p).unwrap()));
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+        let names = ["match_clip.mp4", "match_clip (2).mp4", "match_clip (3).mp4"];
+        assert_eq!(got, (0..3).map(|n| (names[n].to_string(), vec![n as u8])).collect::<Vec<_>>());
+    }
+
     #[test]
     fn save_clip_refuses_files_outside_the_clip_folder() {
         assert_eq!(save_clip(r"C:\Windows\win.ini", "x"), Err("Not a clip".into()));
@@ -796,7 +814,7 @@ mod exports {
     }
 
     /// Two seconds of `name` in `format` at 240 px high, under `max_mb` (0 for no limit). One at a
-    /// time, as in the app: exports share the clip folder's names and two-pass stats files.
+    /// time, as in the app: a copy of the app has one export folder.
     fn export(name: &str, format: Format, audio: Vec<u32>, max_mb: f64) -> (ClipDone, f64) {
         static ONE: Mutex<()> = Mutex::new(());
         let _turn = ONE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
