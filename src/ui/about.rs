@@ -9,7 +9,7 @@ use crate::about::Kind;
 use crate::app::App;
 use crate::logic::clip::{self as lc, DiagLine};
 use crate::report::Consent;
-use egui::{Id, Rect, Role, Sense, Ui, WidgetInfo, pos2, vec2};
+use egui::{Id, Rect, Role, Sense, Ui, pos2, vec2};
 
 pub fn draw(ui: &mut Ui, app: &mut App) -> Chrome {
     let (w, h) = app.win.size;
@@ -43,8 +43,7 @@ fn frame(ui: &mut Ui, app: &mut App, r: Rect) {
 
 /// Text that opens a page or a panel.
 fn link(ui: &mut Ui, s: &str, at: Rect, idle: egui::Color32, line: bool) -> egui::Response {
-    let resp = ui.interact(at, Id::unique(("link", s)), Sense::click());
-    resp.widget_info(|| WidgetInfo::labeled(Role::Link, true, s));
+    let resp = hit(ui, at, ("link", s), Role::Link, s, None);
     let c = if resp.hovered() { WHITE } else { idle };
     left(ui.painter(), s, rect(at.min.x, at.min.y, at.width() + 2.0, at.height()), text(13.0), c);
     if line {
@@ -110,8 +109,7 @@ fn about(ui: &mut Ui, app: &mut App, pw: f32, iw: f32) {
         [("Check for updates automatically", auto), ("Send crash reports", app.consent == Consent::On)].into_iter().enumerate()
     {
         let b = rect(x, y - 4.0, iw, 28.0);
-        let resp = ui.interact(b, Id::unique(("about tick", i)), Sense::click());
-        resp.widget_info(|| WidgetInfo::selected(Role::CheckBox, true, on, s));
+        let resp = hit(ui, b, ("about tick", i), Role::CheckBox, s, Some(on));
         tickbox(&p, rect(x, y, 20.0, 20.0), on);
         left(&p, s, rect(x + 30.0, y, iw - 30.0, 20.0), text(13.5), INK);
         focus_ring(&p, &resp);
@@ -192,8 +190,7 @@ fn diag(ui: &mut Ui, app: &mut App, pw: f32, iw: f32) {
     let p = ui.painter().clone();
     let x = r.min.x + 20.0;
     let b = rect(x - 6.0, r.min.y + 10.0, 70.0, 32.0);
-    let resp = ui.interact(b, Id::unique("diag back"), Sense::click());
-    resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, "Back"));
+    let resp = hit(ui, b, "diag back", Role::Button, "Back", None);
     if resp.hovered() {
         fill(&p, b, 16.0, rgba(0xffffff14));
     }

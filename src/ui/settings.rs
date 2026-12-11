@@ -5,7 +5,7 @@ use super::style::*;
 use super::widgets::*;
 use crate::app::{App, Open, Page};
 use crate::logic::{audio as la, player as lp};
-use egui::{Id, Rect, Role, Sense, Ui, WidgetInfo, pos2};
+use egui::{Rect, Role, Ui, pos2};
 
 enum Row {
     Go(Page),
@@ -44,8 +44,7 @@ pub fn draw(ui: &mut Ui, app: &mut App) {
     block(ui, r, "settings");
     let mut y = r.min.y + 8.0;
     let row = |ui: &mut Ui, b: Rect, name: &str, kind: Role| {
-        let resp = ui.interact(b, Id::unique(("setting", name)), Sense::click());
-        resp.widget_info(|| WidgetInfo::labeled(kind, true, name));
+        let resp = hit(ui, b, ("setting", name), kind, name, None);
         if resp.hovered() || resp.has_focus() {
             fill(ui.painter(), b, 0.0, rgba(0xffffff1a));
         }

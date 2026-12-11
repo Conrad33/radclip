@@ -237,8 +237,7 @@ fn volume(ui: &mut Ui, app: &mut App, t: Rect, y: f32, k: f32, silent: bool) {
 }
 
 fn autoplay(ui: &mut Ui, app: &mut App, ab: Rect) {
-    let resp = ui.interact(ab, Id::unique("autoplay"), Sense::click());
-    resp.widget_info(|| WidgetInfo::selected(Role::CheckBox, true, app.prefs.auto, "Autoplay"));
+    let resp = hit(ui, ab, "autoplay", Role::CheckBox, "Autoplay", Some(app.prefs.auto));
     let p = ui.painter();
     if resp.hovered() {
         fill(p, ab, 20.0, HOVER);

@@ -6,7 +6,7 @@ use super::style::*;
 use super::widgets::*;
 use crate::about::Kind;
 use crate::app::{App, Req};
-use egui::{Id, Rect, Role, Sense, Ui, WidgetInfo, pos2, vec2};
+use egui::{Rect, Role, Ui, pos2, vec2};
 
 /// Draws the title bar at `alpha`; returns where its parts are.
 pub fn draw(ui: &mut Ui, app: &mut App, alpha: f32) -> Chrome {
@@ -21,8 +21,7 @@ pub fn draw(ui: &mut Ui, app: &mut App, alpha: f32) -> Chrome {
             for (i, name) in [(2, "Close"), (1, if app.win.maxed { "Restore" } else { "Maximize" }), (0, "Minimize")] {
                 x -= 46.0;
                 let r = rect(x, 0.0, 46.0, 40.0);
-                let resp = ui.interact(r, Id::unique(("window", i)), Sense::click());
-                resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, name));
+                let resp = hit(ui, r, ("window", i), Role::Button, name, None);
                 if resp.hovered() {
                     fill(&p, r, 0.0, if i == 2 { rgba(0xc42b1cff) } else { rgba(0xffffff1f) });
                 }
@@ -65,8 +64,7 @@ pub fn draw(ui: &mut Ui, app: &mut App, alpha: f32) -> Chrome {
             x -= 46.0;
             let r = rect(x, 0.0, 46.0, 40.0);
             let name = "Turn off always on top";
-            let resp = ui.interact(r, Id::unique("on top"), Sense::click());
-            resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, name));
+            let resp = hit(ui, r, "on top", Role::Button, name, None);
             if resp.hovered() {
                 fill(&p, r, 0.0, rgba(0xffffff1f));
             }
@@ -96,8 +94,7 @@ pub fn draw(ui: &mut Ui, app: &mut App, alpha: f32) -> Chrome {
             let pw = width(ui.ctx(), &badge, bold(12.0)) + 18.0;
             x -= pw + 8.0;
             let r = rect(x, 9.0, pw, 22.0);
-            let resp = ui.interact(r, Id::unique("build badge"), Sense::click());
-            resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, tip_));
+            let resp = hit(ui, r, "build badge", Role::Button, tip_, None);
             fill(&p, r, 11.0, if resp.hovered() { rgba(0xffffff1f) } else { rgba(0x00000040) });
             stroke(&p, r, 11.0, rgba(0xffffff59), 1.0);
             mid(&p, &badge, r, bold(12.0), rgba(0xddddddff));
