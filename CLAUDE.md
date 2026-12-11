@@ -105,8 +105,9 @@ The interface's screens are kept in `test/screens` like golden files, so a PR's 
 changes in the interface (GitHub's image diff: 2-up, swipe, onion skin). Build's `screens` job draws
 them with the PR's code (`window::tests::ui_screens`, on WARP, with the test videos at fixed dates)
 and `cargo xtask screens` updates the ones that differ by more than rounding; `screens-commit` then
-commits them to the PR's branch as "Update the interface's screens". Pull before pushing again after
-that commit. Don't make them on a PC: a graphics card draws a little differently. A new panel or
+commits them to the PR's branch as "Update the interface's screens", with the `SCREENS_TOKEN` secret
+(a fine-grained token with read and write access to this repository's contents) so CI runs on that
+commit too. Pull before pushing again after that commit. Don't make them on a PC: a graphics card draws a little differently. A new panel or
 state worth seeing gets a screen at the end of `ui_screens`, drawn the same every time (no clock, no
 tooltip, no text caret).
 
