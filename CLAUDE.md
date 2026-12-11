@@ -24,7 +24,8 @@ Each module starts with a `//!` comment saying what it does.
 | `gpu.rs`, `video.hlsl` | the device, frames as textures, colours and HDR to SDR, the swap chain |
 | `timing.rs` | startup times (`%LOCALAPPDATA%\RadClip\startup.txt`; Build checks it) |
 | `logic/` | rules with no window or files; unit tested |
-| `clip.rs`, `encoders.rs`, `thumbs.rs`, `frames.rs`, `probe.rs` | ffmpeg.exe work and file details |
+| `clip.rs`, `encoders.rs`, `thumbs.rs` | ffmpeg.exe work |
+| `probe.rs`, `frames.rs` | file details and frame times, read with FFmpeg's libraries |
 | `recover.rs`, `report.rs` | restart after a crash or hang, crash reports |
 
 ### The interface (`src/ui/`)
@@ -83,7 +84,7 @@ take both from an installed RadClip or a Build run. `tools/build-av.sh` and `too
 make them on Linux.
 
 The tests that run `ffmpeg.exe` go through the app's own code, so there's one copy of each command:
-the real exports (`clip::exports`, `export_…`), and thumbnails, previews, frame times and encoders
+the real exports (`clip::exports`, `export_…`), and thumbnails, previews and encoders
 (`ffmpeg_…`) on a clip in each container and codec RadClip reads (`test/media/formats`, made by
 `tools/make-format-clips.sh`). Plain `cargo test` skips them; run them with
 `cargo test -- --ignored export_ ffmpeg_` and `ffmpeg.exe` on PATH. CI runs them in Build's `exports`
