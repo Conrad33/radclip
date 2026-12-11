@@ -30,10 +30,19 @@ pub fn run(a: &Args) -> Result<(), String> {
         .args(["test", "--bin", "radclip", "--", "--ignored", "--exact", "clip::calibrate::calibrate_auto", "--nocapture"])
         .env("PATH", path)
         .env("RADCLIP_CALIBRATE_CLIPS", &clips);
-    for (opt, var) in [("formats", "RADCLIP_CALIBRATE_FORMATS"), ("kbps", "RADCLIP_CALIBRATE_KBPS")] {
+    for (opt, var) in
+        [("formats", "RADCLIP_CALIBRATE_FORMATS"), ("kbps", "RADCLIP_CALIBRATE_KBPS"), ("heights", "RADCLIP_CALIBRATE_HEIGHTS")]
+    {
         if let Some(v) = a.get(opt) {
             cmd.env(var, v);
         }
+    }
+    match a.get("rates") {
+        None | Some("both") => {}
+        Some("source") => {
+            cmd.env("RADCLIP_CALIBRATE_SOURCE_FPS_ONLY", "1");
+        }
+        Some(r) => return Err(format!("--rates is source or both, not {r}")),
     }
     let status = cmd.status().map_err(|e| format!("cargo didn't start: {e}"))?;
     if status.success() { Ok(()) } else { Err("the calibration failed".into()) }

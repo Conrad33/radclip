@@ -31,6 +31,7 @@ cargo xtask screens --golden <dir> --new <dir>
     updates the kept screens (test/screens) to the ones window::tests::ui_screens drew in --new,
     leaving those that only differ by rounding
 cargo xtask calibrate-auto <clips folder> --ffmpeg <ffmpeg.exe with libvmaf> [--formats h264,hevc,av1] [--kbps 600,2000,6500]
+        [--heights 1080,720,480] [--rates source|both]
     exports each clip in every format, frame rate and resolution Auto can pick at a sweep of
     bitrates, scores each with VMAF, and prints where each resolution starts looking better than
     the next one down and what the current thresholds lose. Hours for a few clips";

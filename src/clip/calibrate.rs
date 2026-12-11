@@ -106,7 +106,8 @@ fn formats() -> Vec<Format> {
 }
 
 /// Exports and scores every clip in `RADCLIP_CALIBRATE_CLIPS` at every format, frame rate, resolution
-/// and bitrate. `RADCLIP_CALIBRATE_FORMATS` (h264,hevc,av1) and `RADCLIP_CALIBRATE_KBPS` (a list)
+/// and bitrate. `RADCLIP_CALIBRATE_FORMATS` (h264,hevc,av1), `RADCLIP_CALIBRATE_KBPS` and
+/// `RADCLIP_CALIBRATE_HEIGHTS` (lists), and `RADCLIP_CALIBRATE_SOURCE_FPS_ONLY` (set to anything)
 /// narrow it down.
 #[test]
 #[ignore = "exports and scores clips for hours: run it with cargo xtask calibrate-auto"]
@@ -115,6 +116,8 @@ fn calibrate_auto() {
     let clips = clips(&dir);
     assert!(!clips.is_empty(), "no videos in {}", dir.display());
     let sweep: Vec<f64> = list("RADCLIP_CALIBRATE_KBPS", &SWEEP);
+    let heights = list("RADCLIP_CALIBRATE_HEIGHTS", &[]);
+    let source_fps_only = std::env::var_os("RADCLIP_CALIBRATE_SOURCE_FPS_ONLY").is_some();
     let fmts = formats();
     let work = clip_dir().join(format!("calibrate-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&work);
@@ -138,9 +141,11 @@ fn calibrate_auto() {
         for &fmt in &fmts {
             let keep = lc::default_fps(src_fps, fmt);
             let low = lc::fps_choices(src_fps, fmt).into_iter().find(|x| *x <= 30.5).unwrap_or(keep);
-            let rates = if (keep - low).abs() < 0.01 { vec![keep] } else { vec![keep, low] };
+            let rates = if (keep - low).abs() < 0.01 || source_fps_only { vec![keep] } else { vec![keep, low] };
+            let hs = lc::res_options(src_h, fmt).into_iter().filter(|h| heights.is_empty() || heights.contains(&f64::from(*h)));
+            let hs: Vec<u32> = hs.collect();
             for &f in &rates {
-                for h in lc::res_options(src_h, fmt) {
+                for &h in &hs {
                     for &kbps in &sweep {
                         let o = ClipOpts {
                             path: path.to_string_lossy().into_owned(),
