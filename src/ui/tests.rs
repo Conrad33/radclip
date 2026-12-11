@@ -277,3 +277,23 @@ fn a_finished_clip_saves_in_the_background() {
     assert_eq!(h.state().clip.saved.as_deref(), Some(to.as_str()));
     h.get_by_label("Show in folder");
 }
+
+#[test]
+fn diagnostics_opens_from_about_and_copies_its_details() {
+    let mut h = opened("alpha.mp4");
+    h.state_mut().about.open = true; // as About RadClip does, without reading the crash report setting
+    h.state_mut().dirty = true;
+    h.run_steps(2);
+    h.get_by_label("Diagnostics").click();
+    h.run_steps(2);
+    assert!(h.state().about.diag);
+    // the panel's height changes when these arrive, moving its buttons
+    until(&mut h, "the encoders and the cache", |a| a.enc.is_some() && a.about.cache.is_some());
+    h.get_by_label("Copy details").click();
+    h.run_steps(2);
+    let copied: Vec<_> = h.state().reqs.iter().filter_map(|r| if let Req::CopyText(t, _) = r { Some(t.clone()) } else { None }).collect();
+    assert!(matches!(&copied[..], [t] if t.starts_with("RadClip ") && t.contains("\r\nDecoding: ")), "{copied:?}");
+    h.get_by_label("Back").click();
+    h.run_steps(2);
+    assert!(!h.state().about.diag && h.state().about.open);
+}

@@ -7,7 +7,7 @@ use super::title;
 use super::widgets::*;
 use crate::about::Kind;
 use crate::app::App;
-use crate::logic::{clip as lc, format as lf};
+use crate::logic::clip::{self as lc, DiagLine};
 use crate::report::Consent;
 use egui::{Id, Rect, Role, Sense, Ui, WidgetInfo, pos2, vec2};
 
@@ -170,61 +170,19 @@ fn about(ui: &mut Ui, app: &mut App, pw: f32, iw: f32) {
     }
 }
 
-struct Row {
-    name: String,
-    value: String,
-    light: lc::Light,
-    note: String,
-    err: String,
-}
-
-enum Line {
-    Section(&'static str),
-    Row(Row),
-    /// the thumbnail cache, with its Open folder button
-    Cache(String),
-}
-
-fn row(name: &str, value: &str, light: lc::Light, note: String) -> Line {
-    Line::Row(Row { name: name.into(), value: value.into(), light, note, err: String::new() })
-}
-
 fn diag(ui: &mut Ui, app: &mut App, pw: f32, iw: f32) {
     let (w, h) = app.win.size;
     let ctx = ui.ctx().clone();
-    let mut lines = vec![];
-    match &app.enc {
-        Some(e) if e.ffmpeg => {
-            lines.push(row("ffmpeg", &e.version.clone().unwrap_or_default(), lc::Light::Ok, String::new()));
-            lines.push(Line::Section("Encoding"));
-            lines.extend(
-                lc::diag_rows(e)
-                    .into_iter()
-                    .map(|r| Line::Row(Row { name: r.name, value: r.value, light: r.light, note: r.note, err: r.error })),
-            );
-        }
-        Some(_) => lines.push(row("ffmpeg", "Missing", lc::Light::Warn, "ffmpeg.exe isn't in the RadClip folder.".into())),
-        None => lines.push(row("Checking…", "", lc::Light::Grey, String::new())),
-    }
-    lines.push(Line::Section("Playback"));
-    if let Some(m) = &app.media {
-        let (v, l) = if m.on_card { ("Graphics card", lc::Light::Ok) } else { ("CPU", lc::Light::Grey) };
-        lines.push(row("Decoding", v, l, String::new()));
-    }
-    lines.push(Line::Section("Storage"));
-    let note = app.about.cache.as_ref().map_or_else(String::new, |c| {
-        format!("{} video{} · {}", lf::thousands(c.videos as usize), if c.videos == 1 { "" } else { "s" }, lf::mb_str(c.bytes as f64))
-    });
-    lines.push(Line::Cache(note));
+    let lines = app.diag_lines();
     let tall = |s: &str, f: egui::FontId, rows: usize, lead: f32| {
         if s.is_empty() { 0.0 } else { para_height(&ctx, s, iw - 18.0, f, rows, lead) + 3.0 }
     };
     let heights: Vec<f32> = lines
         .iter()
         .map(|l| match l {
-            Line::Section(_) => 34.0,
-            Line::Row(r) => 38.0 + tall(&r.note, text(12.5), 4, 1.4) + tall(&r.err, code(12.0), 6, 1.3),
-            Line::Cache(n) => 48.0 + tall(n, text(12.5), 4, 1.4),
+            DiagLine::Section(_) => 34.0,
+            DiagLine::Row(r) => 38.0 + tall(&r.note, text(12.5), 4, 1.4) + tall(&r.error, code(12.0), 6, 1.3),
+            DiagLine::Cache(n) => 48.0 + tall(n, text(12.5), 4, 1.4),
         })
         .collect();
     let all: f32 = heights.iter().sum();
@@ -260,15 +218,15 @@ fn diag(ui: &mut Ui, app: &mut App, pw: f32, iw: f32) {
             let mut y = area.min.y;
             for (l, rh) in lines.iter().zip(heights) {
                 let (name, value, light, note, err) = match l {
-                    Line::Section(s) => {
+                    DiagLine::Section(s) => {
                         left(&p, s, rect(x, y + 14.0, iw, 16.0), bold(12.0), SOFT);
                         y += rh;
                         continue;
                     }
-                    Line::Row(r) => (r.name.as_str(), r.value.as_str(), r.light, r.note.as_str(), r.err.as_str()),
-                    Line::Cache(n) => ("Thumbnail cache", "", lc::Light::Grey, n.as_str(), ""),
+                    DiagLine::Row(r) => (r.name.as_str(), r.value.as_str(), r.light, r.note.as_str(), r.error.as_str()),
+                    DiagLine::Cache(n) => ("Thumbnail cache", "", lc::Light::Grey, n.as_str(), ""),
                 };
-                let cache = matches!(l, Line::Cache(_));
+                let cache = matches!(l, DiagLine::Cache(_));
                 fill(&p, rect(x, y, iw, 1.0), 0.0, rgba(0xffffff14));
                 let lh = if cache { 30.0 } else { 20.0 };
                 let dot = [rgba(0x9fd65aff), rgba(0xffb74dff), rgba(0x8a8a8aff)][light as usize];

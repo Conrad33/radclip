@@ -311,7 +311,6 @@ pub struct App {
     pub page: Page,
     pub clip: ClipUi,
     pub enc: Option<Encoders>,
-    enc_at: Option<Instant>,
     enc_loading: bool,
     pub exporter: Arc<ClipState>,
     pub about: About,
@@ -375,7 +374,6 @@ impl App {
             page: Page::Main,
             clip: ClipUi::default(),
             enc: None,
-            enc_at: Some(now + Duration::from_secs(3)),
             enc_loading: false,
             exporter: Arc::default(),
             about: About::default(),
@@ -1053,7 +1051,6 @@ impl App {
     }
 
     pub fn load_encoders(&mut self) {
-        self.enc_at = None;
         if self.enc.is_none() && !self.enc_loading {
             self.enc_loading = true;
             self.spawn(|| Msg::Encoders(Box::new(crate::encoders::detect())));
@@ -1192,26 +1189,28 @@ impl App {
         });
     }
 
+    /// What About's Diagnostics shows.
+    pub fn diag_lines(&self) -> Vec<lc::DiagLine> {
+        let cache = self.about.cache.as_ref().map(|c| (c.videos, c.bytes));
+        lc::diag_lines(self.enc.as_ref(), self.media.as_ref().map(|m| m.on_card), cache)
+    }
+
+    /// Diagnostics as text, for Copy details: its rows, then each encoder's test.
     pub fn diag_text(&self) -> String {
         let mut l = vec![format!("RadClip {}", self.build.label())];
-        match self.enc.as_ref().filter(|e| e.ffmpeg) {
-            Some(e) => {
-                l.push(format!("ffmpeg: {}", e.version.as_deref().unwrap_or("")));
-                for r in lc::diag_rows(e) {
-                    l.push(format!("{}: {}{}", r.name, r.value, if r.note.is_empty() { String::new() } else { format!(" ({})", r.note) }));
+        for line in self.diag_lines() {
+            match line {
+                lc::DiagLine::Row(r) => {
+                    let note = if r.note.is_empty() { String::new() } else { format!(" ({})", r.note) };
+                    l.push(if r.value.is_empty() { format!("{}{note}", r.name) } else { format!("{}: {}{note}", r.name, r.value) });
                 }
-                for t in &e.tests {
-                    let err = t.error.as_ref().map_or_else(String::new, |e| format!(" - {e}"));
-                    l.push(format!("  {}: {}{err}", t.name, format!("{:?}", t.status).to_lowercase()));
-                }
+                lc::DiagLine::Cache(n) if !n.is_empty() => l.push(format!("Thumbnail cache: {n}")),
+                lc::DiagLine::Section(_) | lc::DiagLine::Cache(_) => {}
             }
-            None => l.push("ffmpeg: missing".into()),
         }
-        if let Some(m) = &self.media {
-            l.push(format!("Playing on: {}", if m.on_card { "graphics card" } else { "CPU" }));
-        }
-        if let Some(c) = &self.about.cache {
-            l.push(format!("Thumbnail cache: {} videos, {}", c.videos, lf::mb_str(c.bytes as f64)));
+        for t in self.enc.iter().flat_map(|e| &e.tests) {
+            let err = t.error.as_ref().map_or_else(String::new, |e| format!(" - {e}"));
+            l.push(format!("  {}: {}{err}", t.name, format!("{:?}", t.status).to_lowercase()));
         }
         l.join("\r\n")
     }
@@ -1353,9 +1352,6 @@ impl App {
             self.sheet_at = None;
             self.load_sheet();
         }
-        if due(self.enc_at) {
-            self.load_encoders();
-        }
         if due(self.upd_at) {
             self.check_update(false);
         }
@@ -1368,7 +1364,6 @@ impl App {
             self.about.copied,
             self.save_at,
             self.sheet_at,
-            self.enc_at,
             self.upd_at,
             self.hold.as_ref().map(|h| h.next),
             (self.step_q != 0 || self.scrub_next.is_some()).then(|| now + Duration::from_millis(5)),

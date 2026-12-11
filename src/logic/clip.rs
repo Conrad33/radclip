@@ -2,7 +2,7 @@
 
 use crate::clip::{ClipOpts, Format};
 use crate::encoders::{CpuReason, Encoders, FormatEnc};
-use crate::logic::format::{dir_of, fmt3, stem};
+use crate::logic::format::{dir_of, fmt3, mb_str, stem, thousands};
 use crate::logic::frames::STD_FPS;
 
 pub fn name(f: Format) -> &'static str {
@@ -320,8 +320,45 @@ pub struct DiagRow {
     pub error: String,
 }
 
-/// Diagnostics rows, one per video format.
-pub fn diag_rows(e: &Encoders) -> Vec<DiagRow> {
+/// One line of Diagnostics.
+pub enum DiagLine {
+    Section(&'static str),
+    Row(DiagRow),
+    /// the thumbnail cache, with its Open folder button
+    Cache(String),
+}
+
+fn row(name: &str, value: &str, light: Light, note: String, error: String) -> DiagLine {
+    DiagLine::Row(DiagRow { name: name.into(), value: value.into(), light, note, error })
+}
+
+/// What Diagnostics shows, top to bottom: `enc` is None until the encoders are checked, `on_card`
+/// says how the open video decodes, and `cache` is the thumbnail cache's videos and bytes.
+pub fn diag_lines(enc: Option<&Encoders>, on_card: Option<bool>, cache: Option<(u64, u64)>) -> Vec<DiagLine> {
+    let mut l = vec![];
+    match enc {
+        Some(e) if e.ffmpeg => {
+            l.push(row("ffmpeg", e.version.as_deref().unwrap_or(""), Light::Ok, String::new(), String::new()));
+            l.push(DiagLine::Section("Encoding"));
+            l.extend(format_rows(e).into_iter().map(DiagLine::Row));
+        }
+        Some(_) => l.push(row("ffmpeg", "Missing", Light::Warn, "ffmpeg.exe isn't in the RadClip folder.".into(), String::new())),
+        None => l.push(row("Checking…", "", Light::Grey, String::new(), String::new())),
+    }
+    l.push(DiagLine::Section("Playback"));
+    if let Some(c) = on_card {
+        let (v, light) = if c { ("Graphics card", Light::Ok) } else { ("CPU", Light::Grey) };
+        l.push(row("Decoding", v, light, String::new(), String::new()));
+    }
+    l.push(DiagLine::Section("Storage"));
+    l.push(DiagLine::Cache(cache.map_or_else(String::new, |(n, bytes)| {
+        format!("{} video{} · {}", thousands(n as usize), if n == 1 { "" } else { "s" }, mb_str(bytes as f64))
+    })));
+    l
+}
+
+/// One row per video format.
+fn format_rows(e: &Encoders) -> Vec<DiagRow> {
     [Format::H264, Format::Hevc, Format::Av1]
         .into_iter()
         .map(|f| {
@@ -345,7 +382,7 @@ pub fn diag_rows(e: &Encoders) -> Vec<DiagRow> {
 
 /// Whether Diagnostics should warn: ffmpeg missing, or a graphics card that failed its test.
 pub fn diag_warn(e: &Encoders) -> bool {
-    !e.ffmpeg || diag_rows(e).iter().any(|r| r.light == Light::Warn)
+    !e.ffmpeg || format_rows(e).iter().any(|r| r.light == Light::Warn)
 }
 
 #[cfg(test)]

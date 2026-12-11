@@ -1,5 +1,5 @@
-//! Which graphics-card encoders work on this machine, found once at startup with a one-frame test
-//! encode of each.
+//! Which graphics-card encoders work on this machine, found the first time they're needed with a one-frame
+//! test encode of each.
 
 use crate::clip::Format;
 use crate::process;
