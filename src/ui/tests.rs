@@ -304,9 +304,9 @@ fn gif_auto_measures_the_range_first() {
     h.run_steps(2);
     until(&mut h, "the encoders", |a| a.enc.is_some());
     h.state_mut().enc = Some(crate::encoders::Encoders { ffmpeg: true, ..Default::default() });
-    h.get_by_role_and_label(Role::RadioButton, "GIF").click();
     h.state_mut().mb = "1".into();
     h.state_mut().mb_changed();
+    h.state_mut().set_format(Format::Gif);
     // before a frame starts the test GIF, which can fail at once on a PC without ffmpeg.exe
     assert!(h.state().gif_measuring() && !h.state().can_export());
     // done, whether or not this PC's ffmpeg.exe could make it: a failed one leaves Auto guessing
