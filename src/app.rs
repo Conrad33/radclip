@@ -404,7 +404,8 @@ impl App {
         let found: Option<UpdateInfo> = a.set.get("updFound", None);
         a.about.upd = found.filter(|u| lf::ver_newer(&u.version, a.build.version));
         let due = now_ms() - a.set.get("updChecked", 0.0) > 20.0 * 3600e3;
-        if a.set.get("autoUpdate", true) && due {
+        // tests never ask GitHub
+        if a.set.get("autoUpdate", true) && due && !cfg!(test) {
             a.upd_at = Some(now + Duration::from_secs(6));
         }
         a

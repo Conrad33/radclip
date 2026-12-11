@@ -223,6 +223,116 @@ jobs:
       - run: Add-Content $env:GITHUB_PATH "$pwd\bin"
       - run: cargo test --locked -- --ignored export_ ffmpeg_
 
+  # what a pull request changes in the interface: its screens (window::tests::ui_screens) drawn with
+  # main's code and the pull request's, one after the other on this machine, and compared (cargo xtask
+  # screens). The screens-comment job posts the ones that differ
+  screens:
+    if: github.event_name == 'pull_request'
+    needs: [ffmpeg, av]
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      # the exports job's: the same build of the tests. Before main's code is checked out beside it,
+      # which would change the key
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: exports
+          save-if: false
+      # main as the pull request found it
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: base
+      - uses: actions/download-artifact@v8
+        with:
+          name: ffmpeg
+          path: bin
+      - uses: actions/download-artifact@v8
+        with:
+          name: av
+          path: bin
+      - run: Add-Content $env:GITHUB_PATH "$pwd\bin"
+      - name: Draw the screens with main's code and the pull request's
+        shell: pwsh
+        env:
+          OLD_COMMIT: ${{ github.event.pull_request.base.sha }}
+          NEW_COMMIT: ${{ github.event.pull_request.head.sha }}
+        run: |
+          # one copy of the videos, so both show the same paths and file dates
+          $env:RADCLIP_SCREENS_MEDIA = "$env:RUNNER_TEMP\media"
+          Copy-Item test\media $env:RADCLIP_SCREENS_MEDIA -Recurse
+          # where the thumbnails are kept, empty for each
+          $env:LOCALAPPDATA = "$env:RUNNER_TEMP\appdata"
+          $old = "$env:RUNNER_TEMP\screens\old"
+          $new = "$env:RUNNER_TEMP\screens\new"
+          $test = 'window::tests::ui_screens'
+          # main before this test was added draws none; every screen is new then
+          $env:RADCLIP_SCREENS = $old
+          cargo test --locked --manifest-path base/Cargo.toml --target-dir target $test -- --ignored --exact
+          if ($LASTEXITCODE -ne 0) {
+            "::warning::Main's code couldn't draw the screens; they're all shown as new"
+            Remove-Item -Recurse -Force $old -EA 0
+          }
+          Remove-Item -Recurse -Force $env:LOCALAPPDATA -EA 0
+          $env:RADCLIP_SCREENS = $new
+          cargo test --locked $test -- --ignored --exact
+          if ($LASTEXITCODE -ne 0) { throw "The pull request's code couldn't draw the screens" }
+          cargo xtask screens --old $old --new $new --out screens --old-commit $env:OLD_COMMIT --new-commit $env:NEW_COMMIT
+          if ($LASTEXITCODE -ne 0) { throw "Comparing the screens failed" }
+      - uses: actions/upload-artifact@v7
+        with:
+          name: screens
+          path: screens/
+          retention-days: 7
+
+  # posts the screens that differ as one comment on the pull request, updated on each push. Its own
+  # job, so the pull request's code never runs with a token that can write. The pictures go in a
+  # commit of their own under refs/ui-screens/, outside the branches, so a clone doesn't fetch them
+  screens-comment:
+    needs: screens
+    # a fork's pull request gets no token that can write
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: write
+      pull-requests: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      PR: ${{ github.event.pull_request.number }}
+      NEW_COMMIT: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: screens
+          path: screens
+      - name: Post or update the comment
+        run: |
+          mark='<!-- radclip-ui-screens -->'
+          # this job's earlier comment, if there is one
+          id=$(gh api "repos/$GITHUB_REPOSITORY/issues/$PR/comments?per_page=100" --paginate \
+            --jq ".[] | select(.user.login == \"github-actions[bot]\" and (.body | startswith(\"$mark\"))) | .id" | tail -n1)
+          if [ -f screens/comment.md ]; then
+            cd screens
+            git init -q
+            git add before after changes
+            git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -qm "Screens for #$PR"
+            git push -q --force "https://x-access-token:$GH_TOKEN@github.com/$GITHUB_REPOSITORY.git" "HEAD:refs/ui-screens/pr-$PR"
+            sed "s|{images}|https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$(git rev-parse HEAD)|g" comment.md > ../body.md
+            cd ..
+          elif [ -n "$id" ]; then
+            # an earlier push changed screens and this one doesn't any more
+            printf '%s\n### Screens this pull request changes\n\nNone: every screen looks as it does on main, as of %s.\n' "$mark" "${NEW_COMMIT:0:7}" > body.md
+          else
+            echo "No screen changed"
+            exit 0
+          fi
+          if [ -n "$id" ]; then
+            gh api -X PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$id" -F body=@body.md --silent
+          else
+            gh api -X POST "repos/$GITHUB_REPOSITORY/issues/$PR/comments" -F body=@body.md --silent
+          fi
+
   package:
     needs: [ffmpeg, av, app]
     # Inno Setup only runs on Windows; the steps are bash (Git's), as on Linux

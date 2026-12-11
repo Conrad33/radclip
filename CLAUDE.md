@@ -100,6 +100,13 @@ The README screenshots (`docs/`) come from `window::tests::readme_screenshots`, 
 draws the app on a hidden window: set `RADCLIP_SHOTS_VIDEO` and run it with `--ignored`. Make them
 again when the player or clip panel looks different.
 
+Every PR also gets a comment with the screens it changes: Build's `screens` job draws the interface
+with main's code and the PR's (`window::tests::ui_screens`, on WARP, with the test videos), compares
+them with `cargo xtask screens`, and `screens-comment` posts or updates one comment with each screen
+that differs, before and after. Nothing is posted when none differs. Its pictures are kept under
+`refs/ui-screens/pr-<n>`, outside the branches. A new panel or state worth seeing gets a screen at the
+end of `ui_screens`, drawn the same every time (no clock, no tooltip, no text caret).
+
 Startup time is checked on every PR: Build's `startup` job starts the PR's exe (built as it ships) and main's in turn and fails
 if the PR is clearly slower (`cargo xtask startup`), and checks the first frame is painted before
 a graphics device made slow with `RADCLIP_SLOW_GPU_MS`. CI has no graphics card, so for changes to how
