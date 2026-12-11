@@ -114,6 +114,8 @@ pub struct ClipUi {
     pub gif_bpp: Option<((String, f64, f64), Option<f64>)>,
     /// a test GIF is being made
     pub gif_testing: bool,
+    /// Export was pressed for a GIF before the test GIF was done: it starts when it is
+    pub waiting: bool,
 }
 
 #[derive(Default)]
@@ -1071,7 +1073,7 @@ impl App {
         self.enc.as_ref().is_some_and(|e| !e.ffmpeg)
     }
     pub fn can_export(&self) -> bool {
-        self.ready() && !self.no_ffmpeg() && self.clip.e - self.clip.s >= 0.05 && !self.gif_measuring()
+        self.ready() && !self.no_ffmpeg() && self.clip.e - self.clip.s >= 0.05
     }
 
     /// The range a test GIF would measure: the video and the clip's start and end.
@@ -1079,19 +1081,25 @@ impl App {
         Some((self.cur()?.path.clone(), self.clip.s, self.clip.e))
     }
 
-    /// Whether a GIF is waiting on a test GIF for this range, to work out its height: a max size, and
-    /// none measured yet.
-    pub fn gif_measuring(&self) -> bool {
-        self.fmt() == Format::Gif
-            && lc::parse_mb(&self.mb) > 0.0
-            && !self.no_ffmpeg()
-            && self.clip.gif_bpp.as_ref().map(|x| &x.0) != self.gif_range().as_ref()
+    /// Whether the test GIF has measured this range (or failed to).
+    fn gif_measured(&self) -> bool {
+        self.clip.gif_bpp.as_ref().map(|x| &x.0) == self.gif_range().as_ref()
     }
 
-    /// Makes a test GIF of the range, off the main thread, when Auto needs one and none is being made.
-    /// A range changed meanwhile is measured when this one is done.
+    /// Whether a GIF's height still waits on the test GIF: a max size, and this range not measured yet.
+    /// Until it's done Auto shows its guess, and Export waits for it.
+    pub fn gif_measuring(&self) -> bool {
+        self.fmt() == Format::Gif && lc::parse_mb(&self.mb) > 0.0 && !self.no_ffmpeg() && !self.gif_measured()
+    }
+
+    /// Makes a test GIF of the range, off the main thread and at low priority, whenever the clip panel
+    /// is open and the range isn't measured, whatever the format, so it's usually done before GIF is
+    /// picked. A range changed meanwhile is measured when this one is done.
     fn test_gif(&mut self) {
-        if self.clip.gif_testing || self.open != Open::Clip || !self.ready() || self.enc.is_none() || !self.gif_measuring() {
+        if self.clip.gif_testing || self.open != Open::Clip || !self.ready() || self.enc.is_none() || self.no_ffmpeg() {
+            return;
+        }
+        if self.gif_measured() {
             return;
         }
         if matches!(self.win.drag, Some(Drag::Edge(_))) || self.clip.e - self.clip.s < 0.05 {
@@ -1108,6 +1116,13 @@ impl App {
 
     pub fn export(&mut self) {
         if self.clip.busy || !self.can_export() {
+            return;
+        }
+        if self.gif_measuring() {
+            // shows as exporting, and starts when the test GIF is done
+            (self.clip.waiting, self.clip.busy, self.clip.pct, self.clip.meta) = (true, true, 0.0, None);
+            self.clip.err.clear();
+            self.dirty = true;
             return;
         }
         let Some(path) = self.cur().map(|f| f.path.clone()) else { return };
@@ -1128,6 +1143,16 @@ impl App {
         let ex = self.exporter.clone();
         self.spawn(move || Msg::Exported(ex.export(&on, opts)));
         self.dirty = true;
+    }
+
+    /// Cancels the export, or one still waiting on the test GIF.
+    pub fn cancel_export(&mut self) {
+        if self.clip.waiting {
+            (self.clip.waiting, self.clip.busy) = (false, false);
+            self.dirty = true;
+        } else {
+            self.exporter.cancel();
+        }
     }
 
     fn exported(&mut self, r: Result<ClipDone, String>) {
@@ -1467,6 +1492,10 @@ impl App {
                 self.clip.gif_bpp = Some((at, r.ok()));
                 self.drop_unfit_size();
                 self.dirty = true;
+                if self.clip.waiting {
+                    (self.clip.waiting, self.clip.busy) = (false, false);
+                    self.export();
+                }
             }
             Msg::Exported(r) => self.exported(r),
             Msg::Saved(from, to, r) => self.saved(&from, to, r),

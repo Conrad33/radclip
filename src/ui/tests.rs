@@ -312,27 +312,31 @@ fn the_clip_panel_picks_a_frame_rate_and_a_resolution() {
     assert!(h.state().plan().shrink);
 }
 
-/// With a max size, GIF Auto waits on a test GIF of the range, and says so.
+/// The test GIF is made as soon as the clip panel is open, whatever the format, so GIF Auto rarely
+/// waits for it; Export pressed before it's done waits for it, and can be cancelled meanwhile.
 #[test]
-fn gif_auto_measures_the_range_first() {
+fn the_test_gif_is_made_ahead_and_export_waits_for_it() {
     let mut h = opened("alpha.mp4");
     h.get_by_label("Clip").click();
     h.run_steps(2);
     until(&mut h, "the encoders", |a| a.enc.is_some());
     h.state_mut().enc = Some(crate::encoders::Encoders { ffmpeg: true, ..Default::default() });
+    h.state_mut().set_format(Format::H264);
     h.state_mut().mb = "1".into();
     h.state_mut().mb_changed();
-    h.state_mut().set_format(Format::Gif);
-    // before a frame starts the test GIF, which can fail at once on a PC without ffmpeg.exe
-    assert!(h.state().gif_measuring() && !h.state().can_export());
     // done, whether or not this PC's ffmpeg.exe could make it: a failed one leaves Auto guessing
-    until(&mut h, "the test GIF", |a| !a.gif_measuring());
-    assert!(h.state().can_export());
-    // without a max size there's nothing to measure
-    h.state_mut().mb.clear();
-    h.state_mut().mb_changed();
-    h.run_steps(2);
+    until(&mut h, "the test GIF", |a| a.clip.gif_bpp.is_some() && !a.clip.gif_testing);
+    h.state_mut().set_format(Format::Gif);
     assert!(!h.state().gif_measuring());
+    // a new range needs measuring again; Export meanwhile waits, before any frame starts the test
+    h.state_mut().clip.e -= 0.5;
+    assert!(h.state().gif_measuring() && h.state().can_export());
+    h.state_mut().export();
+    assert!(h.state().clip.busy && h.state().clip.waiting);
+    h.state_mut().cancel_export();
+    assert!(!h.state().clip.busy && !h.state().clip.waiting);
+    until(&mut h, "the test GIF", |a| !a.gif_measuring());
+    assert!(!h.state().clip.busy);
 }
 
 /// A max size too small for the clip shows a warning that says what size would be enough.

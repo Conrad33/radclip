@@ -588,7 +588,7 @@ pub fn gif_probe(path: &str, range: (f64, f64), (w, h): (u32, u32)) -> Result<f6
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let out = dir.join(format!("test-{}-{n}.gif", std::process::id()));
-    let r = process::ffmpeg().args(probe_args(path, &spans, ph, &out)).stdin(Stdio::null()).output();
+    let r = process::ffmpeg_background().args(probe_args(path, &spans, ph, &out)).stdin(Stdio::null()).output();
     let size = std::fs::metadata(&out).map_or(0, |m| m.len());
     let _ = std::fs::remove_file(&out);
     let r = r.map_err(|e| format!("ffmpeg didn't start: {e}"))?;
