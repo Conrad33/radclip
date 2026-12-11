@@ -1,0 +1,9 @@
+about: new
+clip: new
+diagnostics: new
+empty: new
+info: new
+menu: new
+player: new
+settings: new
+up-next: new
