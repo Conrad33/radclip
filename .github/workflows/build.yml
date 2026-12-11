@@ -319,7 +319,7 @@ jobs:
           if [ -f screens/comment.md ]; then
             cd screens
             git init -q
-            git add before after changes
+            git add .
             git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -qm "Screens for #$PR"
             git push -q --force "https://x-access-token:$GH_TOKEN@github.com/$GITHUB_REPOSITORY.git" "HEAD:refs/ui-screens/pr-$PR"
             sed "s|{images}|https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$(git rev-parse HEAD)|g" comment.md > ../body.md
