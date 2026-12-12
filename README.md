@@ -2,7 +2,7 @@
 
 # RadPlayer
 
-A video player for Windows with a YouTube-style interface and a clip tool for sharing. Called RadClip before 1.3.0.
+A video player for Windows with a YouTube-style interface and a clip tool for sharing.
 
 **[Download](https://github.com/Conrad33/radclip/releases/latest)** · Windows 10 and 11, 64-bit
 
