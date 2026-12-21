@@ -5,9 +5,13 @@
   "timezone": "UTC",
   "schedule": ["* 0-5 * * 1"],
   "minimumReleaseAge": "7 days",
+  "minimumReleaseAgePackageManagerSync": true,
+  "constraints": { "rust": "1.100" },
+  "osvVulnerabilityAlerts": true,
   "internalChecksFilter": "strict",
   "labels": ["dependencies"],
   "lockFileMaintenance": {
+    "description": "A refreshed lock file has no release dates for Renovate to check, so cargo (1.100 or later, hence the rust constraint: raise it if a crate needs a newer Rust) only takes crates older than minimumReleaseAge instead, and the pull request is not held back forever",
     "enabled": true,
     "schedule": ["* 0-5 * * 1"]
   },
