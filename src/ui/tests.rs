@@ -70,17 +70,8 @@ fn the_empty_window_asks_for_a_file_or_folder() {
 fn an_audio_file_plays_with_no_clip_tool() {
     let mut h = opened("formats/mp3.mp3");
     assert!(h.state().audio_only() && h.state().playing);
-    // the button says why it's off
-    h.get_by_label("Clip").hover();
-    let t = Instant::now();
-    while h.query_by_label("Clips can only be made from videos").is_none() {
-        assert!(t.elapsed() < Duration::from_secs(5), "no tooltip on the Clip button");
-        h.step();
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    h.get_by_label("Clip").click();
-    h.run_steps(2);
-    assert_eq!(h.state().open, Open::None);
+    // clips are made from videos: there's no Clip button, and its key does nothing
+    assert!(h.query_by_label("Clip").is_none());
     h.state_mut().act(Action::Clip, false);
     h.run_steps(2);
     assert_eq!(h.state().open, Open::None);
