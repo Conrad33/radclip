@@ -133,7 +133,11 @@ fn row(ui: &mut Ui, app: &mut App, w: f32, h: f32) {
         let t = if on && open == Some(Open::Settings) { NO_TIP } else { (tip_, key) };
         // clips are made from videos
         let off = open == Some(Open::Clip) && app.audio_only();
-        if button_at(ui, rect(x, y + 4.0, 40.0, 40.0), icon, 24.0, t, on, off).clicked() {
+        let resp = button_at(ui, rect(x, y + 4.0, 40.0, 40.0), icon, 24.0, t, on, off);
+        if off {
+            tip(&resp, ("Clips can only be made from videos", ""));
+        }
+        if resp.clicked() {
             match open {
                 Some(o) => app.flip(o),
                 None => app.fullscreen(!app.win.full),
