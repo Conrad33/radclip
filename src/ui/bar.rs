@@ -113,26 +113,26 @@ fn row(ui: &mut Ui, app: &mut App, w: f32, h: f32) {
         mid(ui.painter(), &time, rect(x + 4.0 + bw, y, tw, 48.0), bold(14.0), INK);
     }
 
-    let rw = 56.0 + 5.0 * 40.0 + 8.0;
+    let fs = if app.win.full { (icons::UNFULL, "Exit full screen") } else { (icons::FULL, "Full screen") };
+    let buttons = [
+        (icons::GEAR, Some(Open::Settings), "Settings", ""),
+        (icons::CUT, Some(Open::Clip), "Clip", "C"),
+        (icons::INFO, Some(Open::Info), "Video info", "I"),
+        (icons::LIST, Some(Open::Side), "Up next", ""),
+        (fs.0, None, fs.1, "F"),
+    ];
+    let rw = 56.0 + buttons.len() as f32 * 40.0 + 8.0;
     let mut x = w - 14.0 - rw;
     pill(x, rw);
     let right = rect(x, y, rw, 48.0);
     x += 4.0;
     autoplay(ui, app, rect(x, y + 4.0, 56.0, 40.0));
     x += 56.0;
-    let fs = if app.win.full { (icons::UNFULL, "Exit full screen") } else { (icons::FULL, "Full screen") };
-    for (icon, open, tip_, key) in [
-        (icons::GEAR, Some(Open::Settings), "Settings", ""),
-        (icons::CUT, Some(Open::Clip), "Clip", "C"),
-        (icons::INFO, Some(Open::Info), "Video info", "I"),
-        (icons::LIST, Some(Open::Side), "Up next", ""),
-        (fs.0, None, fs.1, "F"),
-    ] {
+    for (icon, open, tip_, key) in buttons {
         let on = open.is_some_and(|o| app.open == o);
         // a button whose panel is open doesn't need its name
         let t = if on && open == Some(Open::Settings) { NO_TIP } else { (tip_, key) };
-        let resp = button_at(ui, rect(x, y + 4.0, 40.0, 40.0), icon, 24.0, t, on, false);
-        if resp.clicked() {
+        if button_at(ui, rect(x, y + 4.0, 40.0, 40.0), icon, 24.0, t, on, false).clicked() {
             match open {
                 Some(o) => app.flip(o),
                 None => app.fullscreen(!app.win.full),
