@@ -314,19 +314,23 @@ impl Input {
                 unsafe { (**s).discard = AVDISCARD_ALL };
             }
         }
+        // (pts, dts) of each packet
         let mut times = Vec::new();
         let mut n = 0u32;
         while let Some(p) = self.read() {
-            if p.stream() == video
-                && let Some(t) = p.ts()
-            {
-                times.push(t);
+            if p.stream() == video {
+                times.push(p.times());
             }
             n = n.wrapping_add(1);
             if n.is_multiple_of(1024) && stop() {
                 return None;
             }
         }
+        // MPEG program streams give only some packets a pts. Mixed with the dts of the others,
+        // which run a frame or more behind, frames would land on each other's times; the dts alone
+        // are one per frame, the same times in decode order.
+        let all_pts = times.iter().all(|(pts, _)| pts.is_some());
+        let times = times.into_iter().filter_map(|(pts, dts)| if all_pts { pts } else { dts.or(pts) }).collect();
         Some((times, self.base(video)))
     }
 }
@@ -393,6 +397,14 @@ impl Packet {
         // SAFETY: as above.
         unsafe { (*self.0).flags & AV_PKT_FLAG_KEY as c_int != 0 }
     }
+    /// pts and dts, when the packet has them
+    pub fn times(&self) -> (Option<i64>, Option<i64>) {
+        // SAFETY: as above.
+        let (pts, dts) = unsafe { ((*self.0).pts, (*self.0).dts) };
+        let some = |t| (t != NOPTS).then_some(t);
+        (some(pts), some(dts))
+    }
+
     /// The timestamp (pts, else dts).
     pub fn ts(&self) -> Option<i64> {
         // SAFETY: as above.
