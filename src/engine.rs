@@ -3,6 +3,9 @@
 //!
 //! Opening shows the first frame as soon as possible: it's decoded on the CPU while the graphics card
 //! is still getting ready, and the card's decoder takes over from the next one.
+//!
+//! An audio file has one still frame instead, its cover or a dark one, and the sound's clock alone
+//! moves playback on.
 
 use crate::audio::{Audio, RATE};
 use crate::av::{AvFrame, Decoder, Input, Mode, Packet, Resampler, Scaler};
@@ -35,6 +38,8 @@ pub struct Media {
     /// the first frame's time
     pub first: f64,
     pub on_card: bool,
+    /// false for an audio file: its one frame is a still
+    pub video: bool,
 }
 
 enum Cmd {
@@ -64,6 +69,8 @@ struct State {
     starved: bool,
     /// goes up with every Open
     opened: u32,
+    /// an audio file: `frames` holds its still, and the sound's clock is the time
+    still: bool,
 }
 
 impl State {
@@ -157,6 +164,7 @@ impl Engine {
             let mut st = self.sh.lock();
             st.media = None;
             st.error = None;
+            st.still = false;
             st.opened = st.opened.wrapping_add(1);
         }
         self.send(Cmd::Open { path: path.into(), at });
@@ -251,6 +259,9 @@ impl Engine {
         let mut st = self.sh.lock();
         let (t, _) = self.sh.audio.now();
         let frame_now = |st: &State| st.frames.get(st.cur).cloned();
+        if st.still {
+            return self.still_now(&mut st, t);
+        }
         if !st.playing || st.seeking || st.frames.is_empty() {
             let frame = frame_now(&st);
             let t = if st.seeking { t } else { frame.as_ref().map_or(t, |f| f.pts) };
@@ -289,6 +300,24 @@ impl Engine {
     }
 }
 
+impl Engine {
+    /// `now` for an audio file: the sound's clock, until all of it has been heard.
+    fn still_now(&self, st: &mut State, t: f64) -> Now {
+        let frame = st.frames.front().cloned();
+        let end = st.media.as_ref().map_or(0.0, |m| m.duration);
+        let running = st.playing && !st.seeking;
+        // the length in the header can be a guess (an MP3 without an index): the end of the sound decides
+        if running && st.eof && self.sh.audio.sound_end().is_some_and(|e| t >= e - 0.005) {
+            st.ended = true;
+            st.playing = false;
+            self.sh.audio.set_playing(false);
+        }
+        let t = if end > 0.0 { t.min(end) } else { t };
+        // the seek bar and the time move on about as often as a video's frames would
+        Now { frame, t, ended: st.ended, next: (running && !st.ended).then_some(1.0 / 30.0) }
+    }
+}
+
 impl Drop for Engine {
     fn drop(&mut self) {
         self.send(Cmd::Quit);
@@ -322,7 +351,10 @@ struct Track {
 struct File {
     path: String,
     input: Input,
-    video: Decoder,
+    /// None in an audio file
+    video: Option<Decoder>,
+    /// an audio file's picture, kept to put on a new graphics device
+    still: Option<AvFrame>,
     base: f64,
     tracks: Vec<Track>,
     /// video packets read but not decoded
@@ -416,15 +448,15 @@ impl Worker {
     fn open(&mut self, path: &str, at: f64) -> Result<(), String> {
         let mut input = Input::open(path)?;
         crate::timing::mark("file open");
-        let base = input.base(input.video);
+        let Some(vs) = input.video else { return self.open_still(path, input, at) };
+        let base = input.base(vs);
         let (turns, sar) = input.look();
-        let par = input.params(input.video);
+        let par = input.params(vs);
         let mut queue = VecDeque::new();
         let mut others = vec![];
         // the first video packet; sound read on the way is kept for later
         while let Some(p) = input.read() {
-            let video = p.stream() == input.video;
-            if video {
+            if p.stream() == vs {
                 queue.push_back(p);
                 break;
             }
@@ -456,6 +488,7 @@ impl Worker {
                 video_kbps: input.video_kbps(),
                 first: 0.0,
                 on_card: false,
+                video: true,
             });
             *self.sh.early.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(p);
             crate::timing::mark("early picture");
@@ -491,6 +524,7 @@ impl Worker {
                 video_kbps: input.video_kbps(),
                 first: t,
                 on_card: false,
+                video: true,
             };
             let mut st = self.sh.lock();
             if st.cmd.is_some() {
@@ -503,27 +537,15 @@ impl Worker {
             crate::timing::mark("first frame ready");
         }
         let video = Decoder::open(par, base, Mode::Card, Some(&up.gpu)).or_else(|_| Decoder::open(par, base, Mode::Cpu, None))?;
-        let tracks = input
-            .audio
-            .iter()
-            .map(|s| {
-                let b = input.base(*s);
-                Track {
-                    stream: *s,
-                    base: b,
-                    dec: Decoder::open(input.params(*s), b, Mode::One, None).ok(),
-                    swr: Resampler::new(),
-                    next: None,
-                }
-            })
-            .collect();
+        let tracks = sound_tracks(&input);
         let duration = input.duration;
         let video_kbps = input.video_kbps();
         let queued = queue.iter().map(Packet::size).sum();
         self.f = Some(File {
             path: path.into(),
             input,
-            video,
+            video: Some(video),
+            still: None,
             base,
             tracks,
             queue,
@@ -551,7 +573,8 @@ impl Worker {
             // the size and first frame's time are filled in when a frame comes out
             let mut st = self.sh.lock();
             if st.cmd.is_none() {
-                st.media = Some(Media { duration, size: (0, 0), fps, audio_tracks: n, video_kbps, first: 0.0, on_card: false });
+                st.media =
+                    Some(Media { duration, size: (0, 0), fps, audio_tracks: n, video_kbps, first: 0.0, on_card: false, video: true });
                 (st.eof, st.starved) = (false, false);
             }
             drop(st);
@@ -559,6 +582,56 @@ impl Worker {
                 self.seek(Goal::At(at), at);
             }
         }
+        Ok(())
+    }
+
+    /// Opens an audio file: its still goes up at once, and the sound plays from `at`.
+    fn open_still(&mut self, path: &str, mut input: Input, at: f64) -> Result<(), String> {
+        self.sh.want_early.store(false, std::sync::atomic::Ordering::Relaxed);
+        let picture = still_picture(&input)?;
+        let up = self.uploader().ok_or("closing")?;
+        let n = input.audio.len();
+        let duration = input.duration;
+        let frame = Arc::new(picture.upload(&up, &mut Scaler::new(), 0.0, duration.max(1.0), 0, 1.0)?);
+        let media =
+            Media { duration, size: frame.shown, fps: 0.0, audio_tracks: n, video_kbps: None, first: 0.0, on_card: false, video: false };
+        if at > 0.0 {
+            input.seek(at);
+        }
+        self.sh.audio.seek(at.max(0.0), n);
+        let tracks = sound_tracks(&input);
+        self.f = Some(File {
+            path: path.into(),
+            input,
+            video: None,
+            still: Some(picture),
+            base: 1.0,
+            tracks,
+            queue: VecDeque::new(),
+            queued: 0,
+            read_all: false,
+            sent_end: false,
+            decoded_all: true,
+            goal: None,
+            held: None,
+            scaler: Scaler::new(),
+            ring: VecDeque::new(),
+            done_to: f64::MIN,
+            reach: 0.0,
+            late: 0,
+            turns: 0,
+            sar: 1.0,
+            fd: 1.0 / 30.0,
+        });
+        let mut st = self.sh.lock();
+        if st.cmd.is_some() {
+            return Ok(());
+        }
+        st.frames = VecDeque::from([frame]);
+        (st.cur, st.eof, st.seeking, st.starved, st.still, st.media) = (0, false, false, false, true, Some(media));
+        drop(st);
+        self.sh.audio.hold(false);
+        (self.sh.wake)();
         Ok(())
     }
 
@@ -570,22 +643,40 @@ impl Worker {
         f.input.seek(t.max(0.0));
         f.reach = 0.0;
         f.restart(goal);
+        let still = f.video.is_none();
+        if still {
+            // there are no frames to wait for: the sound goes on from there
+            (f.goal, f.decoded_all) = (None, true);
+        }
         let mut st = self.sh.lock();
         st.eof = false;
         st.starved = false;
+        if still && st.cmd.is_none() {
+            st.seeking = false;
+        }
         drop(st);
         self.sh.audio.seek(t.max(0.0), f.tracks.len());
+        if still {
+            self.sh.audio.hold(false);
+            (self.sh.wake)();
+        }
     }
 
     /// Does one piece of work; false when there's nothing to do for now.
     fn work(&mut self) -> bool {
         let Some(f) = &mut self.f else { return false };
+        if f.still.is_some() && self.sh.lock().frames.is_empty() {
+            // the graphics device was lost: the still goes on the new one
+            self.restill();
+            return true;
+        }
+        let Some(f) = &mut self.f else { return false };
         let ahead = self.sh.lock().ahead();
         let want_video = !f.decoded_all && (f.goal.is_some() || ahead < AHEAD);
         // while stepping back the sound isn't needed, but it's only a little work
         let want_sound = !f.read_all && !f.tracks.is_empty() && f.queued < 64 << 20 && self.sh.audio.buffered() < 0.5;
-        if want_video {
-            if let Some(frame) = f.video.receive() {
+        if want_video && let Some(video) = &mut f.video {
+            if let Some(frame) = video.receive() {
                 self.frame(frame);
                 return true;
             }
@@ -596,10 +687,10 @@ impl Worker {
                     (Some(Goal::At(t)), Some(ts)) => (ts as f64 * f.base - f.input.origin) < t - 0.5,
                     _ => false,
                 };
-                f.video.skip_nonref(far || f.late > 2);
+                video.skip_nonref(far || f.late > 2);
                 // the card refused it: FFmpeg's AV1 decoder only drives cards, so it fails where the
                 // others go on in memory
-                if !f.video.send(Some(&p)) && f.video.mode == Mode::Card {
+                if !video.send(Some(&p)) && video.mode == Mode::Card {
                     let t = f.done_to.max(0.0);
                     self.go_to_cpu(t);
                 }
@@ -608,7 +699,7 @@ impl Worker {
             if f.read_all {
                 if !f.sent_end {
                     f.sent_end = true;
-                    f.video.send(None);
+                    video.send(None);
                     return true;
                 }
                 self.finish();
@@ -632,9 +723,12 @@ impl Worker {
                 f.drain_sound(i, &self.sh.audio);
             }
             self.sh.audio.set_eof();
+            if f.video.is_none() {
+                self.sh.lock().eof = true;
+            }
             return;
         };
-        if p.stream() == f.input.video {
+        if Some(p.stream()) == f.input.video {
             // a track with nothing for over a second by now has a gap there: don't wait for it
             if let Some(ts) = p.ts() {
                 let t = ts as f64 * f.base - f.input.origin - 1.0;
@@ -662,8 +756,9 @@ impl Worker {
     /// decoder can't be opened either.
     fn go_to_cpu(&mut self, t: f64) -> bool {
         let Some(f) = &mut self.f else { return false };
-        let Ok(d) = Decoder::open(f.input.params(f.input.video), f.base, Mode::Cpu, None) else { return false };
-        f.video = d;
+        let Some(vs) = f.input.video else { return false };
+        let Ok(d) = Decoder::open(f.input.params(vs), f.base, Mode::Cpu, None) else { return false };
+        f.video = Some(d);
         let (goal, done) = (f.goal.unwrap_or(Goal::At(t)), f.done_to);
         let aim = match goal {
             Goal::At(x) => x,
@@ -687,7 +782,7 @@ impl Worker {
     fn frame(&mut self, av: AvFrame) {
         let Some(up) = self.uploader() else { return };
         if let Some(f) = &self.f
-            && f.video.mode == Mode::Card
+            && f.video.as_ref().is_some_and(|v| v.mode == Mode::Card)
             && !av.on_card()
         {
             // the card can't decode this after all, and FFmpeg fell back to one CPU thread: use them all
@@ -840,7 +935,7 @@ impl Worker {
                 return;
             }
             let cur = frames.len() - 1;
-            let card = f.video.mode == Mode::Card;
+            let card = f.video.as_ref().is_some_and(|v| v.mode == Mode::Card);
             self.reached(frames, cur, card);
         }
         let mut st = self.sh.lock();
@@ -855,10 +950,62 @@ impl Worker {
     }
 }
 
+impl Worker {
+    /// Puts an audio file's still on the graphics device again.
+    fn restill(&mut self) {
+        let Some(up) = self.uploader() else { return };
+        let Some(f) = &mut self.f else { return };
+        let Some(p) = &f.still else { return };
+        let Ok(x) = p.upload(&up, &mut f.scaler, 0.0, f.input.duration.max(1.0), 0, 1.0) else {
+            f.still = None;
+            return;
+        };
+        let mut st = self.sh.lock();
+        if st.cmd.is_none() && st.frames.is_empty() {
+            st.frames.push_back(Arc::new(x));
+            st.cur = 0;
+        }
+        drop(st);
+        (self.sh.wake)();
+    }
+}
+
+/// A decoder for each of the file's audio tracks.
+fn sound_tracks(input: &Input) -> Vec<Track> {
+    let track = |s: usize| {
+        let b = input.base(s);
+        Track { stream: s, base: b, dec: Decoder::open(input.params(s), b, Mode::One, None).ok(), swr: Resampler::new(), next: None }
+    };
+    input.audio.iter().map(|s| track(*s)).collect()
+}
+
+/// The largest an audio file's cover is shown from, across or down.
+const COVER_MOST: u32 = 2048;
+/// The still for an audio file without a cover.
+const NO_COVER: (u32, u32) = (1280, 720);
+/// Its colour: the window's own, so it looks empty (premultiplied BGRA).
+const NO_COVER_BGRA: [u8; 4] = [0x0b, 0x0b, 0x0b, 0xff];
+
+/// An audio file's still: its cover, or a dark frame when it has none or it can't be read.
+fn still_picture(input: &Input) -> Result<AvFrame, String> {
+    let cover = input.cover().and_then(|b| {
+        // SAFETY: COM is started on this thread for the imaging component; starting it again is harmless.
+        let _ = unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED) };
+        crate::picture::decode(&b, COVER_MOST).ok()
+    });
+    let p = cover.unwrap_or_else(|| {
+        let (w, h) = NO_COVER;
+        crate::picture::Pixels { w, h, data: NO_COVER_BGRA.repeat((w * h) as usize) }
+    });
+    AvFrame::from_pixels(&p)
+}
+
 impl File {
     /// Clears everything read so far, after the input moved.
     fn restart(&mut self, goal: Goal) {
-        self.video.flush();
+        if let Some(v) = &mut self.video {
+            v.flush();
+        }
         for t in &mut self.tracks {
             if let Some(d) = &mut t.dec {
                 d.flush();
@@ -967,6 +1114,55 @@ mod tests {
             until("the end", || e.at_last());
             assert!(!e.step(1));
         }
+    }
+
+    /// An audio file shows its cover, or a dark still without one, and has no frames to step to.
+    #[test]
+    fn audio_files_open_on_a_still() {
+        for (name, cover) in [
+            ("aac.m4a", false),
+            ("vorbis.ogg", false),
+            ("opus.opus", false),
+            ("mp3.mp3", true),
+            ("flac.flac", true),
+            ("pcm.wav", false),
+            ("pcm.aiff", false),
+            ("wma.wma", false),
+        ] {
+            let e = open(&format!("formats/{name}"));
+            until(name, || e.media().is_some() || e.error().is_some());
+            assert_eq!(e.error(), None, "{name}");
+            near(settle(&e), 0.0);
+            let m = e.media().unwrap();
+            assert!(!m.video, "{name}");
+            assert_eq!(m.size, if cover { (64, 64) } else { NO_COVER }, "{name}");
+            assert!((m.duration - 2.0).abs() < 0.15, "{name}: {}", m.duration);
+            assert!(!e.step(1) && !e.step(-1), "{name}");
+        }
+    }
+
+    /// Playback follows the sound: a seek goes straight there, and it ends when the sound does.
+    #[test]
+    fn an_audio_file_seeks_and_plays_to_the_end() {
+        let e = open("formats/mp3.mp3");
+        settle(&e);
+        e.audio().set_volume(0.0);
+        e.seek(1.0);
+        settle(&e);
+        assert!((e.now().t - 1.0).abs() < 0.05, "{}", e.now().t);
+        let t = Instant::now();
+        e.play(true, None);
+        let mut last = 0.0;
+        while !e.now().ended {
+            let now = e.now();
+            assert!(now.t >= last - 0.001, "{} went back from {last}", now.t);
+            last = now.t;
+            assert!(t.elapsed().as_secs() < 10, "it didn't end");
+            std::thread::sleep(Duration::from_millis(3));
+        }
+        let took = t.elapsed().as_secs_f64();
+        assert!((0.8..2.0).contains(&took), "1 s of sound took {took}");
+        assert!(e.now().t > 1.9, "ended at {}", e.now().t);
     }
 
     #[test]

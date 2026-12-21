@@ -485,6 +485,10 @@ impl App {
     pub fn ready(&self) -> bool {
         self.loaded && self.dur() > 0.0
     }
+    /// The open file is audio: it has a still, no frames to step through or clip.
+    pub fn audio_only(&self) -> bool {
+        self.media.as_ref().is_some_and(|m| !m.video)
+    }
     /// A typical frame's length.
     pub fn fd(&self) -> f64 {
         self.media.as_ref().filter(|m| m.fps > 0.0).map_or(1.0 / 30.0, |m| 1.0 / m.fps)
@@ -650,7 +654,11 @@ impl App {
             self.load_probe();
         }
         if self.open == Open::Clip && !self.clip.busy {
-            self.clip_new_file();
+            if self.audio_only() {
+                self.show(Open::None);
+            } else {
+                self.clip_new_file();
+            }
         }
     }
 
@@ -964,7 +972,7 @@ impl App {
         if self.clip.busy && what != Open::Clip {
             return;
         }
-        if what == Open::Clip && self.list.idx.is_none() {
+        if what == Open::Clip && (self.list.idx.is_none() || self.audio_only()) {
             return;
         }
         self.open = what;
@@ -1051,7 +1059,7 @@ impl App {
 
     /// Sets the clip's start or end to the frame on screen.
     pub fn clip_set(&mut self, which: Edge) {
-        if !self.ready() || self.clip.busy {
+        if !self.ready() || self.clip.busy || self.audio_only() {
             return;
         }
         let t = self.shown_t();

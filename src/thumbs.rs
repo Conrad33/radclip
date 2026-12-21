@@ -2,7 +2,7 @@
 //! disk and made from keyframes only, so even long files take moments.
 
 use crate::{clip, process};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::OnceLock;
 
@@ -142,22 +142,36 @@ pub fn list_thumb(path: &str) -> Result<ListThumb, String> {
         }
         made
     };
+    // an audio file's picture is its cover, if it has one
+    let audio = crate::folder::is_audio(Path::new(path));
     if let Ok(s) = std::fs::read_to_string(&durf) {
         // cached with no picture, maybe by a version that didn't try the first keyframe
-        if !jpg.exists() {
+        if !jpg.exists() && !audio {
             grab(0.0);
         }
         return Ok(found(s.trim().parse().ok().filter(|d: &f64| *d > 0.0)));
     }
     // 1. the length, from the file's header
-    let dur = crate::probe::probe(path).ok().and_then(|p| p.duration).filter(|d| *d > 0.0);
-    // 2. one keyframe about 10% in (at most 30 s), scaled to 240 px wide. A video with no keyframe
-    // from there on (a short clip, or a recording with one keyframe at the start) gives no frame and
-    // still succeeds: the first keyframe then
-    let at = dur.map_or(0.0, |d| (d * 0.1).min(30.0));
-    let _ = grab(at) || (at > 0.0 && grab(0.0));
+    let probe = crate::probe::probe(path).ok();
+    let dur = probe.as_ref().and_then(|p| p.duration).filter(|d| *d > 0.0);
+    if probe.is_some_and(|p| !p.tracks.iter().any(|t| t.kind == "Video")) {
+        let _ = cover_thumb(path, &part) && std::fs::rename(&part, &jpg).is_ok();
+    } else {
+        // 2. one keyframe about 10% in (at most 30 s), scaled to 240 px wide. A video with no keyframe
+        // from there on (a short clip, or a recording with one keyframe at the start) gives no frame and
+        // still succeeds: the first keyframe then
+        let at = dur.map_or(0.0, |d| (d * 0.1).min(30.0));
+        let _ = grab(at) || (at > 0.0 && grab(0.0));
+    }
     let _ = std::fs::write(&durf, dur.map_or_default(|d| format!("{d:.3}")));
     Ok(found(dur))
+}
+
+/// An audio file's cover as a list thumbnail (240 px across or down) in `to`; false if it has none.
+fn cover_thumb(path: &str, to: &Path) -> bool {
+    let Some(bytes) = crate::av::Input::open(path).ok().and_then(|i| i.cover()) else { return false };
+    let jpg = crate::picture::decode(&bytes, 240).and_then(|p| crate::picture::jpeg(&p));
+    jpg.is_ok_and(|j| std::fs::write(to, j).is_ok())
 }
 
 // ---------- Diagnostics (About) ----------
@@ -187,8 +201,14 @@ pub fn cache_info() -> CacheInfo {
 #[cfg(test)]
 pub fn format_clips() -> Vec<String> {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("test/media/formats");
-    let mut v: Vec<String> =
-        std::fs::read_dir(&dir).expect("test/media/formats").flatten().map(|e| e.path().to_string_lossy().into_owned()).collect();
+    // the audio files there are for playback
+    let mut v: Vec<String> = std::fs::read_dir(&dir)
+        .expect("test/media/formats")
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| !crate::folder::is_audio(p))
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect();
     v.sort();
     assert!(v.len() >= 10, "{} clips in {}", v.len(), dir.display());
     v

@@ -25,7 +25,8 @@ pub fn draw(ui: &mut Ui, app: &mut App) {
     let m = app.media.clone();
     let m = m.as_ref();
     let tiles = li::tiles(&li::Tiles {
-        height: v.and_then(|v| v.height).unwrap_or_else(|| m.map_or(0, |m| u64::from(m.size.1))),
+        // an audio file's still isn't a video
+        height: v.and_then(|v| v.height).unwrap_or_else(|| m.filter(|m| m.video).map_or(0, |m| u64::from(m.size.1))),
         fps: v.and_then(|v| v.fps).or(m.map(|m| m.fps)).unwrap_or(0.0),
         codec: v.map(|v| v.codec.as_str()),
         dur: m.map(|m| m.duration).or(p.as_ref().and_then(|p| p.duration)).unwrap_or(0.0),

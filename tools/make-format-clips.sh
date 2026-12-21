@@ -1,7 +1,7 @@
 #!/bin/bash
 # Makes the clips in test/media/formats: one short video in each container and codec RadPlayer has to
 # read (thumbnails, the seek-bar previews, frame times), for the ffmpeg tests in thumbs.rs and
-# frames.rs. Needs a full ffmpeg (not RadPlayer's trimmed one) on PATH. Silent: the audio tracks are
+# frames.rs, and one audio file in each format it plays, for engine.rs and probe.rs. Needs a full ffmpeg (not RadPlayer's trimmed one) on PATH. Silent: the audio tracks are
 # empty, so the tests never make a sound. Run it again only to add a format.
 set -euo pipefail
 out="$(dirname "$(readlink -f "$0")")/../test/media/formats"
@@ -23,6 +23,21 @@ mk -c:v libx264 -preset ultrafast -crf 40 "${g[@]}" -c:a ac3 -b:a 64k -f mpegts 
 mk -c:v mpeg4 -q:v 20 "${g[@]}" -c:a libmp3lame -b:a 32k "$out/mpeg4.avi"
 mk -c:v prores_ks -profile:v 0 -c:a pcm_s16le -ar 8000 "$out/prores.mov"
 mk -c:v libx264 -preset ultrafast -crf 40 "${g[@]}" -c:a flac "$out/flac.mkv"
+# audio files: one in each format RadPlayer plays, two of them with a cover (album art)
+s=(-f lavfi -t 2 -i anullsrc=r=44100:cl=stereo)
+au() { ffmpeg -hide_banner -loglevel error -y "${s[@]}" "$@"; }
+pic="$(mktemp -d)"
+ffmpeg -hide_banner -loglevel error -y -f lavfi -i testsrc2=s=64x64 -frames:v 1 "$pic/cover.jpg" -frames:v 1 "$pic/cover.png"
+cover() { au -i "$pic/$1" -map 0:a -map 1:v -disposition:v attached_pic "${@:2}"; }
+cover cover.jpg -c:v copy -c:a libmp3lame -b:a 32k -id3v2_version 3 "$out/mp3.mp3"
+cover cover.png -c:v copy -c:a flac "$out/flac.flac"
+rm -r "$pic"
+au -c:a aac -b:a 32k "$out/aac.m4a"
+au -c:a pcm_s16le -ar 8000 "$out/pcm.wav"
+au -c:a pcm_s16be -ar 8000 "$out/pcm.aiff"
+au -c:a libvorbis -q:a 0 "$out/vorbis.ogg"
+au -c:a libopus -b:a 16k "$out/opus.opus"
+au -c:a wmav2 -b:a 32k "$out/wma.wma"
 ls -la "$out"
 
 # For the graphics card test in av.rs: the clips above are too small for cards to decode, so these

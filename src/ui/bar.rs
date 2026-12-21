@@ -131,7 +131,9 @@ fn row(ui: &mut Ui, app: &mut App, w: f32, h: f32) {
         let on = open.is_some_and(|o| app.open == o);
         // a button whose panel is open doesn't need its name
         let t = if on && open == Some(Open::Settings) { NO_TIP } else { (tip_, key) };
-        if button_at(ui, rect(x, y + 4.0, 40.0, 40.0), icon, 24.0, t, on, false).clicked() {
+        // clips are made from videos
+        let off = open == Some(Open::Clip) && app.audio_only();
+        if button_at(ui, rect(x, y + 4.0, 40.0, 40.0), icon, 24.0, t, on, off).clicked() {
             match open {
                 Some(o) => app.flip(o),
                 None => app.fullscreen(!app.win.full),

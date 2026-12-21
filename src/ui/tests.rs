@@ -67,6 +67,18 @@ fn the_empty_window_asks_for_a_file_or_folder() {
 }
 
 #[test]
+fn an_audio_file_plays_with_no_clip_tool() {
+    let mut h = opened("formats/mp3.mp3");
+    assert!(h.state().audio_only() && h.state().playing);
+    h.get_by_label("Clip").click();
+    h.run_steps(2);
+    assert_eq!(h.state().open, Open::None);
+    h.state_mut().act(Action::Clip, false);
+    h.run_steps(2);
+    assert_eq!(h.state().open, Open::None);
+}
+
+#[test]
 fn a_video_plays_and_the_button_pauses_it() {
     let mut h = opened("alpha.mp4");
     assert!(h.state().playing);

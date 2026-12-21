@@ -43,6 +43,9 @@ fn codec_name(s: &av::StreamAbout) -> String {
         AV_CODEC_ID_FLAC => "FLAC",
         AV_CODEC_ID_MP3 => "MP3",
         AV_CODEC_ID_VORBIS => "Vorbis",
+        AV_CODEC_ID_ALAC => "ALAC",
+        AV_CODEC_ID_WMAV1 | AV_CODEC_ID_WMAV2 => "WMA",
+        AV_CODEC_ID_WMAPRO => "WMA Pro",
         AV_CODEC_ID_PCM_S16LE..AV_CODEC_ID_ADPCM_IMA_QT => "PCM",
         _ if s.kind == AVMEDIA_TYPE_SUBTITLE => "Subtitles",
         _ if !s.codec_desc.is_empty() => return s.codec_desc.clone(),
@@ -74,7 +77,10 @@ fn has_ext(path: &str, exts: &[&str]) -> bool {
 /// The container's name; empty for formats the info panel names by the file's extension.
 fn container(a: &av::About, path: &str) -> String {
     let webm_codecs = [AV_CODEC_ID_VP8, AV_CODEC_ID_VP9, AV_CODEC_ID_AV1, AV_CODEC_ID_OPUS, AV_CODEC_ID_VORBIS];
-    if a.format.contains("matroska") {
+    // audio in an MP4 or Matroska file goes by its own name: M4A, MKA
+    if has_ext(path, &["m4a", "mka"]) {
+        String::new()
+    } else if a.format.contains("matroska") {
         let webm = has_ext(path, &["webm"]) && a.streams.iter().all(|s| webm_codecs.contains(&s.codec));
         if webm { "WebM" } else { "Matroska (MKV)" }.into()
     } else if a.format.contains("mp4") {
@@ -193,9 +199,31 @@ mod tests {
         assert_eq!(names("steps.webm"), "WebM");
         assert_eq!(names("formats/prores.mov"), "QuickTime (MOV)");
         assert_eq!(names("formats/ts.ts"), "", "named by its extension");
+        assert_eq!(names("formats/aac.m4a"), "", "named by its extension");
         let mkv = probe(&media("steps.mkv")).unwrap();
         let defaults: Vec<_> = mkv.tracks.iter().map(|t| t.default).collect();
         assert_eq!(defaults, [Some(false), Some(true), Some(false)]);
+    }
+
+    #[test]
+    fn probes_audio_files() {
+        for (f, codec) in [
+            ("aac.m4a", "AAC"),
+            ("vorbis.ogg", "Vorbis"),
+            ("opus.opus", "Opus"),
+            ("mp3.mp3", "MP3"),
+            ("flac.flac", "FLAC"),
+            ("pcm.wav", "PCM"),
+            ("pcm.aiff", "PCM"),
+            ("wma.wma", "WMA"),
+        ] {
+            let p = probe(&media(&format!("formats/{f}"))).unwrap_or_else(|e| panic!("{f}: {e}"));
+            // the cover isn't a track
+            let kinds: Vec<_> = p.tracks.iter().map(|t| t.kind.as_str()).collect();
+            assert_eq!(kinds, ["Audio"], "{f}");
+            assert!(p.tracks[0].codec.contains(codec), "{f}: {}", p.tracks[0].codec);
+            assert!(p.duration.is_some_and(|d| (d - 2.0).abs() < 0.15), "{f}: {:?}", p.duration);
+        }
     }
 
     #[test]
