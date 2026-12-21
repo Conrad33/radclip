@@ -2,7 +2,7 @@
 //! app does is checked. Only the silent test videos play, with the volume at zero.
 
 use super::{draw, style};
-use crate::app::{App, Open, Req};
+use crate::app::{App, Drag, Open, Req};
 use crate::clip::Format;
 use crate::engine::Engine;
 use crate::gpu::Gpu;
@@ -76,6 +76,27 @@ fn an_audio_file_plays_with_no_clip_tool() {
     h.state_mut().act(Action::Clip, false);
     h.run_steps(2);
     assert_eq!(h.state().open, Open::None);
+}
+
+/// An audio file's seeks are done at once, so dragging along the bar keeps it quiet and seeks only
+/// where the drag ends: following the pointer would restart the sound every frame.
+#[test]
+fn dragging_through_an_audio_file_seeks_where_it_ends() {
+    let mut h = opened("formats/mp3.mp3");
+    h.state_mut().set_playing(false);
+    h.state_mut().win.drag = Some(Drag::Seek);
+    for t in [0.3, 0.9, 1.4] {
+        h.state_mut().scrub_to(t);
+        // what the window does each frame, without drawing: the bar ends a drag with no button down
+        for _ in 0..5 {
+            h.state_mut().tick();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!((h.state().shown_t() - t).abs() < 0.01, "the bar follows the pointer");
+        assert!(h.state().engine.now().t < 0.1, "no seek yet: {}", h.state().engine.now().t);
+    }
+    h.state_mut().win.drag = None;
+    until(&mut h, "the seek", |a| (a.engine.now().t - 1.4).abs() < 0.05);
 }
 
 #[test]
