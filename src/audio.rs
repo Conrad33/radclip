@@ -44,6 +44,8 @@ struct Mix {
     playing: bool,
     /// waiting for the first frame after a seek, or for a slow decoder
     hold: bool,
+    /// quiet while the seek bar is dragged, whatever the seeks along the way do
+    quiet: bool,
     rate: f64,
     volume: f32,
     clock: Clock,
@@ -110,6 +112,7 @@ impl Audio {
             sound_end: None,
             playing: false,
             hold: true,
+            quiet: false,
             rate: 1.0,
             volume: 1.0,
             clock,
@@ -201,6 +204,20 @@ impl Audio {
         self.changed();
     }
 
+    /// Keeps the clock and sound still while the seek bar is dragged, so each seek on the way doesn't
+    /// start the sound for a moment; it goes on from where the drag ends.
+    pub fn quiet(&self, on: bool) {
+        let mut m = self.lock();
+        if m.quiet == on {
+            return;
+        }
+        m.quiet = on;
+        let t = m.now();
+        m.set_clock(t, false);
+        drop(m);
+        self.changed();
+    }
+
     pub fn set_playing(&self, on: bool) {
         let mut m = self.lock();
         m.playing = on;
@@ -260,7 +277,7 @@ impl Audio {
                 if m.quit {
                     return;
                 }
-                let run = m.playing && !m.hold && (m.eof || m.ready() >= START);
+                let run = m.playing && !m.hold && !m.quiet && (m.eof || m.ready() >= START);
                 let t = m.now();
                 if run != m.clock.running {
                     m.set_clock(t, run);
@@ -350,7 +367,7 @@ impl Audio {
                     spare.clear();
                     gain = 0.0;
                 }
-                let run = m.playing && !m.hold && (started || m.eof || written > 0 || m.ready() >= START);
+                let run = m.playing && !m.hold && !m.quiet && (started || m.eof || written > 0 || m.ready() >= START);
                 if !run {
                     if started {
                         client.Stop()?;
@@ -445,6 +462,7 @@ mod tests {
             sound_end: None,
             playing: true,
             hold: false,
+            quiet: false,
             rate: 1.0,
             volume: 1.0,
             clock,

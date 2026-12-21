@@ -736,22 +736,12 @@ impl App {
         let free = matches!(self.win.drag, Some(Drag::Edge(_)));
         let t = lp::seek_limit(t, self.dur(), self.clip_range().filter(|_| !free));
         self.scrub = Some(t);
-        if self.scrub_held() {
-            // an audio file's seek is done at once, so following the pointer would restart the sound
-            // every frame: it's quiet until the drag ends, and seeks there
-            self.engine.audio().hold(true);
-            self.scrub_next = Some(t);
-        } else if self.engine.seeking() {
+        if self.engine.seeking() {
             self.scrub_next = Some(t);
         } else {
             self.seek_to(t);
         }
         self.dirty = true;
-    }
-
-    /// Dragging along the seek bar of an audio file: it seeks when the drag ends.
-    fn scrub_held(&self) -> bool {
-        self.audio_only() && matches!(self.win.drag, Some(Drag::Seek))
     }
 
     /// The time the seek bar and clock show.
@@ -1364,7 +1354,10 @@ impl App {
             }
         }
         let mut n = self.engine.now();
-        if !self.engine.seeking() && !self.scrub_held() {
+        // the sound is quiet while the seek bar is dragged: each seek on the way would start it for a
+        // moment (an audio file's are done at once, so every frame)
+        self.engine.audio().quiet(matches!(self.win.drag, Some(Drag::Seek)));
+        if !self.engine.seeking() {
             if let Some(t) = self.scrub_next.take() {
                 self.seek_to(t);
             } else if self.loaded {
@@ -1445,7 +1438,7 @@ impl App {
             self.sheet_at,
             self.upd_at,
             self.hold.as_ref().map(|h| h.next),
-            (self.step_q != 0 || (self.scrub_next.is_some() && !self.scrub_held())).then(|| now + Duration::from_millis(5)),
+            (self.step_q != 0 || self.scrub_next.is_some()).then(|| now + Duration::from_millis(5)),
             self.starting.map(|_| now + Duration::from_millis(50)),
             n.next.map(|s| now + Duration::from_secs_f64((s / self.prefs.rate).clamp(0.0005, 0.25))),
         ];
