@@ -11,7 +11,13 @@ use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 const UNINSTALL: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall";
-const EXTS: [&str; 6] = ["mp4", "m4v", "mkv", "webm", "mov", "ogv"];
+const EXTS: [&str; 17] =
+    ["mp4", "m4v", "mkv", "webm", "mov", "ogv", "avi", "ts", "m2ts", "mts", "flv", "3gp", "mpg", "mpeg", "vob", "wmv", "asf"];
+const AUDIO_EXTS: [&str; 15] = ["mp3", "m4a", "aac", "flac", "wav", "ogg", "oga", "opus", "wma", "mka", "aiff", "aif", "wv", "ape", "dts"];
+/// Each file type RadPlayer registers, and its ProgID.
+fn types() -> impl Iterator<Item = (&'static str, &'static str)> {
+    EXTS.into_iter().map(|e| (e, "RadPlayer.Video")).chain(AUDIO_EXTS.into_iter().map(|e| (e, "RadPlayer.Audio")))
+}
 // the updater's arguments (src/update.rs)
 const SILENT: [&str; 3] = ["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"];
 
@@ -129,16 +135,17 @@ pub fn run(a: &Args) -> Result<(), String> {
     c.check("Start menu shortcut", shortcut.exists());
     c.check("in Apps (uninstall entry)", reg_text(&uninstall_key, Some("DisplayName")).as_deref() == Some("RadPlayer"));
     let open = format!("\"{}\" \"%1\"", exe.display());
-    c.check("opens videos with RadPlayer", reg_text(r"Software\Classes\RadPlayer.Video\shell\open\command", None) == Some(open));
+    c.check("opens videos with RadPlayer", reg_text(r"Software\Classes\RadPlayer.Video\shell\open\command", None).as_ref() == Some(&open));
+    c.check("opens audio with RadPlayer", reg_text(r"Software\Classes\RadPlayer.Audio\shell\open\command", None) == Some(open));
     c.check(
         "in Default apps",
         reg_text(r"Software\RegisteredApplications", Some("RadPlayer")).as_deref() == Some(r"Software\RadPlayer\Capabilities"),
     );
-    for e in EXTS {
-        c.check(&format!("in .{e}'s Open with list"), reg_has(&format!(r"Software\Classes\.{e}\OpenWithProgids"), "RadPlayer.Video"));
+    for (e, prog) in types() {
+        c.check(&format!("in .{e}'s Open with list"), reg_has(&format!(r"Software\Classes\.{e}\OpenWithProgids"), prog));
         c.check(
             &format!(".{e} in Default apps"),
-            reg_text(r"Software\RadPlayer\Capabilities\FileAssociations", Some(&format!(".{e}"))).as_deref() == Some("RadPlayer.Video"),
+            reg_text(r"Software\RadPlayer\Capabilities\FileAssociations", Some(&format!(".{e}"))).as_deref() == Some(prog),
         );
     }
     let ffmpeg = Command::new(app.join("ffmpeg.exe")).args(["-hide_banner", "-version"]).output();
@@ -174,11 +181,12 @@ pub fn run(a: &Args) -> Result<(), String> {
     c.check("the uninstall entry is gone", wait_until(30, || !reg_key(&uninstall_key)));
     c.check("the shortcut is gone", !shortcut.exists());
     c.check("RadPlayer.Video is gone", !reg_key(r"Software\Classes\RadPlayer.Video"));
+    c.check("RadPlayer.Audio is gone", !reg_key(r"Software\Classes\RadPlayer.Audio"));
     c.check(r"Applications\RadPlayer.exe is gone", !reg_key(r"Software\Classes\Applications\RadPlayer.exe"));
     c.check("out of Default apps", reg_text(r"Software\RegisteredApplications", Some("RadPlayer")).is_none());
     c.check(r"Software\RadPlayer is gone", !reg_key(r"Software\RadPlayer"));
-    for e in EXTS {
-        c.check(&format!("out of .{e}'s Open with list"), !reg_has(&format!(r"Software\Classes\.{e}\OpenWithProgids"), "RadPlayer.Video"));
+    for (e, prog) in types() {
+        c.check(&format!("out of .{e}'s Open with list"), !reg_has(&format!(r"Software\Classes\.{e}\OpenWithProgids"), prog));
     }
     c.check("settings deleted", !data.join("settings.json").exists());
     c.check("thumbnails deleted", !data.join("thumbs").exists());

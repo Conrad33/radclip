@@ -1,7 +1,7 @@
 #!/bin/bash
 # Makes the clips in test/media/formats: one short video in each container and codec RadPlayer has to
 # read (thumbnails, the seek-bar previews, frame times), for the ffmpeg tests in thumbs.rs and
-# frames.rs. Needs a full ffmpeg (not RadPlayer's trimmed one) on PATH. Silent: the audio tracks are
+# frames.rs, and one audio file in each format it plays, for engine.rs and probe.rs. Needs a full ffmpeg (not RadPlayer's trimmed one) and Monkey's Audio's `mac` on PATH. Silent: the audio tracks are
 # empty, so the tests never make a sound. Run it again only to add a format.
 set -euo pipefail
 out="$(dirname "$(readlink -f "$0")")/../test/media/formats"
@@ -23,6 +23,40 @@ mk -c:v libx264 -preset ultrafast -crf 40 "${g[@]}" -c:a ac3 -b:a 64k -f mpegts 
 mk -c:v mpeg4 -q:v 20 "${g[@]}" -c:a libmp3lame -b:a 32k "$out/mpeg4.avi"
 mk -c:v prores_ks -profile:v 0 -c:a pcm_s16le -ar 8000 "$out/prores.mov"
 mk -c:v libx264 -preset ultrafast -crf 40 "${g[@]}" -c:a flac "$out/flac.mkv"
+# Blu-ray and camcorder (192-byte packets), Flash, and phone containers
+mk -c:v libx264 -preset ultrafast -crf 40 "${g[@]}" -c:a aac -b:a 32k -f mpegts -mpegts_m2ts_mode 1 "$out/m2ts.m2ts"
+mk -c:v libx264 -preset ultrafast -crf 40 "${g[@]}" -c:a aac -b:a 32k "$out/flv.flv"
+mk -c:v libx264 -preset ultrafast -crf 40 "${g[@]}" -c:a aac -b:a 32k "$out/3gp.3gp"
+# MPEG-1 and DVD (MPEG-2 program streams), and Windows Media
+mk -c:v mpeg1video -q:v 20 "${g[@]}" -c:a mp2 -b:a 64k -f mpeg "$out/mpeg1.mpg"
+mk -c:v mpeg2video -q:v 20 "${g[@]}" -c:a ac3 -b:a 64k -f vob "$out/mpeg2.vob"
+mk -c:v wmv2 -q:v 20 "${g[@]}" -c:a wmav2 -b:a 32k "$out/wmv.wmv"
+# movie sound: DTS and TrueHD, in MKV
+mk -c:v libx264 -preset ultrafast -crf 40 "${g[@]}" -c:a dca -strict -2 -b:a 320k "$out/dts.mkv"
+mk -c:v libx264 -preset ultrafast -crf 40 "${g[@]}" -c:a truehd -strict -2 "$out/truehd.mkv"
+# audio files: one in each format RadPlayer plays, two of them with a cover (album art)
+s=(-f lavfi -t 2 -i anullsrc=r=44100:cl=stereo)
+au() { ffmpeg -hide_banner -loglevel error -y "${s[@]}" "$@"; }
+pic="$(mktemp -d)"
+ffmpeg -hide_banner -loglevel error -y -f lavfi -i testsrc2=s=64x64 -frames:v 1 "$pic/cover.jpg" -frames:v 1 "$pic/cover.png"
+cover() { au -i "$pic/$1" -map 0:a -map 1:v -disposition:v attached_pic "${@:2}"; }
+cover cover.jpg -c:v copy -c:a libmp3lame -b:a 32k -id3v2_version 3 "$out/mp3.mp3"
+cover cover.png -c:v copy -c:a flac "$out/flac.flac"
+rm -r "$pic"
+au -c:a aac -b:a 32k "$out/aac.m4a"
+au -c:a pcm_s16le -ar 8000 "$out/pcm.wav"
+au -c:a pcm_s16be -ar 8000 "$out/pcm.aiff"
+au -c:a libvorbis -q:a 0 "$out/vorbis.ogg"
+au -c:a libopus -b:a 16k "$out/opus.opus"
+au -c:a wmav2 -b:a 32k "$out/wma.wma"
+au -c:a wavpack "$out/wavpack.wv"
+ffmpeg -hide_banner -loglevel error -y -f lavfi -t 2 -i anullsrc=r=48000:cl=stereo -c:a dca -strict -2 -b:a 320k "$out/dts.dts"
+# FFmpeg can't write Monkey's Audio: its own encoder, `mac` (built from the SDK at
+# monkeysaudio.com), makes it from a WAV
+wav="$(mktemp -d)"
+au -c:a pcm_s16le "$wav/silence.wav"
+mac "$wav/silence.wav" "$out/ape.ape" -c2000
+rm -r "$wav"
 ls -la "$out"
 
 # For the graphics card test in av.rs: the clips above are too small for cards to decode, so these
@@ -32,3 +66,11 @@ ffmpeg -hide_banner -loglevel error -y -i "$m/steps.mp4" -an -c:v libx265 -prese
   -x265-params log-level=error:keyint=30 -tag:v hvc1 "$m/steps-hevc.mp4"
 ffmpeg -hide_banner -loglevel error -y -i "$m/steps.mp4" -an -c:v libsvtav1 -preset 12 -crf 50 -g 30 \
   "$m/steps-av1.mp4"
+
+# For the seek test in engine.rs: steps.mp4 in containers with no index of keyframes, where a seek
+# has to look back for one, with a silent track in place of its sound
+steps() { ffmpeg -hide_banner -loglevel error -y -i "$m/steps.mp4" -f lavfi -i anullsrc=r=48000:cl=stereo \
+  -map 0:v -map 1:a -shortest "$@"; }
+steps -c:v copy -c:a aac -b:a 32k "$m/steps.ts"
+steps -c:v copy -c:a aac -b:a 32k -f mpegts -mpegts_m2ts_mode 1 "$m/steps.m2ts"
+steps -c:v mpeg2video -q:v 10 -g 60 -c:a mp2 -b:a 64k -f vob "$m/steps.vob"

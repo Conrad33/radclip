@@ -9,6 +9,7 @@ pub const AV_PKT_FLAG_KEY: u32 = 1;
 pub const AV_DISPOSITION_DEFAULT: u32 = 1;
 pub const AV_DISPOSITION_ATTACHED_PIC: u32 = 1024;
 pub const AVSEEK_FLAG_BACKWARD: u32 = 1;
+pub const AVSEEK_FLAG_BYTE: u32 = 2;
 pub const FF_THREAD_FRAME: u32 = 1;
 pub const FF_THREAD_SLICE: u32 = 2;
 pub const SWS_CS_ITU709: u32 = 1;

@@ -2,7 +2,7 @@
 //! app does is checked. Only the silent test videos play, with the volume at zero.
 
 use super::{draw, style};
-use crate::app::{App, Open, Req};
+use crate::app::{App, Drag, Open, Req};
 use crate::clip::Format;
 use crate::engine::Engine;
 use crate::gpu::Gpu;
@@ -64,6 +64,43 @@ fn the_empty_window_asks_for_a_file_or_folder() {
     h.run_steps(2);
     let reqs = &h.state().reqs;
     assert!(matches!(reqs[..], [Req::PickFile, Req::PickFolder]), "{reqs:?}");
+}
+
+#[test]
+fn an_audio_file_plays_with_no_clip_tool() {
+    let mut h = opened("formats/mp3.mp3");
+    assert!(h.state().audio_only() && h.state().playing);
+    // clips are made from videos: there's no Clip button, and its key does nothing
+    assert!(h.query_by_label("Clip").is_none());
+    h.state_mut().act(Action::Clip, false);
+    h.run_steps(2);
+    assert_eq!(h.state().open, Open::None);
+}
+
+/// Dragging along the seek bar keeps the sound quiet: each seek on the way would start it for a
+/// moment (an audio file's are done at once, so every frame). It goes on from where the drag ends.
+#[test]
+fn dragging_along_the_seek_bar_is_quiet_until_it_ends() {
+    for name in ["formats/mp3.mp3", "charlie.mp4"] {
+        let mut h = opened(name);
+        assert!(h.state().playing, "{name}");
+        h.state_mut().win.drag = Some(Drag::Seek);
+        for t in [0.3, 0.9, 1.4] {
+            h.state_mut().scrub_to(t);
+            // what the window does each frame, without drawing: the bar ends a drag with no button down
+            let s = Instant::now();
+            while s.elapsed() < Duration::from_millis(300) {
+                h.state_mut().tick();
+                assert!(!h.state().engine.audio().now().1, "{name}: the sound went on at {t}");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert!((h.state().shown_t() - t).abs() < 0.05, "{name}: the bar is at {}", h.state().shown_t());
+        }
+        h.state_mut().win.drag = None;
+        until(&mut h, "the sound", |a| a.engine.audio().now().1);
+        let t = h.state().engine.audio().now().0;
+        assert!((1.3..1.7).contains(&t), "{name}: went on from {t}");
+    }
 }
 
 #[test]

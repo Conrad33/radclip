@@ -3,6 +3,7 @@
 use crate::avsys::*;
 use crate::gpu::{Colour, Frame, Gpu, Look, PlaneData, Uploader};
 use crate::stretch::Sample;
+use std::collections::VecDeque;
 use std::ffi::{CStr, CString, c_int, c_void};
 use std::ptr::{null, null_mut};
 use windows::Win32::Graphics::Direct3D11::{ID3D11Texture2D, ID3D11VideoDevice};
@@ -65,10 +66,13 @@ fn planar(format: AVPixelFormat) -> Option<(u32, u32, u32)> {
 }
 owned!(AvFrame, AVFrame, av_frame_alloc(), av_frame_free);
 
-/// A video file being read.
+/// A video or audio file being read.
 pub struct Input {
     ctx: *mut AVFormatContext,
-    pub video: usize,
+    /// the video stream; None in an audio file
+    pub video: Option<usize>,
+    /// the cover picture's stream (an audio file's album art)
+    cover: Option<usize>,
     /// stream numbers of the audio tracks, in order
     pub audio: Vec<usize>,
     /// seconds; 0 when unknown
@@ -77,6 +81,8 @@ pub struct Input {
     pub origin: f64,
     /// the file's size in bytes
     size: u64,
+    /// packets read while looking for a keyframe after a seek, for `read` to give first
+    held: VecDeque<Packet>,
 }
 // SAFETY: only the thread that owns it uses the context.
 unsafe impl Send for Input {}
@@ -102,7 +108,7 @@ impl Input {
                 return Err(err(r));
             }
             let size = std::fs::metadata(path).map_or(0, |m| m.len());
-            let mut me = Input { ctx, video: 0, audio: vec![], duration: 0.0, origin: 0.0, size };
+            let mut me = Input { ctx, video: None, cover: None, audio: vec![], duration: 0.0, origin: 0.0, size, held: VecDeque::new() };
             // MP4 and MKV headers say everything needed. Reading packets to find out more takes a
             // while, so it's only done when something is missing.
             if me.streams().is_empty() || (*ctx).duration <= 0 || me.streams().iter().any(|s| !complete(*s)) {
@@ -114,15 +120,25 @@ impl Input {
             let streams = me.streams();
             let is = |s: &*mut AVStream, t| (*(**s).codecpar).codec_type == t;
             let cover = AV_DISPOSITION_ATTACHED_PIC as c_int;
-            let video =
-                streams.iter().position(|s| is(s, AVMEDIA_TYPE_VIDEO) && (**s).disposition & cover == 0).ok_or("No video in this file")?;
-            let audio = (0..streams.len()).filter(|i| is(&streams[*i], AVMEDIA_TYPE_AUDIO)).collect();
+            let video = streams.iter().position(|s| is(s, AVMEDIA_TYPE_VIDEO) && (**s).disposition & cover == 0);
+            let pic = streams.iter().position(|s| (**s).disposition & cover != 0 && (**s).attached_pic.size > 0);
+            let audio: Vec<usize> = (0..streams.len()).filter(|i| is(&streams[*i], AVMEDIA_TYPE_AUDIO)).collect();
+            if video.is_none() && audio.is_empty() {
+                return Err("No video or sound in this file".into());
+            }
             for (i, s) in streams.iter().enumerate() {
-                if i != video && !is(s, AVMEDIA_TYPE_AUDIO) {
+                if Some(i) != video && !is(s, AVMEDIA_TYPE_AUDIO) {
                     (**s).discard = AVDISCARD_ALL;
                 }
             }
-            (me.video, me.audio) = (video, audio);
+            // times count from the video's start: in an MPEG-TS the sound often starts a little before it
+            if me.origin != 0.0
+                && let Some(v) = video
+                && (*streams[v]).start_time != NOPTS
+            {
+                me.origin = (*streams[v]).start_time as f64 * me.base(v);
+            }
+            (me.video, me.cover, me.audio) = (video, pic, audio);
             me.duration = if (*ctx).duration > 0 { (*ctx).duration as f64 / 1e6 } else { 0.0 };
             Ok(me)
         }
@@ -156,18 +172,20 @@ impl Input {
             let b = unsafe { (*self.params(stream)).bit_rate };
             (b > 0).then(|| b as f64 / 1000.0)
         };
-        if let Some(v) = kbps(self.video) {
+        let v = self.video?;
+        if let Some(v) = kbps(v) {
             return Some(v);
         }
         let audio: f64 = self.audio.iter().map(|a| kbps(*a).unwrap_or(128.0)).sum();
         (self.size > 0 && self.duration > 0.0).then(|| self.size as f64 * 8.0 / 1000.0 / self.duration - audio).filter(|v| *v > 0.0)
     }
 
-    /// The video's average frame rate, if the file says.
+    /// The video's average frame rate, if the file says; 0 without a video.
     pub fn fps(&self) -> f64 {
+        let Some(v) = self.video else { return 0.0 };
         // SAFETY: as above.
         unsafe {
-            let s = &*self.streams()[self.video];
+            let s = &*self.streams()[v];
             let f = q(s.avg_frame_rate);
             if f > 0.0 { f } else { q(s.r_frame_rate) }
         }
@@ -175,9 +193,10 @@ impl Input {
 
     /// Clockwise quarter turns to show the video upright, and its pixel shape.
     pub fn look(&self) -> (u32, f64) {
+        let Some(v) = self.video else { return (0, 1.0) };
         // SAFETY: the display matrix side data is nine ints when it's there.
         unsafe {
-            let s = self.streams()[self.video];
+            let s = self.streams()[v];
             let p = &*(*s).codecpar;
             let sd = av_packet_side_data_get(p.coded_side_data, p.nb_coded_side_data, AV_PKT_DATA_DISPLAYMATRIX);
             let turns = if sd.is_null() || (*sd).size < 36 {
@@ -193,6 +212,9 @@ impl Input {
 
     /// The next packet; None at the end (or when the rest can't be read).
     pub fn read(&mut self) -> Option<Packet> {
+        if let Some(p) = self.held.pop_front() {
+            return Some(p);
+        }
         let p = Packet::new();
         for _ in 0..100 {
             // SAFETY: FFmpeg fills the packet it's given.
@@ -205,15 +227,92 @@ impl Input {
         None
     }
 
-    /// Moves to the keyframe at or before t.
+    /// Moves to the keyframe at or before t; in an audio file, to the packet there.
     pub fn seek(&mut self, t: f64) {
+        self.held.clear();
+        // without a video, the file's own time (stream -1 counts in microseconds)
+        let (stream, base) = self.video.map_or((-1, 1e-6), |v| (v as c_int, self.base(v)));
+        let origin = self.origin;
+        let at = |t: f64| ((t + origin) / base).floor() as i64;
+        let goal = at(t);
+        self.seek_ts(stream, goal);
+        let Some(v) = self.video else { return };
+        // A file with no index of its keyframes (MPEG-TS, MPEG-PS) lands on whatever packet is at
+        // that time, and the decoder can't start until the next keyframe, seconds on: look back for
+        // the one before.
+        if self.next_is_key(v) {
+            return;
+        }
+        let mut back = 1.0;
+        loop {
+            self.held.clear();
+            let from = t - back;
+            if from <= 0.0 {
+                self.seek_byte(0);
+                return;
+            }
+            self.seek_ts(stream, at(from));
+            if let Some(pos) = self.last_key(v, goal) {
+                self.held.clear();
+                self.seek_byte(pos);
+                return;
+            }
+            back *= 2.0;
+        }
+    }
+
+    fn seek_ts(&mut self, stream: c_int, ts: i64) {
         // SAFETY: plain FFmpeg calls on this context.
         unsafe {
-            let ts = ((t + self.origin) / self.base(self.video)).floor() as i64;
-            let r = avformat_seek_file(self.ctx, self.video as c_int, i64::MIN, ts, ts, 0);
-            if r < 0 {
-                avformat_seek_file(self.ctx, self.video as c_int, i64::MIN, ts, i64::MAX, AVSEEK_FLAG_BACKWARD as c_int);
+            if avformat_seek_file(self.ctx, stream, i64::MIN, ts, ts, 0) < 0 {
+                avformat_seek_file(self.ctx, stream, i64::MIN, ts, i64::MAX, AVSEEK_FLAG_BACKWARD as c_int);
             }
+        }
+    }
+
+    fn seek_byte(&mut self, pos: i64) {
+        // SAFETY: a plain FFmpeg call on this context.
+        unsafe { avformat_seek_file(self.ctx, -1, i64::MIN, pos, i64::MAX, AVSEEK_FLAG_BYTE as c_int) };
+    }
+
+    /// Whether the next video packet is a keyframe (or there's none); the packets read to find out
+    /// are held for `read`.
+    fn next_is_key(&mut self, v: usize) -> bool {
+        for _ in 0..4096 {
+            let Some(p) = self.read() else { return true };
+            let found = (p.stream() == v).then(|| p.key());
+            self.held.push_back(p);
+            if let Some(key) = found {
+                return key;
+            }
+        }
+        true
+    }
+
+    /// Reads on to the video packet past ts: where the last keyframe at or before it starts.
+    fn last_key(&mut self, v: usize, ts: i64) -> Option<i64> {
+        let mut pos = None;
+        while let Some(p) = self.read() {
+            if p.stream() != v {
+                continue;
+            }
+            let (pts, dts) = p.times();
+            if dts.or(pts).is_some_and(|d| d > ts) {
+                break;
+            }
+            if p.key() && pts.or(dts).is_none_or(|t| t <= ts) && p.pos() >= 0 {
+                pos = Some(p.pos());
+            }
+        }
+        pos
+    }
+
+    /// The cover picture's file (a JPEG or PNG), if the file has one.
+    pub fn cover(&self) -> Option<Vec<u8>> {
+        // SAFETY: the picture's packet belongs to its stream, which lives as long as the context.
+        unsafe {
+            let p = &(*self.streams()[self.cover?]).attached_pic;
+            (!p.data.is_null() && p.size > 0).then(|| std::slice::from_raw_parts(p.data, p.size as usize).to_vec())
         }
     }
 }
@@ -285,27 +384,33 @@ impl Input {
 
     /// The presentation time of every video packet, in the order they're stored, read without decoding.
     /// None when `stop` says to give up partway.
+    /// An audio file has none.
     pub fn video_times(&mut self, stop: impl Fn() -> bool) -> Option<(Vec<i64>, f64)> {
+        let Some(video) = self.video else { return Some((vec![], 1.0)) };
         for (i, s) in self.streams().iter().enumerate() {
-            if i != self.video {
+            if i != video {
                 // SAFETY: the stream lives as long as the context.
                 unsafe { (**s).discard = AVDISCARD_ALL };
             }
         }
+        // (pts, dts) of each packet
         let mut times = Vec::new();
         let mut n = 0u32;
         while let Some(p) = self.read() {
-            if p.stream() == self.video
-                && let Some(t) = p.ts()
-            {
-                times.push(t);
+            if p.stream() == video {
+                times.push(p.times());
             }
             n = n.wrapping_add(1);
             if n.is_multiple_of(1024) && stop() {
                 return None;
             }
         }
-        Some((times, self.base(self.video)))
+        // MPEG program streams give only some packets a pts. Mixed with the dts of the others,
+        // which run a frame or more behind, frames would land on each other's times; the dts alone
+        // are one per frame, the same times in decode order.
+        let all_pts = times.iter().all(|(pts, _)| pts.is_some());
+        let times = times.into_iter().filter_map(|(pts, dts)| if all_pts { pts } else { dts.or(pts) }).collect();
+        Some((times, self.base(video)))
     }
 }
 
@@ -371,6 +476,19 @@ impl Packet {
         // SAFETY: as above.
         unsafe { (*self.0).flags & AV_PKT_FLAG_KEY as c_int != 0 }
     }
+    /// where in the file the packet starts; -1 when unknown
+    pub fn pos(&self) -> i64 {
+        // SAFETY: the packet is valid.
+        unsafe { (*self.0).pos }
+    }
+    /// pts and dts, when the packet has them
+    pub fn times(&self) -> (Option<i64>, Option<i64>) {
+        // SAFETY: as above.
+        let (pts, dts) = unsafe { ((*self.0).pts, (*self.0).dts) };
+        let some = |t| (t != NOPTS).then_some(t);
+        (some(pts), some(dts))
+    }
+
     /// The timestamp (pts, else dts).
     pub fn ts(&self) -> Option<i64> {
         // SAFETY: as above.
@@ -520,6 +638,28 @@ impl Decoder {
 }
 
 impl AvFrame {
+    /// A picture (premultiplied BGRA) as a frame, for an audio file's cover. It's shown as if over
+    /// black, so its premultiplied colours are what shows.
+    pub fn from_pixels(p: &crate::picture::Pixels) -> Result<AvFrame, String> {
+        let frame = AvFrame::new();
+        // SAFETY: the frame is new; each row copied fits the buffer FFmpeg allocated for this size.
+        unsafe {
+            let f = &mut *frame.0;
+            (f.width, f.height, f.format) = (p.w as c_int, p.h as c_int, AV_PIX_FMT_BGRA);
+            // the scaler turns it into limited-range BT.601, as it does any RGB frame
+            f.colorspace = AVCOL_SPC_RGB;
+            let r = av_frame_get_buffer(frame.0, 0);
+            if r < 0 {
+                return Err(err(r));
+            }
+            let row = p.w as usize * 4;
+            for (y, src) in p.data.chunks_exact(row).take(p.h as usize).enumerate() {
+                std::ptr::copy_nonoverlapping(src.as_ptr(), f.data[0].add(y * f.linesize[0] as usize), row);
+            }
+        }
+        Ok(frame)
+    }
+
     pub fn pts(&self) -> Option<i64> {
         // SAFETY: the frame is valid.
         unsafe { [(*self.0).best_effort_timestamp, (*self.0).pts].into_iter().find(|t| *t != NOPTS) }
@@ -815,6 +955,31 @@ impl Resampler {
 mod tests {
     use super::*;
 
+    /// Every sound track in the format clips decodes: without its decoder a track plays as silence.
+    #[test]
+    fn every_sound_track_decodes() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("test/media/formats");
+        for e in std::fs::read_dir(&dir).unwrap().flatten() {
+            let p = e.path().to_string_lossy().into_owned();
+            let mut input = Input::open(&p).unwrap_or_else(|e| panic!("{p}: {e}"));
+            let tracks = input.audio.clone();
+            assert!(!tracks.is_empty(), "{p}: no sound track");
+            let open = |s: usize| Decoder::open(input.params(s), input.base(s), Mode::One, None).unwrap_or_else(|e| panic!("{p}: {e}"));
+            let mut decs: Vec<Decoder> = tracks.iter().map(|s| open(*s)).collect();
+            let mut heard = vec![false; tracks.len()];
+            while let Some(pk) = input.read() {
+                if let Some(i) = tracks.iter().position(|s| *s == pk.stream()) {
+                    decs[i].send(Some(&pk));
+                    heard[i] |= decs[i].receive().is_some();
+                }
+                if heard.iter().all(|h| *h) {
+                    break;
+                }
+            }
+            assert!(heard.iter().all(|h| *h), "{p}: tracks decoded {heard:?}");
+        }
+    }
+
     #[test]
     fn the_videos_own_bitrate() {
         let kbps = |name: &str| Input::open(&format!("{}/test/media/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap().video_kbps();
@@ -830,7 +995,7 @@ mod tests {
     /// on the card.
     fn on_card(name: &str, gpu: &Gpu) -> (usize, usize) {
         let mut input = Input::open(&format!("{}/test/media/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap();
-        let v = input.video;
+        let v = input.video.unwrap();
         let mut dec = Decoder::open(input.params(v), input.base(v), Mode::Card, Some(gpu)).unwrap();
         let (mut all, mut card) = (0, 0);
         let mut count = |dec: &mut Decoder| {

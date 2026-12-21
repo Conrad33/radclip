@@ -239,7 +239,8 @@ impl App {
     // ---------- pictures made in the background ----------
 
     pub fn load_sheet(&mut self) {
-        let (Some(f), Some(m)) = (self.cur(), &self.media) else { return };
+        // an audio file's still is the same all the way through
+        let (Some(f), Some(m)) = (self.cur(), self.media.as_ref().filter(|m| m.video)) else { return };
         let (p, d, (w, h)) = (f.path.clone(), m.duration, m.size);
         self.spawn(move || {
             let sheet = thumbs::timeline(&p, d, w, h).ok().and_then(|t| load_image(&t.sheet).ok().map(|i| (t, i)));

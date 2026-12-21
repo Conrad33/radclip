@@ -2,6 +2,7 @@
 //! window, the clipboard, and the open and save dialogs. Each runs on the window's thread, from
 //! `window::request` or from Windows' drag and drop calls.
 
+use crate::folder::{AUDIO_EXTS, VIDEO_EXTS};
 use crate::picture::{Pixels, png};
 use crate::window::{TIMER, with_app};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -105,17 +106,25 @@ fn ask(hwnd: HWND, d: &IFileDialog) -> Option<String> {
     }
 }
 
+/// A dialog's file type filter: "*.mp4;*.mkv".
+fn spec(exts: &[&str]) -> HSTRING {
+    HSTRING::from(exts.iter().map(|e| format!("*.{e}")).collect::<Vec<_>>().join(";"))
+}
+
 pub fn pick(hwnd: HWND, folder: bool) -> Option<String> {
     // SAFETY: COM calls on a dialog made here.
     unsafe {
         let d: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
-        let _ = d.SetTitle(if folder { w!("Open a folder of videos") } else { w!("Open a video") });
+        let _ = d.SetTitle(if folder { w!("Open a folder") } else { w!("Open a video or audio file") });
         let o = d.GetOptions().ok()?;
         if folder {
             d.SetOptions(o | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM).ok()?;
         } else {
+            let (both, video, audio) = (spec(&[VIDEO_EXTS, AUDIO_EXTS].concat()), spec(VIDEO_EXTS), spec(AUDIO_EXTS));
             let f = [
-                COMDLG_FILTERSPEC { pszName: w!("Videos"), pszSpec: w!("*.mp4;*.m4v;*.mkv;*.webm;*.mov;*.ogv") },
+                COMDLG_FILTERSPEC { pszName: w!("Videos and audio"), pszSpec: PCWSTR(both.as_ptr()) },
+                COMDLG_FILTERSPEC { pszName: w!("Videos"), pszSpec: PCWSTR(video.as_ptr()) },
+                COMDLG_FILTERSPEC { pszName: w!("Audio"), pszSpec: PCWSTR(audio.as_ptr()) },
                 COMDLG_FILTERSPEC { pszName: w!("All files"), pszSpec: w!("*.*") },
             ];
             d.SetOptions(o | FOS_FORCEFILESYSTEM).ok()?;

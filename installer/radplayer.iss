@@ -21,6 +21,7 @@
 #define APP "RadPlayer"
 #define EXE "RadPlayer.exe"
 #define PROGID "RadPlayer.Video"
+#define AUDIO_PROGID "RadPlayer.Audio"
 
 [Setup]
 ; from when it was called RadClip: the same id, so an update replaces that install, in its folder
@@ -75,28 +76,57 @@ Source: "COPYING.LGPLv2.1.txt"; DestDir: "{app}"
 Name: "{userprograms}\{#APP}"; Filename: "{app}\{#EXE}"
 
 [Registry]
-; "Open with" and Default apps: RadPlayer as a video player, without taking over any file type
+; "Open with" and Default apps: RadPlayer as a video and audio player, without taking over any file type
 Root: HKCU; Subkey: "Software\Classes\{#PROGID}"; ValueType: string; ValueData: "Video file"; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\Classes\{#PROGID}\DefaultIcon"; ValueType: string; ValueData: """{app}\{#EXE}"",0"
 Root: HKCU; Subkey: "Software\Classes\{#PROGID}\shell\open\command"; ValueType: string; ValueData: """{app}\{#EXE}"" ""%1"""
+Root: HKCU; Subkey: "Software\Classes\{#AUDIO_PROGID}"; ValueType: string; ValueData: "Audio file"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\{#AUDIO_PROGID}\DefaultIcon"; ValueType: string; ValueData: """{app}\{#EXE}"",0"
+Root: HKCU; Subkey: "Software\Classes\{#AUDIO_PROGID}\shell\open\command"; ValueType: string; ValueData: """{app}\{#EXE}"" ""%1"""
 Root: HKCU; Subkey: "Software\Classes\Applications\{#EXE}"; ValueType: string; ValueName: "FriendlyAppName"; ValueData: "{#APP}"; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\Classes\Applications\{#EXE}\shell\open\command"; ValueType: string; ValueData: """{app}\{#EXE}"" ""%1"""
 ; the key itself, which only holds Capabilities
 Root: HKCU; Subkey: "Software\RadPlayer"; Flags: uninsdeletekeyifempty
 Root: HKCU; Subkey: "Software\RadPlayer\Capabilities"; ValueType: string; ValueName: "ApplicationName"; ValueData: "{#APP}"; Flags: uninsdeletekey
-Root: HKCU; Subkey: "Software\RadPlayer\Capabilities"; ValueType: string; ValueName: "ApplicationDescription"; ValueData: "Video player"
+Root: HKCU; Subkey: "Software\RadPlayer\Capabilities"; ValueType: string; ValueName: "ApplicationDescription"; ValueData: "Video and audio player"
 Root: HKCU; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueName: "{#APP}"; ValueData: "Software\RadPlayer\Capabilities"; Flags: uninsdeletevalue
-; each video type: RadPlayer in its "Open with" list, and in Default apps
-#define Assoc(str Ext) \
-  'Root: HKCU; Subkey: "Software\Classes\.' + Ext + '\OpenWithProgids"; ValueType: string; ValueName: "' + PROGID + '"; ValueData: ""; Flags: uninsdeletevalue' + NewLine + \
+; each video and audio type (src/folder.rs): RadPlayer in its "Open with" list, and in Default apps
+#define Assoc(str Ext, str Prog) \
+  'Root: HKCU; Subkey: "Software\Classes\.' + Ext + '\OpenWithProgids"; ValueType: string; ValueName: "' + Prog + '"; ValueData: ""; Flags: uninsdeletevalue' + NewLine + \
   'Root: HKCU; Subkey: "Software\Classes\Applications\' + EXE + '\SupportedTypes"; ValueType: string; ValueName: ".' + Ext + '"; ValueData: ""' + NewLine + \
-  'Root: HKCU; Subkey: "Software\RadPlayer\Capabilities\FileAssociations"; ValueType: string; ValueName: ".' + Ext + '"; ValueData: "' + PROGID + '"'
-#emit Assoc("mp4")
-#emit Assoc("m4v")
-#emit Assoc("mkv")
-#emit Assoc("webm")
-#emit Assoc("mov")
-#emit Assoc("ogv")
+  'Root: HKCU; Subkey: "Software\RadPlayer\Capabilities\FileAssociations"; ValueType: string; ValueName: ".' + Ext + '"; ValueData: "' + Prog + '"'
+#emit Assoc("mp4", PROGID)
+#emit Assoc("m4v", PROGID)
+#emit Assoc("mkv", PROGID)
+#emit Assoc("webm", PROGID)
+#emit Assoc("mov", PROGID)
+#emit Assoc("ogv", PROGID)
+#emit Assoc("avi", PROGID)
+#emit Assoc("ts", PROGID)
+#emit Assoc("m2ts", PROGID)
+#emit Assoc("mts", PROGID)
+#emit Assoc("flv", PROGID)
+#emit Assoc("3gp", PROGID)
+#emit Assoc("mpg", PROGID)
+#emit Assoc("mpeg", PROGID)
+#emit Assoc("vob", PROGID)
+#emit Assoc("wmv", PROGID)
+#emit Assoc("asf", PROGID)
+#emit Assoc("mp3", AUDIO_PROGID)
+#emit Assoc("m4a", AUDIO_PROGID)
+#emit Assoc("aac", AUDIO_PROGID)
+#emit Assoc("flac", AUDIO_PROGID)
+#emit Assoc("wav", AUDIO_PROGID)
+#emit Assoc("ogg", AUDIO_PROGID)
+#emit Assoc("oga", AUDIO_PROGID)
+#emit Assoc("opus", AUDIO_PROGID)
+#emit Assoc("wma", AUDIO_PROGID)
+#emit Assoc("mka", AUDIO_PROGID)
+#emit Assoc("aiff", AUDIO_PROGID)
+#emit Assoc("aif", AUDIO_PROGID)
+#emit Assoc("wv", AUDIO_PROGID)
+#emit Assoc("ape", AUDIO_PROGID)
+#emit Assoc("dts", AUDIO_PROGID)
 
 [Run]
 Filename: "{app}\{#EXE}"; Flags: nowait

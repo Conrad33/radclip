@@ -41,10 +41,10 @@ cd ffmpeg
   --disable-autodetect --disable-everything --disable-programs --disable-doc --disable-network --disable-debug \
   --disable-avdevice --disable-avfilter --enable-swscale --enable-swresample \
   --enable-w32threads --enable-d3d11va --enable-libdav1d \
-  --enable-decoder=h264,hevc,libdav1d,av1,vp8,vp9,mpeg1video,mpeg2video,mpeg4,theora,prores,mjpeg,aac,aac_latm,opus,mp3float,ac3,eac3,flac,alac,vorbis,pcm_s16le,pcm_s16be,pcm_s24le,pcm_s32le,pcm_f32le \
+  --enable-decoder=h264,hevc,libdav1d,av1,vp8,vp9,mpeg1video,mpeg2video,mpeg4,theora,prores,mjpeg,wmv1,wmv2,wmv3,vc1,aac,aac_latm,opus,mp3float,mp2float,ac3,eac3,dca,truehd,flac,alac,wavpack,ape,vorbis,wmav1,wmav2,wmapro,pcm_u8,pcm_s16le,pcm_s16be,pcm_s24le,pcm_s24be,pcm_s32le,pcm_s32be,pcm_f32le,pcm_f32be,pcm_f64le \
   --enable-hwaccel=h264_d3d11va,hevc_d3d11va,vp9_d3d11va,av1_d3d11va,mpeg2_d3d11va,h264_d3d11va2,hevc_d3d11va2,vp9_d3d11va2,av1_d3d11va2,mpeg2_d3d11va2 \
-  --enable-demuxer=mov,matroska,ogg,avi,mpegts,flv \
-  --enable-parser=h264,hevc,av1,vp8,vp9,mpegvideo,mpeg4video,aac,aac_latm,opus,mpegaudio,ac3,flac,vorbis \
+  --enable-demuxer=mov,matroska,ogg,avi,mpegts,mpegps,mpegvideo,flv,mp3,aac,flac,wav,asf,aiff,wv,ape,dts \
+  --enable-parser=h264,hevc,av1,vp8,vp9,mpegvideo,mpeg4video,vc1,aac,aac_latm,opus,mpegaudio,ac3,dca,mlp,flac,vorbis \
   --enable-bsf=vp9_superframe_split,av1_frame_split,extract_extradata --enable-protocol=file \
   --extra-cflags="-I$P/include" --extra-ldflags="-L$P/lib" >/tmp/av-configure.log
 grep -q '^License: LGPL version 2.1 or later' /tmp/av-configure.log || { echo "radclip-av.dll must stay LGPL 2.1"; exit 1; }

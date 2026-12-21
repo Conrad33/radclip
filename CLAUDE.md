@@ -1,6 +1,6 @@
 # RadPlayer: notes for working on it
 
-RadPlayer is a Windows video player with a clip exporter: one Rust program, no webview. It decodes with
+RadPlayer is a Windows video and audio player with a clip exporter: one Rust program, no webview. It decodes with
 FFmpeg's libraries (`radclip-av.dll`), draws the video with Direct3D 11 and the interface with egui,
 and exports with `ffmpeg.exe`. Opening a video has to be fast: the goal is the first frame on screen within 100 ms.
 
@@ -24,7 +24,7 @@ Each module starts with a `//!` comment saying what it does.
 | `actions.rs` | what buttons, menus and keys do, the thumbnails queue (`impl App`) |
 | `ui/` | the interface in egui, one module per area (below) |
 | `picture.rs` | images read and written with WIC |
-| `engine.rs` | the decoder thread, seeking, stepping, the frames around the one on screen |
+| `engine.rs` | the decoder thread, seeking, stepping, the frames around the one on screen, an audio file's still (its cover) |
 | `av.rs`, `avsys.rs` | FFmpeg wrappers, and its generated declarations |
 | `audio.rs`, `stretch.rs` | mixing tracks into WASAPI, the playback clock, speed without pitch change |
 | `gpu.rs`, `video.hlsl` | the device, frames as textures, colours and HDR to SDR, the swap chain |
@@ -97,7 +97,10 @@ the real exports (`clip::exports`, `export_…`), and thumbnails, previews and e
 job with the `ffmpeg.exe` it built, so a component missing from `tools/ffmpeg-components.sh` fails
 there. On a PC with a graphics card the exports use its encoder, which CI can't test, so after
 changing hardware encoder settings also export with one. A new format RadPlayer should read gets a clip
-in `make-format-clips.sh`.
+in `make-format-clips.sh`. A new audio format also needs its demuxer and decoder in `tools/build-av.sh`
+and its extension in `folder.rs`, which the installer's file types are tested against. Audio files play
+on `radclip-av.dll` alone: they have no clips, and their Up next pictures are their covers, so
+`ffmpeg.exe` doesn't need to read them.
 
 Decoding on a graphics card can't be tested in CI either: after an FFmpeg update, or a change to how
 `av.rs` uses the card, run `cargo test -- --ignored card_` on a PC with one. It decodes a clip in each
