@@ -18,6 +18,9 @@
 //! original's, aiming 3% under the max size). Without a max size it uses the original's size at 25 fps. Sizes and rates you pick
 //! that wouldn't fit can't be picked. GIF frame rates are limited to ones that play evenly, because GIF
 //! stores frame times in hundredths of a second.
+//!
+//! A sound clip (M4A or MP3, from an audio file or a video's sound alone) is 192 kbps, or with a max
+//! size the highest standard bitrate that fits, down to 32 kbps (`sound_kbps`).
 
 use crate::clip::{ClipOpts, Format};
 use crate::encoders::{CpuReason, Encoders, FormatEnc};
@@ -30,6 +33,8 @@ pub fn name(f: Format) -> &'static str {
         Format::Hevc => "HEVC",
         Format::Av1 => "AV1",
         Format::Gif => "GIF",
+        Format::M4a => "M4A",
+        Format::Mp3 => "MP3",
     }
 }
 
@@ -89,6 +94,21 @@ const REC_NEW: Live = [
 /// AAC audio: 128 kbps, YouTube's recommendation for stereo (same page).
 const AUDIO_K: f64 = 128.0;
 
+/// A sound clip's bitrate with no max size: a little above the 128 kbps that is enough for most
+/// listening, as nothing else shares the file.
+pub const SOUND_K: f64 = 192.0;
+
+/// The bitrates a sound clip can have, highest first: MP3's standard ones up to `SOUND_K` (an MP3 at
+/// another rate rounds to one of these, which could go over the max size), used for M4A too.
+const SOUND_RATES: [f64; 9] = [192., 160., 128., 112., 96., 80., 64., 48., 32.];
+
+/// A sound clip's bitrate: `SOUND_K`, or with a max size the highest standard one that fits it with
+/// 3% to spare for the file, at least 32 kbps.
+pub fn sound_kbps(mb: f64, len: f64) -> f64 {
+    let fit = if mb > 0.0 { mb * 8000.0 / len.max(0.05) * 0.97 } else { SOUND_K };
+    SOUND_RATES.into_iter().find(|k| *k <= fit).unwrap_or(32.0)
+}
+
 /// A table's bitrate for a height: log-interpolated between rows, by pixel count beyond the ends.
 fn at_height(t: &[(f64, f64)], h: f64) -> f64 {
     let (top, bottom) = (t[0], t[t.len() - 1]);
@@ -125,7 +145,7 @@ pub fn thresholds(fmt: Format) -> &'static Live {
     match fmt {
         Format::Hevc => &AUTO_HEVC,
         Format::Av1 => &AUTO_AV1,
-        Format::H264 | Format::Gif => &AUTO_H264,
+        Format::H264 | Format::Gif | Format::M4a | Format::Mp3 => &AUTO_H264,
     }
 }
 
@@ -264,7 +284,7 @@ pub struct Plan {
 /// for a GIF.
 pub fn budget_kbps(i: &PlanIn) -> Option<f64> {
     let aud = if i.audio.is_empty() { 0.0 } else { AUDIO_K };
-    (i.mb > 0.0 && i.fmt != Format::Gif).then(|| (i.mb * 1e6 * 8.0 / 1000.0 / i.len.max(0.05) * 0.97 - aud).max(30.0))
+    (i.mb > 0.0 && i.fmt != Format::Gif && !i.fmt.is_audio()).then(|| (i.mb * 1e6 * 8.0 / 1000.0 / i.len.max(0.05) * 0.97 - aud).max(30.0))
 }
 
 /// One step of what Auto picks: a resolution and frame rate, used from `from` kbps up to the next step.
@@ -316,7 +336,7 @@ pub struct Bar {
 /// rates by video bitrate; a GIF's are frame rates by size per second, each with the height it would
 /// get at this max size.
 pub fn auto_bar(i: &PlanIn, p: &Plan) -> Option<Bar> {
-    if i.mb <= 0.0 {
+    if i.mb <= 0.0 || i.fmt.is_audio() {
         return None;
     }
     let len = i.len.max(0.05);
@@ -352,6 +372,11 @@ pub fn plan(i: &PlanIn) -> Plan {
     let (src_h, src_f) = (f64::from(i.src.h), i.src.fps);
     if i.fmt == Format::Gif {
         return plan_gif(i, dur, mb);
+    }
+    if i.fmt.is_audio() {
+        let k = sound_kbps(mb, dur);
+        let est = k * 1000.0 / 8.0 * dur * 1.01;
+        return Plan { fmt: i.fmt, h: 0, f: 0.0, est, mb, low: None, audio: i.audio.clone(), audio_kbps: k, shrink: false, cap: None };
     }
     let aud = if i.audio.is_empty() { 0.0 } else { AUDIO_K };
     let rec = recommended(i.fmt == Format::H264);
@@ -472,17 +497,19 @@ pub fn gif_ladder(i: &PlanIn) -> Vec<Step> {
 }
 
 /// The export's options. Height and frame rate are only set when they change from the source (GIF
-/// always sets both). A GIF at a size you picked keeps it, so it has no size to shrink to.
+/// always sets both, a sound clip neither). A GIF at a size you picked keeps it, so it has no size to
+/// shrink to.
 pub fn export_opts(path: &str, (s, e): (f64, f64), src: &Source, p: &Plan) -> ClipOpts {
     let gif = p.fmt == Format::Gif;
+    let sound = p.fmt.is_audio();
     ClipOpts {
         path: path.into(),
         start: s,
         end: e,
         max_mb: if gif && !p.shrink { 0.0 } else { p.mb },
         format: p.fmt,
-        height: (gif || p.h < src.h).then_some(p.h),
-        fps: (gif || (p.f - src.fps).abs() > 0.01).then_some(p.f),
+        height: (gif || (!sound && p.h < src.h)).then_some(p.h),
+        fps: (gif || (!sound && (p.f - src.fps).abs() > 0.01)).then_some(p.f),
         audio: p.audio.iter().map(|i| *i as u32).collect(),
         src_height: src.h,
         max_video_kbps: p.cap,
@@ -501,6 +528,11 @@ pub fn parse_mb(s: &str) -> f64 {
 /// The option nearest a value: a GIF made to fit can land between sizes.
 pub fn nearest(opts: &[f64], val: f64) -> usize {
     (0..opts.len()).min_by(|a, b| (opts[*a] - val).abs().total_cmp(&(opts[*b] - val).abs())).unwrap_or(0)
+}
+
+/// What a clip is made at, under its name: "720p · 60 fps", or a sound clip's "192 kbps".
+pub fn shape_text(fmt: Format, h: u32, f: f64, kbps: f64) -> String {
+    if fmt.is_audio() { format!("{} kbps", kbps.round()) } else { format!("{h}p · {} fps", fmt_fps(f)) }
 }
 
 /// A clip's length: tenths of a second under a minute (9.6 s), else 1:05.3.
@@ -542,7 +574,7 @@ fn fmt_enc(e: &Encoders, f: Format) -> &FormatEnc {
 
 /// Where a format will be encoded: (graphics card?, warn?, hover text).
 pub fn enc_info(enc: Option<&Encoders>, f: Format) -> Option<(bool, bool, String)> {
-    let e = enc.filter(|e| e.ffmpeg && f != Format::Gif)?;
+    let e = enc.filter(|e| e.ffmpeg && matches!(f, Format::H264 | Format::Hevc | Format::Av1))?;
     let x = fmt_enc(e, f);
     if x.hw.is_some() {
         return Some((true, false, "Using your graphics card".into()));
@@ -824,6 +856,26 @@ mod tests {
             assert_eq!(plan(&g(mb * 1.001, None, None)).f, s.f, "{mb}");
             assert!(plan(&g(mb * 0.999, None, None)).f < s.f, "{mb}");
         }
+    }
+
+    #[test]
+    fn sound_clips() {
+        assert_eq!(sound_kbps(0., 30.), 192.);
+        // 1 MB over 60 s leaves about 129 kbps: the standard rate under it
+        assert_eq!(sound_kbps(1., 60.), 128.);
+        assert_eq!(sound_kbps(100., 10.), 192.);
+        assert_eq!(sound_kbps(0.1, 600.), 32.);
+        let i = PlanIn { fmt: Format::Mp3, mb: 1., len: 60., ..base() };
+        let p = plan(&i);
+        assert_eq!((p.fmt, p.audio_kbps, p.low, p.audio.clone()), (Format::Mp3, 128., None, vec![0]));
+        assert!(p.est <= 1e6, "{}", p.est);
+        assert_eq!(auto_bar(&i, &p), None);
+        assert_eq!(budget_kbps(&i), None);
+        let o = export_opts("a", (1., 61.), &base().src, &p);
+        assert_eq!((o.format, o.height, o.fps, o.max_mb, o.audio_kbps), (Format::Mp3, None, None, 1., 128.));
+        assert_eq!(enc_info(Some(&Encoders { ffmpeg: true, ..Default::default() }), Format::M4a), None);
+        assert_eq!(shape_text(Format::M4a, 0, 0., 192.), "192 kbps");
+        assert_eq!(shape_text(Format::H264, 720, 60., 128.), "720p · 60 fps");
     }
 
     #[test]

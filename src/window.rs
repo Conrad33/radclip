@@ -1042,8 +1042,13 @@ fn request(hwnd: HWND, r: Req) {
                     with(|h| h.app.open_path(&p));
                 }
             }
-            Req::SaveClip { from, to, gif } => {
-                let kind = if gif { (w!("GIF"), w!("*.gif"), w!("gif")) } else { (w!("MP4 video"), w!("*.mp4"), w!("mp4")) };
+            Req::SaveClip { from, to, ext } => {
+                let kind = match ext.as_str() {
+                    "gif" => (w!("GIF"), w!("*.gif"), w!("gif")),
+                    "m4a" => (w!("M4A audio"), w!("*.m4a"), w!("m4a")),
+                    "mp3" => (w!("MP3 audio"), w!("*.mp3"), w!("mp3")),
+                    _ => (w!("MP4 video"), w!("*.mp4"), w!("mp4")),
+                };
                 if let Some(p) = save(hwnd, w!("Save clip"), &to, kind) {
                     with(|h| h.app.clip_saved(from, p));
                 }

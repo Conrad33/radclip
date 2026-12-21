@@ -10,7 +10,7 @@ A video and audio player for Windows with a YouTube-style interface and a clip t
 
 ## Clipping
 
-Quickly clip a video for sharing.
+Quickly clip a video for sharing. A clip can also be the sound alone, as M4A or MP3, from a video or an audio file.
 
 ![Clipping](docs/clip.png)
 

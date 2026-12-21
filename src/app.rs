@@ -54,10 +54,11 @@ pub enum Req {
     PickFolder,
     /// another window, in a copy of the app of its own, with this video in it or none
     NewWindow(Option<String>),
+    /// Save as… for a finished clip, whose extension says what kind of file it is
     SaveClip {
         from: String,
         to: String,
-        gif: bool,
+        ext: String,
     },
     SaveFrame {
         to: String,
@@ -84,6 +85,18 @@ pub struct Snack {
     pub until: Option<Instant>,
 }
 
+/// What an export is made at, for the panel while it runs and once it's done.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Made {
+    pub fmt: Format,
+    /// "720p · 60 fps", or a sound clip's "192 kbps"
+    pub shape: String,
+    /// length, seconds
+    pub len: f64,
+    /// the size limit, bytes; 0 for none
+    pub limit: f64,
+}
+
 #[derive(Default)]
 pub struct ClipUi {
     pub s: f64,
@@ -100,8 +113,8 @@ pub struct ClipUi {
     pub saved: Option<String>,
     /// the finished clip is being copied to where it was saved
     pub saving: bool,
-    /// height, rate, format, length and size limit of the last export
-    pub meta: Option<(u32, f64, Format, f64, f64)>,
+    /// what the last export was made at
+    pub meta: Option<Made>,
     pub still: Option<Image>,
     /// the same still's pixels, for the picture under the pointer while it's dragged out
     pub still_px: Option<Pixels>,
@@ -485,7 +498,7 @@ impl App {
     pub fn ready(&self) -> bool {
         self.loaded && self.dur() > 0.0
     }
-    /// The open file is audio: it has a still, no frames to step through or clip.
+    /// The open file is audio: it has a still and no frames to step through, and its clips are sound.
     pub fn audio_only(&self) -> bool {
         self.media.as_ref().is_some_and(|m| !m.video)
     }
@@ -654,11 +667,7 @@ impl App {
             self.load_probe();
         }
         if self.open == Open::Clip && !self.clip.busy {
-            if self.audio_only() {
-                self.show(Open::None);
-            } else {
-                self.clip_new_file();
-            }
+            self.clip_new_file();
         }
     }
 
@@ -972,7 +981,7 @@ impl App {
         if self.clip.busy && what != Open::Clip {
             return;
         }
-        if what == Open::Clip && (self.list.idx.is_none() || self.audio_only()) {
+        if what == Open::Clip && self.list.idx.is_none() {
             return;
         }
         self.open = what;
@@ -999,13 +1008,24 @@ impl App {
 
     // ---------- the clip tool ----------
 
+    /// The clip's format. An audio file's clips are always sound, in the sound format picked last, which
+    /// doesn't change what a video's clips are.
     pub fn fmt(&self) -> Format {
+        if self.audio_only() {
+            return self.sound_fmt();
+        }
         match self.set.get("clipFormat", String::new()).as_str() {
             "h264" => Format::H264,
             "hevc" => Format::Hevc,
             "gif" => Format::Gif,
+            "m4a" | "mp3" => self.sound_fmt(),
             _ => Format::Av1,
         }
+    }
+
+    /// The format of a clip of the sound alone.
+    pub fn sound_fmt(&self) -> Format {
+        if self.set.get("clipSound", String::new()) == "mp3" { Format::Mp3 } else { Format::M4a }
     }
 
     /// A new file starts from the whole video with quality on Auto: a resolution or frame rate picked
@@ -1059,7 +1079,7 @@ impl App {
 
     /// Sets the clip's start or end to the frame on screen.
     pub fn clip_set(&mut self, which: Edge) {
-        if !self.ready() || self.clip.busy || self.audio_only() {
+        if !self.ready() || self.clip.busy {
             return;
         }
         let t = self.shown_t();
@@ -1080,8 +1100,10 @@ impl App {
     pub fn no_ffmpeg(&self) -> bool {
         self.enc.as_ref().is_some_and(|e| !e.ffmpeg)
     }
+    /// A sound clip needs a track ticked.
     pub fn can_export(&self) -> bool {
-        self.ready() && !self.no_ffmpeg() && self.clip.e - self.clip.s >= 0.05
+        let sound = !self.fmt().is_audio() || !self.clip_tracks().is_empty();
+        self.ready() && !self.no_ffmpeg() && self.clip.e - self.clip.s >= 0.05 && sound
     }
 
     /// Whether the test GIF has measured this video (or failed to).
@@ -1099,7 +1121,8 @@ impl App {
     /// open, whatever the format, so it's usually done before GIF is picked. It's made once a video,
     /// from across the whole of it, and every range uses what it measured.
     fn test_gif(&mut self) {
-        if self.clip.gif_testing || self.open != Open::Clip || !self.ready() || self.enc.is_none() || self.no_ffmpeg() {
+        if self.clip.gif_testing || self.open != Open::Clip || !self.ready() || self.audio_only() || self.enc.is_none() || self.no_ffmpeg()
+        {
             return;
         }
         if self.gif_measured() {
@@ -1132,7 +1155,8 @@ impl App {
             self.set_playing(false);
         }
         self.reqs.push(Req::Still);
-        self.clip.meta = Some((p.h, p.f, p.fmt, self.clip.e - self.clip.s, p.mb * 1e6));
+        let shape = lc::shape_text(p.fmt, p.h, p.f, p.audio_kbps);
+        self.clip.meta = Some(Made { fmt: p.fmt, shape, len: self.clip.e - self.clip.s, limit: p.mb * 1e6 });
         (self.clip.busy, self.clip.pct) = (true, 0.0);
         self.clip.err.clear();
         let (tx, wake) = (self.tx.clone(), self.wake.clone());

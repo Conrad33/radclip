@@ -67,7 +67,7 @@ impl Encoders {
             Format::H264 => self.h264.hw.as_deref(),
             Format::Hevc => self.hevc.hw.as_deref(),
             Format::Av1 => self.av1.hw.as_deref(),
-            Format::Gif => None,
+            Format::Gif | Format::M4a | Format::Mp3 => None,
         }
     }
 }

@@ -8,6 +8,7 @@ use crate::engine::Engine;
 use crate::gpu::Gpu;
 use crate::logic::clip as lc;
 use crate::logic::keys::Action;
+use crate::logic::range::Edge;
 use egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
@@ -47,6 +48,11 @@ fn until(h: &mut Harness<'_, App>, what: &str, done: impl Fn(&App) -> bool) {
     h.run_steps(2);
 }
 
+/// What a 180p H.264 export of 2 s with no max size was made at.
+fn made() -> crate::app::Made {
+    crate::app::Made { fmt: Format::H264, shape: "180p · 30 fps".into(), len: 2.0, limit: 0.0 }
+}
+
 /// A video, open and showing.
 fn opened(name: &str) -> Harness<'static, App> {
     let mut h = stage();
@@ -66,24 +72,44 @@ fn the_empty_window_asks_for_a_file_or_folder() {
     assert!(matches!(reqs[..], [Req::PickFile, Req::PickFolder]), "{reqs:?}");
 }
 
+/// An audio file's clips are sound: M4A or MP3, with no quality, resolution, or frame rate to pick,
+/// from the In and Out marks. The sound format picked for it doesn't change a video's.
 #[test]
-fn an_audio_file_plays_with_no_clip_tool() {
+fn an_audio_file_clips_its_sound() {
     let mut h = opened("formats/mp3.mp3");
     assert!(h.state().audio_only() && h.state().playing);
-    // the button says why it's off
-    h.get_by_label("Clip").hover();
-    let t = Instant::now();
-    while h.query_by_label("Clips can only be made from videos").is_none() {
-        assert!(t.elapsed() < Duration::from_secs(5), "no tooltip on the Clip button");
-        h.step();
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    h.get_by_label("Pause").click();
+    h.run_steps(2);
     h.get_by_label("Clip").click();
     h.run_steps(2);
-    assert_eq!(h.state().open, Open::None);
-    h.state_mut().act(Action::Clip, false);
+    assert_eq!(h.state().open, Open::Clip);
+    until(&mut h, "the encoders", |a| a.enc.is_some());
+    h.state_mut().enc = Some(crate::encoders::Encoders { ffmpeg: true, ..Default::default() });
     h.run_steps(2);
-    assert_eq!(h.state().open, Open::None);
+    assert_eq!(h.state().fmt(), Format::M4a);
+    for video_only in ["GIF", "H.264", "Audio"] {
+        assert!(h.query_by_role_and_label(Role::RadioButton, video_only).is_none(), "{video_only}");
+    }
+    assert!(h.query_by_label_contains("Quality").is_none());
+    h.get_by_role_and_label(Role::RadioButton, "MP3").click();
+    h.run_steps(2);
+    assert_eq!(h.state().fmt(), Format::Mp3);
+    // In and Out at the frame on screen
+    for (t, edge) in [(0.5, Edge::Start), (1.5, Edge::End)] {
+        h.state_mut().seek_to(t);
+        until(&mut h, "the seek", |a| (a.shown_t() - t).abs() < 0.05);
+        h.state_mut().act(Action::ClipSet(edge), false);
+        h.run_steps(2);
+    }
+    let c = &h.state().clip;
+    assert!((c.s - 0.5).abs() < 0.05 && (c.e - 1.5).abs() < 0.05, "{} to {}", c.s, c.e);
+    assert!(h.state().can_export());
+    let p = h.state().plan();
+    let o = lc::export_opts("a", (c.s, c.e), &h.state().source(), &p);
+    assert_eq!((o.format, o.height, o.fps, o.audio.clone(), o.audio_kbps), (Format::Mp3, None, None, vec![0], lc::SOUND_K));
+    h.get_by_label("Export");
+    // a video's clips are still video
+    assert_eq!(h.state().set.get("clipFormat", String::new()), "");
 }
 
 /// Dragging along the seek bar keeps the sound quiet: each seek on the way would start it for a
@@ -133,9 +159,22 @@ fn the_clip_panel_opens_and_changes_format() {
     // the panel changes height once it knows whether ffmpeg.exe is there
     until(&mut h, "the encoders", |a| a.enc.is_some());
     h.get_by_label("Export");
+    h.state_mut().enc = Some(crate::encoders::Encoders { ffmpeg: true, ..Default::default() });
     h.get_by_role_and_label(Role::RadioButton, "GIF").click();
     h.run_steps(2);
     assert_eq!(h.state().fmt(), Format::Gif);
+    // Audio: the sound alone, as M4A or MP3, with no quality to pick
+    h.get_by_role_and_label(Role::RadioButton, "Audio").click();
+    h.run_steps(2);
+    assert_eq!(h.state().fmt(), Format::M4a);
+    assert!(h.query_by_label_contains("Quality").is_none());
+    h.get_by_role_and_label(Role::RadioButton, "MP3").click();
+    h.run_steps(2);
+    assert_eq!(h.state().fmt(), Format::Mp3);
+    h.get_by_role_and_label(Role::RadioButton, "H.264").click();
+    h.run_steps(2);
+    assert_eq!(h.state().fmt(), Format::H264);
+    h.get_by_label("Quality: Auto");
     // a second press of the button closes it
     h.get_by_label("Clip").click();
     h.run_steps(2);
@@ -277,8 +316,7 @@ fn the_finished_clip_drags_out_as_its_file() {
     let path = media("bravo.mp4");
     {
         let c = &mut h.state_mut().clip;
-        (c.done, c.last, c.meta) =
-            (true, Some(crate::clip::ClipDone { path: path.clone(), size: 11272 }), Some((180, 30.0, Format::H264, 2.0, 0.0)));
+        (c.done, c.last, c.meta) = (true, Some(crate::clip::ClipDone { path: path.clone(), size: 11272 }), Some(made()));
     }
     h.run_steps(2);
     let at = h.get_by_label("Finished clip").rect().center();
@@ -451,8 +489,7 @@ fn a_finished_clip_saves_in_the_background() {
     let to = std::env::temp_dir().join(format!("radplayer-saved-test-{}.mp4", std::process::id())).to_string_lossy().into_owned();
     {
         let c = &mut h.state_mut().clip;
-        (c.done, c.last, c.meta) =
-            (true, Some(crate::clip::ClipDone { path: from.clone(), size: 11272 }), Some((180, 30.0, Format::H264, 2.0, 0.0)));
+        (c.done, c.last, c.meta) = (true, Some(crate::clip::ClipDone { path: from.clone(), size: 11272 }), Some(made()));
     }
     h.run_steps(2);
     h.get_by_label("Save as…").click();

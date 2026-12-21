@@ -1,5 +1,5 @@
 //! Clip export: runs the bundled ffmpeg to cut, scale and re-encode a range of a video so the
-//! result fits under a target size.
+//! result fits under a target size, or to cut its sound alone (or an audio file's) to M4A or MP3.
 //!
 //! The ffmpeg arguments are built by the plain functions at the bottom, which the tests check.
 
@@ -23,6 +23,27 @@ pub enum Format {
     Hevc,
     Av1,
     Gif,
+    /// sound only: AAC in an M4A file
+    M4a,
+    /// sound only
+    Mp3,
+}
+
+impl Format {
+    /// A clip of the sound alone.
+    pub fn is_audio(self) -> bool {
+        matches!(self, Format::M4a | Format::Mp3)
+    }
+
+    /// The clip's file extension.
+    pub fn ext(self) -> &'static str {
+        match self {
+            Format::Gif => "gif",
+            Format::M4a => "m4a",
+            Format::Mp3 => "mp3",
+            Format::H264 | Format::Hevc | Format::Av1 => "mp4",
+        }
+    }
 }
 
 #[derive(Default)]
@@ -75,7 +96,7 @@ pub struct ClipOpts {
     pub src_height: u32,
     /// Upper limit for the video bitrate, so short clips aren't encoded far above the source's quality.
     pub max_video_kbps: Option<f64>,
-    /// AAC bitrate for the (mixed) audio: 128, or 96 when the size limit is tight.
+    /// Bitrate for the (mixed) audio: AAC beside a video, or the whole of a sound clip.
     pub audio_kbps: f64,
 }
 
@@ -274,11 +295,13 @@ impl ClipState {
         let _ = std::fs::remove_dir_all(&work);
         std::fs::create_dir_all(&work).map_err(|e| format!("Couldn't make the export folder: {e}"))?;
         *self.bar.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Bar::default();
-        let ext = if o.format == Format::Gif { "gif" } else { "mp4" };
+        let ext = o.format.ext();
         let part = work.join(format!("clip.{ext}"));
 
         let result = if o.format == Format::Gif {
             self.export_gif(app, &o, dur, target, &part)
+        } else if o.format.is_audio() {
+            self.export_audio(app, &o, dur, &part)
         } else {
             self.export_video(app, &o, dur, target, &part, &work)
         };
@@ -320,6 +343,16 @@ impl ClipState {
             kbps = retry_kbps(kbps, target, size);
         }
         Ok(())
+    }
+
+    /// The sound alone, at the bitrate the clip panel worked out to fit the max size: one pass, as
+    /// audio at a set bitrate comes out the size it's expected to.
+    fn export_audio(&self, app: &OnProgress, o: &ClipOpts, dur: f64, part: &Path) -> Result<(), String> {
+        if o.audio.is_empty() {
+            return Err("No audio track picked".into());
+        }
+        self.next_try(false);
+        self.run(app, audio_args(o, dur, part), &Pass::whole(dur))
     }
 
     /// A GIF at `height` and `fps`. With a max size, a GIF that came out over is made again smaller, at
@@ -420,26 +453,31 @@ fn base_args(o: &ClipOpts, dur: f64) -> Vec<String> {
     a
 }
 
-/// Everything before the video encoder: input, stream selection, the audio mix and video filters.
-fn input_args(o: &ClipOpts, dur: f64, with_audio: bool) -> Vec<String> {
-    let mut a = base_args(o, dur);
-    a.extend(sv(&["-map", "0:v:0"]));
-    match (with_audio, o.audio.as_slice()) {
-        (false, _) | (_, []) => a.push("-an".into()),
-        (true, [one]) => a.extend(["-map".into(), format!("0:a:{one}")]),
-        (true, many) => {
+/// The audio tracks picked: one mapped as it is, several mixed into one, or none.
+fn audio_map_args(tracks: &[u32]) -> Vec<String> {
+    match tracks {
+        [] => sv(&["-an"]),
+        [one] => vec!["-map".into(), format!("0:a:{one}")],
+        many => {
             let ins = many.iter().fold(String::new(), |mut s, i| {
                 let _ = write!(s, "[0:a:{i}]");
                 s
             });
-            a.extend([
+            vec![
                 "-filter_complex".into(),
                 format!("{ins}amix=inputs={}:normalize=0:dropout_transition=0[aout]", many.len()),
                 "-map".into(),
                 "[aout]".into(),
-            ]);
+            ]
         }
     }
+}
+
+/// Everything before the video encoder: input, stream selection, the audio mix and video filters.
+fn input_args(o: &ClipOpts, dur: f64, with_audio: bool) -> Vec<String> {
+    let mut a = base_args(o, dur);
+    a.extend(sv(&["-map", "0:v:0"]));
+    a.extend(audio_map_args(if with_audio { &o.audio } else { &[] }));
     let mut vf = vec![];
     if let Some(f) = o.fps {
         vf.push(format!("fps={f}"));
@@ -463,6 +501,21 @@ fn output_args(o: &ClipOpts, part: &Path) -> Vec<String> {
         a.extend(sv(&["-c:a", "aac", "-b:a", &format!("{}k", o.audio_kbps.round() as u64)]));
     }
     a.extend(sv(&["-movflags", "+faststart", "-f", "mp4"]));
+    a.push(part.to_string_lossy().into_owned());
+    a
+}
+
+/// A clip of the sound alone: the tracks picked, mixed into one, encoded on its own. The file's
+/// details (title, artist) come along; a cover doesn't.
+fn audio_args(o: &ClipOpts, dur: f64, part: &Path) -> Vec<String> {
+    let mut a = base_args(o, dur);
+    a.extend(audio_map_args(&o.audio));
+    let b = format!("{}k", o.audio_kbps.round() as u64);
+    a.extend(match o.format {
+        Format::Mp3 => sv(&["-c:a", "libmp3lame", "-b:a", &b, "-f", "mp3"]),
+        // `ipod` is the MP4 muxer that marks the file as M4A
+        _ => sv(&["-c:a", "aac", "-b:a", &b, "-movflags", "+faststart", "-f", "ipod"]),
+    });
     a.push(part.to_string_lossy().into_owned());
     a
 }
@@ -505,7 +558,9 @@ fn cpu_encoder_args(format: Format, kbps: u64) -> Vec<String> {
             &k(2.0),
         ]),
         Format::Av1 => sv(&["-c:v", "libsvtav1", "-preset", "8", "-b:v", &b]),
-        Format::H264 | Format::Gif => sv(&["-c:v", "libx264", "-preset", "medium", "-b:v", &b, "-maxrate", &k(1.5), "-bufsize", &k(2.0)]),
+        Format::H264 | Format::Gif | Format::M4a | Format::Mp3 => {
+            sv(&["-c:v", "libx264", "-preset", "medium", "-b:v", &b, "-maxrate", &k(1.5), "-bufsize", &k(2.0)])
+        }
     }
 }
 
@@ -711,6 +766,17 @@ mod tests {
     }
 
     #[test]
+    fn audio_args_keep_only_the_sound() {
+        let part = Path::new("c.m4a");
+        let a = joined(&audio_args(&ClipOpts { format: Format::M4a, audio_kbps: 192.0, ..opts() }, 20.0, part));
+        assert!(a.ends_with(r"-i D:\Videos\match.mkv -map 0:a:0 -c:a aac -b:a 192k -movflags +faststart -f ipod c.m4a"), "{a}");
+        let a = joined(&audio_args(&ClipOpts { format: Format::Mp3, audio: vec![0, 1], audio_kbps: 128.0, ..opts() }, 20.0, part));
+        assert!(a.contains("amix=inputs=2:normalize=0:dropout_transition=0[aout] -map [aout] -c:a libmp3lame -b:a 128k -f mp3"), "{a}");
+        assert!(!a.contains("0:v"), "{a}");
+        assert_eq!([Format::M4a.ext(), Format::Mp3.ext(), Format::Hevc.ext()], ["m4a", "mp3", "mp4"]);
+    }
+
+    #[test]
     fn hw_args_cap_the_peak_only_with_a_limit() {
         let a = joined(&hw_encoder_args("hevc_nvenc", 4000, true));
         assert!(a.starts_with("-c:v hevc_nvenc -preset p5"), "{a}");
@@ -862,10 +928,11 @@ mod exports {
         format!("{}/test/media/{name}", env!("CARGO_MANIFEST_DIR"))
     }
 
-    /// Two seconds of `name` in `format` at 240 px high, under `max_mb` (0 for no limit). One at a
-    /// time, as in the app: a copy of the app has one export folder.
+    /// One export at a time, as in the app: a copy of the app has one export folder.
+    static ONE: Mutex<()> = Mutex::new(());
+
+    /// Two seconds of `name` in `format` at 240 px high, under `max_mb` (0 for no limit).
     fn export(name: &str, format: Format, audio: Vec<u32>, max_mb: f64) -> (ClipDone, f64) {
-        static ONE: Mutex<()> = Mutex::new(());
         let _turn = ONE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let o = ClipOpts {
             path: media(name),
@@ -968,5 +1035,65 @@ mod exports {
         let h = u16::from_le_bytes([bytes[8], bytes[9]]);
         assert!(h > 0 && h <= 240, "{h} px high");
         let _ = std::fs::remove_file(&d.path);
+    }
+
+    /// The audio files RadPlayer plays, in test/media/formats (each 2 s, silent).
+    const AUDIO_FILES: [&str; 8] = ["mp3.mp3", "aac.m4a", "flac.flac", "pcm.wav", "pcm.aiff", "vorbis.ogg", "opus.opus", "wma.wma"];
+
+    /// A sound clip of `path` from 0.2 to 1.7 s, then checked: one audio track in `codec`, no picture,
+    /// 1.5 s long, under `max_mb` (0 for no limit). Deleted after.
+    fn sound(path: &str, format: Format, audio: Vec<u32>, max_mb: f64, kbps: f64, codec: &str) {
+        let _turn = ONE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let o = ClipOpts {
+            path: path.into(),
+            start: 0.2,
+            end: 1.7,
+            max_mb,
+            format,
+            height: None,
+            fps: None,
+            audio,
+            src_height: 0,
+            max_video_kbps: None,
+            audio_kbps: kbps,
+        };
+        let progress: OnProgress = Arc::new(|_| {});
+        let done = ClipState::default().export(&progress, o).unwrap_or_else(|e| panic!("{path} {format:?}: {e}"));
+        assert!(done.path.ends_with(&format!("_clip.{}", format.ext())), "{}", done.path);
+        if max_mb > 0.0 {
+            assert!(done.size <= (max_mb * 1e6) as u64, "{path}: {} bytes, over {max_mb} MB", done.size);
+        }
+        let p = probe::probe(&done.path).unwrap_or_else(|e| panic!("{path}: the clip reads back: {e}"));
+        let tracks: Vec<_> = p.tracks.iter().map(|t| format!("{} {}", t.kind, t.codec)).collect();
+        assert_eq!(tracks, [format!("Audio {codec}")], "{path}");
+        let d = p.duration.unwrap_or(0.0);
+        assert!((d - 1.5).abs() < 0.2, "{path}: {d} s long");
+        let _ = std::fs::remove_file(&done.path);
+    }
+
+    #[test]
+    #[ignore = "runs ffmpeg.exe"]
+    fn export_m4a_from_each_audio_format() {
+        for f in AUDIO_FILES {
+            sound(&media(&format!("formats/{f}")), Format::M4a, vec![0], 0.0, 192.0, "AAC");
+        }
+    }
+
+    #[test]
+    #[ignore = "runs ffmpeg.exe"]
+    fn export_mp3_from_each_audio_format() {
+        for f in AUDIO_FILES {
+            sound(&media(&format!("formats/{f}")), Format::Mp3, vec![0], 0.0, 192.0, "MP3");
+        }
+    }
+
+    /// A video's sound alone: its two tracks mixed into one, and one track at a bitrate that fits a
+    /// max size.
+    #[test]
+    #[ignore = "runs ffmpeg.exe"]
+    fn export_a_videos_sound_alone() {
+        sound(&media("charlie.mp4"), Format::M4a, vec![0, 1], 0.0, 192.0, "AAC");
+        sound(&media("charlie.mp4"), Format::Mp3, vec![1], 0.05, 128.0, "MP3");
+        sound(&media("formats/opus.mkv"), Format::Mp3, vec![0], 0.0, 192.0, "MP3");
     }
 }

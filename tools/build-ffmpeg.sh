@@ -94,6 +94,17 @@ meson setup dav1d/bw dav1d --cross-file /opt/src/cross.txt --prefix="$P" --libdi
   --buildtype=release --default-library=static -Denable_tools=false -Denable_tests=false >/dev/null
 ninja -C dav1d/bw >/dev/null && ninja -C dav1d/bw install >/dev/null
 
+step LAME
+if [ ! -d lame ]; then
+  curl -fsSL -o lame.tar.gz "https://downloads.sourceforge.net/project/lame/lame/$LAME_VERSION/lame-$LAME_VERSION.tar.gz"
+  echo "$LAME_SHA256  lame.tar.gz" | sha256sum -c - >/dev/null
+  mkdir lame && tar -xzf lame.tar.gz -C lame --strip-components=1
+fi
+cd lame
+./configure --host=$H --prefix="$P" --enable-static --disable-shared --disable-frontend --disable-decoder --disable-gtktest >/dev/null
+make -j"$J" >/dev/null && make install >/dev/null
+cd ..
+
 step ffmpeg
 clone FFmpeg/FFmpeg ffmpeg "$FFMPEG_VERSION"
 cd ffmpeg
