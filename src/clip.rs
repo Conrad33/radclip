@@ -29,19 +29,34 @@ pub enum Format {
     Mp3,
 }
 
+/// A video clip's file type. Kept in settings by its lowercase name.
+#[derive(Serialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Container {
+    #[default]
+    Mp4,
+    Mkv,
+}
+
 impl Format {
+    /// A video clip, in MP4 or MKV.
+    pub fn is_video(self) -> bool {
+        matches!(self, Format::H264 | Format::Hevc | Format::Av1)
+    }
+
     /// A clip of the sound alone.
     pub fn is_audio(self) -> bool {
         matches!(self, Format::M4a | Format::Mp3)
     }
 
-    /// The clip's file extension.
-    pub fn ext(self) -> &'static str {
-        match self {
-            Format::Gif => "gif",
-            Format::M4a => "m4a",
-            Format::Mp3 => "mp3",
-            Format::H264 | Format::Hevc | Format::Av1 => "mp4",
+    /// The clip's file extension, in `file` for a video.
+    pub fn ext(self, file: Container) -> &'static str {
+        match (self, file) {
+            (Format::Gif, _) => "gif",
+            (Format::M4a, _) => "m4a",
+            (Format::Mp3, _) => "mp3",
+            (_, Container::Mp4) => "mp4",
+            (_, Container::Mkv) => "mkv",
         }
     }
 }
@@ -87,6 +102,8 @@ pub struct ClipOpts {
     pub end: f64,
     pub max_mb: f64,
     pub format: Format,
+    /// a video's file type
+    pub container: Container,
     /// Output height; None keeps the source height.
     pub height: Option<u32>,
     /// Output frame rate; None keeps the source rate.
@@ -295,7 +312,7 @@ impl ClipState {
         let _ = std::fs::remove_dir_all(&work);
         std::fs::create_dir_all(&work).map_err(|e| format!("Couldn't make the export folder: {e}"))?;
         *self.bar.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Bar::default();
-        let ext = o.format.ext();
+        let ext = o.format.ext(o.container);
         let part = work.join(format!("clip.{ext}"));
 
         let result = if o.format == Format::Gif {
@@ -491,16 +508,18 @@ fn input_args(o: &ClipOpts, dur: f64, with_audio: bool) -> Vec<String> {
     a
 }
 
-/// Everything after the video encoder: the HEVC tag Apple's players need, the audio and the MP4 file.
+/// Everything after the video encoder: the HEVC tag Apple's players need in an MP4, the audio and the
+/// MP4 or MKV file.
 fn output_args(o: &ClipOpts, part: &Path) -> Vec<String> {
     let mut a = vec![];
-    if o.format == Format::Hevc {
+    let mp4 = o.container == Container::Mp4;
+    if o.format == Format::Hevc && mp4 {
         a.extend(sv(&["-tag:v", "hvc1"]));
     }
     if !o.audio.is_empty() {
         a.extend(sv(&["-c:a", "aac", "-b:a", &format!("{}k", o.audio_kbps.round() as u64)]));
     }
-    a.extend(sv(&["-movflags", "+faststart", "-f", "mp4"]));
+    a.extend(if mp4 { sv(&["-movflags", "+faststart", "-f", "mp4"]) } else { sv(&["-f", "matroska"]) });
     a.push(part.to_string_lossy().into_owned());
     a
 }
@@ -673,6 +692,7 @@ mod tests {
             end: 30.0,
             max_mb: 10.0,
             format: Format::H264,
+            container: Container::Mp4,
             height: None,
             fps: None,
             audio: vec![0],
@@ -763,6 +783,8 @@ mod tests {
         assert_eq!(a, "-tag:v hvc1 -c:a aac -b:a 96k -movflags +faststart -f mp4 out.mp4.part");
         let a = joined(&output_args(&ClipOpts { audio: vec![], ..opts() }, part));
         assert_eq!(a, "-movflags +faststart -f mp4 out.mp4.part");
+        let a = joined(&output_args(&ClipOpts { format: Format::Hevc, container: Container::Mkv, ..opts() }, part));
+        assert_eq!(a, "-c:a aac -b:a 128k -f matroska out.mp4.part");
     }
 
     #[test]
@@ -773,7 +795,16 @@ mod tests {
         let a = joined(&audio_args(&ClipOpts { format: Format::Mp3, audio: vec![0, 1], audio_kbps: 128.0, ..opts() }, 20.0, part));
         assert!(a.contains("amix=inputs=2:normalize=0:dropout_transition=0[aout] -map [aout] -c:a libmp3lame -b:a 128k -f mp3"), "{a}");
         assert!(!a.contains("0:v"), "{a}");
-        assert_eq!([Format::M4a.ext(), Format::Mp3.ext(), Format::Hevc.ext()], ["m4a", "mp3", "mp4"]);
+        let ext = |f: Format, c| f.ext(c);
+        assert_eq!(
+            [
+                ext(Format::M4a, Container::Mkv),
+                ext(Format::Mp3, Container::Mp4),
+                ext(Format::Hevc, Container::Mp4),
+                ext(Format::Av1, Container::Mkv)
+            ],
+            ["m4a", "mp3", "mp4", "mkv"]
+        );
     }
 
     #[test]
@@ -933,6 +964,11 @@ mod exports {
 
     /// Two seconds of `name` in `format` at 240 px high, under `max_mb` (0 for no limit).
     fn export(name: &str, format: Format, audio: Vec<u32>, max_mb: f64) -> (ClipDone, f64) {
+        export_to(name, format, Container::Mp4, audio, max_mb)
+    }
+
+    /// The same, in `container`.
+    fn export_to(name: &str, format: Format, container: Container, audio: Vec<u32>, max_mb: f64) -> (ClipDone, f64) {
         let _turn = ONE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let o = ClipOpts {
             path: media(name),
@@ -940,6 +976,7 @@ mod exports {
             end: 2.5,
             max_mb,
             format,
+            container,
             height: Some(240),
             fps: Some(15.0),
             audio,
@@ -1000,6 +1037,14 @@ mod exports {
 
     #[test]
     #[ignore = "runs ffmpeg.exe"]
+    fn export_hevc_to_mkv() {
+        let (d, p) = export_to("charlie.mp4", Format::Hevc, Container::Mkv, vec![0], 0.2);
+        assert!(d.path.ends_with("_clip.mkv"), "{}", d.path);
+        check(&d, p, "H.265 (HEVC)", 1, 0.2);
+    }
+
+    #[test]
+    #[ignore = "runs ffmpeg.exe"]
     fn export_av1_from_matroska() {
         let (d, p) = export("steps.mkv", Format::Av1, vec![0], 0.2);
         check(&d, p, "AV1", 1, 0.2);
@@ -1050,6 +1095,7 @@ mod exports {
             end: 1.7,
             max_mb,
             format,
+            container: Container::Mp4,
             height: None,
             fps: None,
             audio,
@@ -1059,7 +1105,7 @@ mod exports {
         };
         let progress: OnProgress = Arc::new(|_| {});
         let done = ClipState::default().export(&progress, o).unwrap_or_else(|e| panic!("{path} {format:?}: {e}"));
-        assert!(done.path.ends_with(&format!("_clip.{}", format.ext())), "{}", done.path);
+        assert!(done.path.ends_with(&format!("_clip.{}", format.ext(Container::Mp4))), "{}", done.path);
         if max_mb > 0.0 {
             assert!(done.size <= (max_mb * 1e6) as u64, "{path}: {} bytes, over {max_mb} MB", done.size);
         }

@@ -50,7 +50,9 @@ fn until(h: &mut Harness<'_, App>, what: &str, done: impl Fn(&App) -> bool) {
 
 /// What a 180p H.264 export of 2 s with no max size was made at.
 fn made() -> crate::app::Made {
-    crate::app::Made { fmt: Format::H264, shape: "180p · 30 fps".into(), len: 2.0, limit: 0.0 }
+    crate::app::Made {
+        fmt: Format::H264, what: "H.264 · MP4 · 180p · 30 fps".into(), shape: "180p · 30 fps".into(), len: 2.0, limit: 0.0
+    }
 }
 
 /// A video, open and showing.
@@ -87,10 +89,13 @@ fn an_audio_file_clips_its_sound() {
     h.state_mut().enc = Some(crate::encoders::Encoders { ffmpeg: true, ..Default::default() });
     h.run_steps(2);
     assert_eq!(h.state().fmt(), Format::M4a);
-    for video_only in ["GIF", "H.264", "Audio"] {
+    // no Format row: its clips are only ever sound
+    for video_only in ["Video", "GIF", "Audio"] {
         assert!(h.query_by_role_and_label(Role::RadioButton, video_only).is_none(), "{video_only}");
     }
-    assert!(h.query_by_label_contains("Quality").is_none());
+    h.get_by_label("Output: Auto").click();
+    h.run_steps(2);
+    assert!(h.query_by_role_and_label(Role::RadioButton, "H.264").is_none());
     h.get_by_role_and_label(Role::RadioButton, "MP3").click();
     h.run_steps(2);
     assert_eq!(h.state().fmt(), Format::Mp3);
@@ -163,6 +168,9 @@ fn the_clip_panel_opens_and_changes_format() {
     h.get_by_role_and_label(Role::RadioButton, "GIF").click();
     h.run_steps(2);
     assert_eq!(h.state().fmt(), Format::Gif);
+    h.get_by_role_and_label(Role::RadioButton, "Video").click();
+    h.run_steps(2);
+    assert!(h.state().fmt().is_video());
     // a video with no sound has no Audio
     assert!(h.query_by_role_and_label(Role::RadioButton, "Audio").is_none());
     // a second press of the button closes it
@@ -179,18 +187,24 @@ fn a_videos_sound_clips_alone() {
     h.run_steps(2);
     until(&mut h, "the encoders", |a| a.enc.is_some());
     h.state_mut().enc = Some(crate::encoders::Encoders { ffmpeg: true, ..Default::default() });
+    h.state_mut().set_format(Format::H264);
     h.get_by_role_and_label(Role::RadioButton, "Audio").click();
     h.run_steps(2);
     assert_eq!(h.state().fmt(), Format::M4a);
-    assert!(h.query_by_label_contains("Quality").is_none());
+    // the Output box says what it makes, and open, picks M4A or MP3: no resolution or frame rate
+    h.get_by_label_contains("AAC · M4A · 192 kbps");
+    h.get_by_label("Output: Auto").click();
+    h.run_steps(2);
+    assert!(h.query_by_role_and_label(Role::RadioButton, "Codec").is_none() && h.query_by_label("Resolution").is_none());
     h.get_by_role_and_label(Role::RadioButton, "MP3").click();
     h.run_steps(2);
     assert_eq!(h.state().fmt(), Format::Mp3);
     assert!(h.state().can_export());
-    h.get_by_role_and_label(Role::RadioButton, "H.264").click();
+    // back to Video: the codec it had, with the box closed
+    h.get_by_role_and_label(Role::RadioButton, "Video").click();
     h.run_steps(2);
     assert_eq!(h.state().fmt(), Format::H264);
-    h.get_by_label("Quality: Auto");
+    h.get_by_label("Output: Auto");
 }
 
 #[test]
@@ -352,7 +366,7 @@ fn the_clip_panel_picks_a_frame_rate_and_a_resolution() {
     until(&mut h, "the encoders", |a| a.enc.is_some());
     h.state_mut().enc = Some(crate::encoders::Encoders { ffmpeg: true, ..Default::default() });
     h.run_steps(2);
-    h.get_by_role_and_label(Role::RadioButton, "H.264").click();
+    h.state_mut().set_format(Format::H264);
     h.run_steps(2);
     // Auto, with the frame rate and resolution rows only under Custom
     assert!(h.query_by_role_and_label(Role::RadioButton, "30 fps").is_none());
@@ -361,7 +375,7 @@ fn the_clip_panel_picks_a_frame_rate_and_a_resolution() {
     h.state_mut().mb_changed();
     h.run_steps(2);
     let tip = "Automatically sets the quality for this clip";
-    let r = h.get_by_label("Quality: Auto").rect();
+    let r = h.get_by_label("Output: Auto").rect();
     h.event(egui::Event::PointerMoved(egui::pos2(r.center().x, r.center().y)));
     h.run_steps(2);
     assert!(h.query_by_label_contains(tip).is_none());
@@ -373,7 +387,7 @@ fn the_clip_panel_picks_a_frame_rate_and_a_resolution() {
     h.state_mut().mb_changed();
     h.run_steps(2);
     let auto = h.state().plan();
-    h.get_by_label("Quality: Auto").click();
+    h.get_by_label("Output: Auto").click();
     h.run_steps(2);
     // Custom starts from what Auto picked
     assert_eq!((h.state().clip.res, h.state().clip.fps), (Some(auto.h), Some(auto.f)));
@@ -383,13 +397,31 @@ fn the_clip_panel_picks_a_frame_rate_and_a_resolution() {
     h.run_steps(2);
     assert_eq!((h.state().clip.res, h.state().clip.fps), (Some(360), Some(30.0)));
     assert_eq!((h.state().plan().h, h.state().plan().f), (360, 30.0));
-    // closing it goes back to Auto
-    h.get_by_label("Quality: Custom").click();
+    // the codec and file type are picked there too
+    h.get_by_role_and_label(Role::RadioButton, "HEVC").click();
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::RadioButton, "MKV").click();
+    h.run_steps(2);
+    assert_eq!((h.state().fmt(), h.state().container()), (Format::Hevc, crate::clip::Container::Mkv));
+    assert_eq!(h.state().clip.res, Some(360));
+    // closing it goes back to Auto, and the box says what it will make
+    h.get_by_label("Output: Custom").click();
     h.run_steps(2);
     assert_eq!((h.state().clip.res, h.state().clip.fps), (None, None));
+    assert_eq!((h.state().fmt(), h.state().container()), (Format::Hevc, crate::clip::Container::Mkv));
+    // a click anywhere on the box opens it, the text too
+    let at = h.get_by_label_contains("HEVC · MKV · ").rect().center();
+    h.event(egui::Event::PointerMoved(at));
+    h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
+    h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
+    h.run_steps(2);
+    assert!(h.state().clip.more);
+    h.get_by_label("Output: Custom").click();
+    h.run_steps(2);
+    h.state_mut().set_container(crate::clip::Container::Mp4);
     // a GIF starts on Auto, and its Custom picks only the frame rate: each shows the height it gets,
     // the largest that fits
-    h.get_by_label("Quality: Auto").click();
+    h.get_by_label("Output: Auto").click();
     h.run_steps(2);
     h.get_by_role_and_label(Role::RadioButton, "GIF").click();
     h.run_steps(2);
@@ -397,7 +429,7 @@ fn the_clip_panel_picks_a_frame_rate_and_a_resolution() {
     h.state_mut().mb = "0.5".into();
     h.state_mut().mb_changed();
     until(&mut h, "the test GIF", |a| !a.gif_measuring());
-    h.get_by_label("Quality: Auto").click();
+    h.get_by_label("Output: Auto").click();
     h.run_steps(2);
     assert!(h.query_by_role_and_label(Role::RadioButton, "360p").is_none());
     let ten = lc::plan(&lc::PlanIn { fps: Some(10.0), ..h.state().plan_in() }).h;
@@ -443,7 +475,7 @@ fn a_max_size_too_small_says_what_would_be_enough() {
     h.run_steps(2);
     until(&mut h, "the encoders", |a| a.enc.is_some());
     h.state_mut().enc = Some(crate::encoders::Encoders { ffmpeg: true, ..Default::default() });
-    h.get_by_role_and_label(Role::RadioButton, "H.264").click();
+    h.state_mut().set_format(Format::H264);
     h.run_steps(2);
     assert!(h.query_by_label("Low quality").is_none());
     h.state_mut().mb = "0.01".into();
@@ -464,7 +496,7 @@ fn the_speaker_in_the_clip_panel_picks_the_audio_tracks() {
     h.run_steps(2);
     until(&mut h, "the encoders", |a| a.enc.is_some());
     h.state_mut().enc = Some(crate::encoders::Encoders { ffmpeg: true, ..Default::default() });
-    h.get_by_role_and_label(Role::RadioButton, "H.264").click();
+    h.state_mut().set_format(Format::H264);
     h.run_steps(2);
     let had = h.state().clip_tracks();
     h.get_by_label_contains("Audio:").click();

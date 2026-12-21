@@ -2,7 +2,7 @@
 //! what it asks of Windows.
 
 use crate::about::BuildInfo;
-use crate::clip::{ClipDone, ClipState, Format};
+use crate::clip::{ClipDone, ClipState, Container, Format};
 use crate::encoders::Encoders;
 use crate::engine::{Engine, Media, Now};
 use crate::logic::{audio as la, clip as lc, format as lf, frames as lfr, player as lp, playlist as pl, range as lr};
@@ -89,6 +89,8 @@ pub struct Snack {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Made {
     pub fmt: Format,
+    /// "AV1 · MP4 · 720p · 60 fps", while it's exported
+    pub what: String,
     /// "720p · 60 fps", or a sound clip's "192 kbps"
     pub shape: String,
     /// length, seconds
@@ -119,6 +121,8 @@ pub struct ClipUi {
     /// the same still's pixels, for the picture under the pointer while it's dragged out
     pub still_px: Option<Pixels>,
     pub copied: Option<Instant>,
+    /// the Output box is open: Custom for a video or GIF, or a sound clip's file types
+    pub more: bool,
     /// resolution and rate picks under Custom (a GIF's only the rate); both None for Auto
     pub res: Option<u32>,
     pub fps: Option<f64>,
@@ -1015,12 +1019,26 @@ impl App {
             return self.sound_fmt();
         }
         match self.set.get("clipFormat", String::new()).as_str() {
-            "h264" => Format::H264,
-            "hevc" => Format::Hevc,
             "gif" => Format::Gif,
             "m4a" | "mp3" if self.n_tracks() > 0 => self.sound_fmt(),
+            _ => self.video_fmt(),
+        }
+    }
+
+    /// The codec of a video clip: the one picked last (before there was a sound clip, `clipFormat`
+    /// held it), AV1 at first.
+    pub fn video_fmt(&self) -> Format {
+        let s = self.set.get("clipVideo", self.set.get("clipFormat", String::new()));
+        match s.as_str() {
+            "h264" => Format::H264,
+            "hevc" => Format::Hevc,
             _ => Format::Av1,
         }
+    }
+
+    /// A video clip's file type.
+    pub fn container(&self) -> Container {
+        if self.set.get("clipFile", String::new()) == "mkv" { Container::Mkv } else { Container::Mp4 }
     }
 
     /// The format of a clip of the sound alone.
@@ -1066,6 +1084,7 @@ impl App {
     pub fn plan_in(&self) -> lc::PlanIn {
         lc::PlanIn {
             fmt: self.fmt(),
+            file: self.container(),
             src: self.source(),
             len: self.clip.e - self.clip.s,
             mb: lc::parse_mb(&self.mb),
@@ -1156,7 +1175,8 @@ impl App {
         }
         self.reqs.push(Req::Still);
         let shape = lc::shape_text(p.fmt, p.h, p.f, p.audio_kbps);
-        self.clip.meta = Some(Made { fmt: p.fmt, shape, len: self.clip.e - self.clip.s, limit: p.mb * 1e6 });
+        let what = lc::what_text(p.fmt, p.file, &shape);
+        self.clip.meta = Some(Made { fmt: p.fmt, what, shape, len: self.clip.e - self.clip.s, limit: p.mb * 1e6 });
         (self.clip.busy, self.clip.pct) = (true, 0.0);
         self.clip.err.clear();
         let (tx, wake) = (self.tx.clone(), self.wake.clone());

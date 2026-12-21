@@ -1604,7 +1604,7 @@ mod tests {
         shoot(&mut app, &mut u, "clip-audio", &|a| !a.engine.seeking() && info(a) && a.enc.is_some());
         app.set_format(was);
 
-        // an audio file's clips are sound only: M4A or MP3, from half a second to a second and a half
+        // an audio file's clips are sound only, M4A or MP3, here from half a second to a second and a half
         app.open_path(&std::path::Path::new(&media).join("formats").join("mp3.mp3").to_string_lossy());
         until(&mut app, "the audio file", |a| a.ready() && a.starting.is_none());
         app.set_playing(false);
@@ -1614,6 +1614,8 @@ mod tests {
             app.act(keys::Action::ClipSet(edge), false);
         }
         app.set_format(crate::clip::Format::M4a);
+        // the Output box open, with the file types
+        app.set_custom(true);
         shoot(&mut app, &mut u, "clip-audio-file", &|a| !a.engine.seeking() && a.enc.is_some() && a.open == Open::Clip);
     }
 

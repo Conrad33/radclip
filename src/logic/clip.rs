@@ -22,7 +22,7 @@
 //! A sound clip (M4A or MP3, from an audio file or a video's sound alone) is 192 kbps, or with a max
 //! size the highest standard bitrate that fits, down to 32 kbps (`sound_kbps`).
 
-use crate::clip::{ClipOpts, Format};
+use crate::clip::{ClipOpts, Container, Format};
 use crate::encoders::{CpuReason, Encoders, FormatEnc};
 use crate::logic::format::{dir_of, fmt3, fps_str as fmt_fps, mb_str, stem, thousands};
 use crate::logic::frames::STD_FPS;
@@ -245,6 +245,8 @@ pub struct Source {
 #[derive(Clone, Debug)]
 pub struct PlanIn {
     pub fmt: Format,
+    /// a video's file type
+    pub file: Container,
     pub src: Source,
     /// clip length, seconds
     pub len: f64,
@@ -264,6 +266,7 @@ pub struct PlanIn {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Plan {
     pub fmt: Format,
+    pub file: Container,
     pub h: u32,
     pub f: f64,
     /// estimated size, bytes
@@ -376,7 +379,19 @@ pub fn plan(i: &PlanIn) -> Plan {
     if i.fmt.is_audio() {
         let k = sound_kbps(mb, dur);
         let est = k * 1000.0 / 8.0 * dur * 1.01;
-        return Plan { fmt: i.fmt, h: 0, f: 0.0, est, mb, low: None, audio: i.audio.clone(), audio_kbps: k, shrink: false, cap: None };
+        return Plan {
+            fmt: i.fmt,
+            file: i.file,
+            h: 0,
+            f: 0.0,
+            est,
+            mb,
+            low: None,
+            audio: i.audio.clone(),
+            audio_kbps: k,
+            shrink: false,
+            cap: None,
+        };
     }
     let aud = if i.audio.is_empty() { 0.0 } else { AUDIO_K };
     let rec = recommended(i.fmt == Format::H264);
@@ -387,8 +402,19 @@ pub fn plan(i: &PlanIn) -> Plan {
         let vk = i.src_kbps?;
         Some((vk * live(rec, f64::from(h), f) / live(src_rec, src_h, src_f) * 1.15).max(300.0))
     };
-    let out =
-        |h, f, est, low, cap| Plan { fmt: i.fmt, h, f, est, mb, low, audio: i.audio.clone(), audio_kbps: AUDIO_K, shrink: false, cap };
+    let out = |h, f, est, low, cap| Plan {
+        fmt: i.fmt,
+        file: i.file,
+        h,
+        f,
+        est,
+        mb,
+        low,
+        audio: i.audio.clone(),
+        audio_kbps: AUDIO_K,
+        shrink: false,
+        cap,
+    };
     if no_limit {
         // full resolution and frame rate (or your picks) at about the recording's own bitrate, or
         // YouTube's recommended one when the file doesn't say
@@ -469,6 +495,7 @@ fn plan_gif(i: &PlanIn, dur: f64, mb: f64) -> Plan {
     let est = gif_bytes(i, h, f) * dur / i.len.max(0.05);
     Plan {
         fmt: i.fmt,
+        file: i.file,
         h,
         f,
         est: if mb > 0.0 && auto { est.min(mb * 1e6) } else { est },
@@ -508,6 +535,7 @@ pub fn export_opts(path: &str, (s, e): (f64, f64), src: &Source, p: &Plan) -> Cl
         end: e,
         max_mb: if gif && !p.shrink { 0.0 } else { p.mb },
         format: p.fmt,
+        container: p.file,
         height: (gif || (!sound && p.h < src.h)).then_some(p.h),
         fps: (gif || (!sound && (p.f - src.fps).abs() > 0.01)).then_some(p.f),
         audio: p.audio.iter().map(|i| *i as u32).collect(),
@@ -533,6 +561,31 @@ pub fn nearest(opts: &[f64], val: f64) -> usize {
 /// What a clip is made at, under its name: "720p · 60 fps", or a sound clip's "192 kbps".
 pub fn shape_text(fmt: Format, h: u32, f: f64, kbps: f64) -> String {
     if fmt.is_audio() { format!("{} kbps", kbps.round()) } else { format!("{h}p · {} fps", fmt_fps(f)) }
+}
+
+/// A video file type's name.
+pub fn file_name(c: Container) -> &'static str {
+    match c {
+        Container::Mp4 => "MP4",
+        Container::Mkv => "MKV",
+    }
+}
+
+/// What the Output box shows it will make, before what Auto picked: a video's codec and file type
+/// ("AV1 · MP4"), or a sound clip's ("AAC · M4A", "MP3"). Empty for a GIF, which the Format row names.
+pub fn output_text(fmt: Format, file: Container) -> String {
+    match fmt {
+        Format::Gif => String::new(),
+        Format::M4a => "AAC · M4A".into(),
+        Format::Mp3 => "MP3".into(),
+        _ => format!("{} · {}", name(fmt), file_name(file)),
+    }
+}
+
+/// The whole of what an export makes: "AV1 · MP4 · 720p · 60 fps", "GIF · 480p · 25 fps".
+pub fn what_text(fmt: Format, file: Container, shape: &str) -> String {
+    let out = output_text(fmt, file);
+    if out.is_empty() { format!("{} · {shape}", name(fmt)) } else { format!("{out} · {shape}") }
 }
 
 /// A clip's length: tenths of a second under a minute (9.6 s), else 1:05.3.
@@ -673,6 +726,7 @@ mod tests {
     fn base() -> PlanIn {
         PlanIn {
             fmt: Format::H264,
+            file: Container::Mp4,
             src: Source { w: 1920, h: 1080, fps: 60.0, codec: "H.264 (AVC)".into() },
             len: 30.0,
             mb: 0.0,
@@ -876,6 +930,11 @@ mod tests {
         assert_eq!(enc_info(Some(&Encoders { ffmpeg: true, ..Default::default() }), Format::M4a), None);
         assert_eq!(shape_text(Format::M4a, 0, 0., 192.), "192 kbps");
         assert_eq!(shape_text(Format::H264, 720, 60., 128.), "720p · 60 fps");
+        assert_eq!(output_text(Format::Hevc, Container::Mkv), "HEVC · MKV");
+        assert_eq!([output_text(Format::M4a, Container::Mkv), output_text(Format::Mp3, Container::Mp4)], ["AAC · M4A", "MP3"]);
+        assert_eq!(output_text(Format::Gif, Container::Mp4), "");
+        assert_eq!(what_text(Format::Gif, Container::Mp4, "480p · 25 fps"), "GIF · 480p · 25 fps");
+        assert_eq!(what_text(Format::Av1, Container::Mkv, "720p · 60 fps"), "AV1 · MKV · 720p · 60 fps");
     }
 
     #[test]

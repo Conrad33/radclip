@@ -10,7 +10,7 @@ FF_COMPONENTS=(
   --enable-ffnvcodec --enable-nvenc --enable-amf
   --enable-decoder=h264,hevc,libdav1d,vp8,vp9,mpeg4,prores,mjpeg,aac,aac_latm,opus,mp3,ac3,eac3,flac,alac,vorbis,wmav1,wmav2,wmapro,pcm_u8,pcm_s16le,pcm_s16be,pcm_s24le,pcm_s24be,pcm_s32le,pcm_s32be,pcm_f32le,pcm_f32be,pcm_f64le
   --enable-demuxer=mov,matroska,avi,mpegts,flv,ogg,wav,mp3,aac,flac,asf,aiff,lavfi
-  --enable-muxer=mp4,mov,ipod,mp3,gif,image2,null,framecrc
+  --enable-muxer=mp4,mov,ipod,matroska,mp3,gif,image2,null,framecrc
   --enable-encoder=libx264,libx265,libsvtav1,h264_nvenc,hevc_nvenc,av1_nvenc,h264_amf,hevc_amf,av1_amf,aac,libmp3lame,gif,mjpeg,wrapped_avframe
   --enable-parser=h264,hevc,av1,vp8,vp9,mpeg4video,aac,aac_latm,opus,mpegaudio,ac3,flac,vorbis
   --enable-bsfs

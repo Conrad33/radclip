@@ -2,7 +2,7 @@
 //! the seek bar.
 
 use crate::app::*;
-use crate::clip::Format;
+use crate::clip::{Container, Format};
 use crate::logic::keys::Action;
 use crate::logic::{audio as la, clip as lc, format as lf, player as lp, playlist as pl, range as lr};
 use crate::picture::load_image;
@@ -42,26 +42,42 @@ impl App {
         self.drop_unfit_size();
     }
 
-    /// Picks the clip's format. A sound format picked for an audio file is kept for audio files only.
+    /// Picks the clip's format: a video codec, GIF, or a sound clip's file type. Each kind keeps its
+    /// own pick, and a sound format picked for an audio file is kept for audio files only.
     pub fn set_format(&mut self, now: Format) {
         let was = self.fmt();
         if now.is_audio() {
             self.keep("clipSound", now);
         }
+        if now.is_video() {
+            self.keep("clipVideo", now);
+        }
         if !now.is_audio() || !self.audio_only() {
             self.keep("clipFormat", now);
         }
-        if (was == Format::Gif) != (now == Format::Gif) {
-            // GIF and video sizes and frame rates differ, so they go back to their defaults
-            (self.clip.res, self.clip.fps) = (None, None);
+        let kind = |f: Format| (f.is_video(), f.is_audio());
+        if kind(was) != kind(now) {
+            // another kind of clip: sizes and frame rates differ, so the Output box goes back to Auto
+            (self.clip.res, self.clip.fps, self.clip.more) = (None, None, false);
         }
         self.clip.err.clear();
         self.audio_apply();
     }
 
-    /// Opens Custom, starting from what Auto picked, or closes it back to Auto. A GIF's Custom picks only
-    /// the frame rate: its height is the largest that fits.
+    /// A video clip's file type.
+    pub fn set_container(&mut self, c: Container) {
+        self.keep("clipFile", c);
+        self.back_to_form();
+    }
+
+    /// Opens the Output box or closes it. For a video or GIF that's Custom, starting from what Auto
+    /// picked, or back to Auto; the codec and file type picked in it stay. A GIF's Custom picks only
+    /// the frame rate: its height is the largest that fits. A sound clip's has only its file type.
     pub fn set_custom(&mut self, on: bool) {
+        self.clip.more = on;
+        if self.fmt().is_audio() {
+            return self.back_to_form();
+        }
         if on && self.fmt() == Format::Gif {
             self.clip.fps = Some(self.plan().f);
         } else if on {

@@ -1,13 +1,13 @@
-//! The clip panel: the range's length, the audio tracks, format, quality (Auto, or a resolution and
-//! frame rate under Custom), max size, and exporting. A clip of the sound alone (an audio file's, or
-//! a video's under Audio) picks M4A or MP3 instead of a quality.
+//! The clip panel: the range's length, the audio tracks, what kind of clip (video, GIF, or the sound
+//! alone), the Output box (Auto, or the codec, file type, resolution, and frame rate under Custom),
+//! max size, and exporting. An audio file's clips are sound only: M4A or MP3.
 
 use super::bar::cover;
 use super::icons;
 use super::style::*;
 use super::widgets::*;
 use crate::app::{App, Open};
-use crate::clip::Format;
+use crate::clip::{Container, Format};
 use crate::logic::{audio as la, clip as lc, format as lf};
 use egui::{Id, Rect, Role, Sense, Ui, WidgetInfo, pos2, vec2};
 
@@ -28,7 +28,7 @@ pub fn draw(ui: &mut Ui, app: &mut App) {
     } else if done {
         20.0 + 14.0 + 70.0 + 10.0 + 36.0 + if over > 0.0 { 26.0 } else { 0.0 }
     } else {
-        20.0 + 10.0 + 50.0 + middle_h(app, no_ff) + if has_err { 76.0 } else { 0.0 } + 40.0
+        20.0 + 10.0 + middle_h(app, no_ff) + if has_err { 76.0 } else { 0.0 } + 40.0
     };
     let ph = (body + 28.0f32).min(most);
     let r = rect(w - 14.0 - pw, h - 112.0 - ph, pw, ph);
@@ -74,36 +74,25 @@ fn audio_labels(app: &App) -> Vec<String> {
 fn form(ui: &mut Ui, app: &mut App, x: f32, mut y: f32, iw: f32, has_err: bool, no_ff: bool) {
     let p = ui.painter().clone();
     let (cx, cw) = (x + LABEL, iw - LABEL);
-    let sound = app.fmt().is_audio();
-    if app.audio_only() {
-        sound_row(ui, app, "Format", x, y, cw);
-    } else {
+    let fmt = app.fmt();
+    // an audio file's clips are only ever sound, so it has no Format row
+    if !app.audio_only() {
         left(&p, "Format", rect(x, y, LABEL, 40.0), bold(13.0), SOFT);
-        let mut f = vec![
-            (Format::Av1, "Best quality · Least compatible"),
-            (Format::H264, "Most compatible · Lower quality"),
-            (Format::Hevc, "Better quality · Less compatible"),
-            (Format::Gif, "Plays anywhere · No sound"),
-        ];
+        let mut f = vec![(app.video_fmt(), "Video", "Picture and sound"), (Format::Gif, "GIF", "Plays anywhere · No sound")];
         // a video with no sound has no sound to clip
         if app.n_tracks() > 0 {
-            f.push((app.sound_fmt(), "Sound only · No picture"));
+            f.push((app.sound_fmt(), "Audio", "Sound only · No picture"));
         }
-        let on = if sound { 4 } else { f.iter().position(|x| x.0 == app.fmt()).unwrap_or(0) };
-        let items: Vec<(String, &str)> =
-            f.iter().map(|(f, t)| (if f.is_audio() { "Audio".to_string() } else { lc::name(*f).to_string() }, *t)).collect();
+        let on = if fmt.is_audio() { 2 } else { usize::from(fmt == Format::Gif) };
+        let items: Vec<(String, &str)> = f.iter().map(|(_, n, t)| ((*n).to_string(), *t)).collect();
         if let Some(i) = segments(ui, rect(cx, y, cw, 40.0), &items, on) {
             app.set_format(f[i].0);
         }
-        if sound {
-            y += 50.0;
-            sound_row(ui, app, "File type", x, y, cw);
-        }
+        y += 50.0;
     }
-    y += 50.0;
     let plan = app.plan();
-    if !no_ff && !sound {
-        y += quality(ui, app, x, y, cw, &plan) + 10.0;
+    if !no_ff {
+        y += output(ui, app, x, y, cw, &plan) + 10.0;
     }
     if has_err {
         let b = rect(x, y, iw, 66.0);
@@ -136,60 +125,53 @@ fn form(ui: &mut Ui, app: &mut App, x: f32, mut y: f32, iw: f32, has_err: bool, 
     }
 }
 
-/// A sound clip's formats, under `label`. The bitrate is worked out from the max size, so there's no
-/// quality to pick.
-fn sound_row(ui: &mut Ui, app: &mut App, label: &str, x: f32, y: f32, cw: f32) {
-    left(ui.painter(), label, rect(x, y, LABEL, 40.0), bold(13.0), SOFT);
-    let f = [(Format::M4a, "Good quality · Very compatible"), (Format::Mp3, "Plays anywhere · Lower quality")];
-    let on = f.iter().position(|x| x.0 == app.sound_fmt()).unwrap_or(0);
-    let items: Vec<(String, &str)> = f.iter().map(|(f, t)| (lc::name(*f).to_string(), *t)).collect();
-    if let Some(i) = segments(ui, rect(x + LABEL, y, cw, 40.0), &items, on) {
-        app.set_format(f[i].0);
-    }
-}
-
-/// What goes between the format and the max size: the quality box, a video's row of sound formats
-/// under Audio, or nothing for an audio file.
+/// What goes between the top line and the max size: the Format row (not for an audio file) and the
+/// Output box.
 fn middle_h(app: &App, no_ff: bool) -> f32 {
-    if app.fmt().is_audio() {
-        if app.audio_only() { 0.0 } else { 50.0 }
-    } else if no_ff {
-        0.0
-    } else {
-        quality_h(app) + 10.0
-    }
+    let format = if app.audio_only() { 0.0 } else { 50.0 };
+    format + if no_ff { 0.0 } else { output_h(app) + 10.0 }
 }
 
-/// The quality box: Auto, showing what it picked, with a tooltip of how it picks. Clicked, it opens
-/// Custom, with a resolution and a frame rate to pick; clicked again, it goes back to Auto.
-fn quality(ui: &mut Ui, app: &mut App, x: f32, y: f32, cw: f32, plan: &lc::Plan) -> f32 {
+/// The Output box: Auto, showing what it will make (codec, file type, and what Auto picked), with a
+/// tooltip of how Auto picks. Clicked, it opens: a video's codec, file type, resolution, and frame
+/// rate (Custom), a GIF's frame rate, or a sound clip's file type. Clicked again, it closes, and
+/// resolution and frame rate go back to Auto.
+fn output(ui: &mut Ui, app: &mut App, x: f32, y: f32, cw: f32, plan: &lc::Plan) -> f32 {
     let p = ui.painter().clone();
-    let custom = app.clip.fps.is_some();
-    let gif = plan.fmt == Format::Gif;
+    let open = app.clip.more;
+    let (gif, sound) = (plan.fmt == Format::Gif, plan.fmt.is_audio());
     let measuring = app.gif_measuring();
     let cx = x + LABEL;
-    let h = quality_h(app);
-    left(&p, "Quality", rect(x, y, LABEL, 40.0), bold(13.0), SOFT);
+    let h = output_h(app);
+    left(&p, "Output", rect(x, y, LABEL, 40.0), bold(13.0), SOFT);
     fill(&p, rect(cx, y, cw, h), 12.0, rgba(0xffffff14));
     let head = rect(cx, y, cw, 40.0);
-    let mode = if custom { "Custom" } else { "Auto" };
-    let resp = hit(ui, head, "quality", Role::Button, &format!("Quality: {mode}"), None);
+    // a sound clip's bitrate is always worked out from the max size
+    let mode = if open && !sound { "Custom" } else { "Auto" };
+    let resp = hit(ui, head, "output", Role::Button, &format!("Output: {mode}"), None);
     if resp.hovered() {
         fill(&p, head, 12.0, rgba(0xffffff0a));
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     focus_ring(&p, &resp);
     left(&p, mode, rect(cx + 12.0, y, 80.0, 40.0), bold(13.0), INK);
-    chevron(&p, pos2(head.max.x - 18.0, head.center().y), custom);
+    chevron(&p, pos2(head.max.x - 18.0, head.center().y), open);
+    let grey = rgba(0x9a9a9aff);
     if measuring {
         // a GIF's height isn't known until the test GIF is done
         let s = "Measuring";
         let tw = width(ui.ctx(), s, text(13.0));
-        right(&p, s, rect(cx, y, cw - 34.0, 40.0), text(13.0), rgba(0x9a9a9aff));
+        right(&p, s, rect(cx, y, cw - 34.0, 40.0), text(13.0), grey);
         spin(ui, pos2(head.max.x - 34.0 - tw - 12.0, head.center().y));
-    } else if !custom {
-        let s = format!("{}p · {} fps", plan.h, lf::fps_str(plan.f));
-        right(&p, &s, rect(cx, y, cw - 34.0, 40.0), text(13.0), rgba(0x9a9a9aff));
+    } else if !open || sound {
+        let shape = lc::shape_text(plan.fmt, plan.h, plan.f, plan.audio_kbps);
+        let out = lc::output_text(plan.fmt, plan.file);
+        let s = if out.is_empty() { shape } else { format!("{out} · {shape}") };
+        let tw = width(ui.ctx(), &s, text(13.0));
+        right(&p, &s, rect(cx, y, cw - 34.0, 40.0), text(13.0), grey);
+        // what it will make, for screen readers (the box's name says Auto or Custom)
+        let said = ui.interact(rect(head.max.x - 34.0 - tw, y + 10.0, tw, 20.0), Id::unique("output text"), Sense::hover());
+        said.widget_info(move || WidgetInfo::labeled(Role::Label, true, s.clone()));
         // only over the word Auto, so the tooltip doesn't cover the panel while you reach for the box
         let word = rect(cx + 12.0, y + 8.0, width(ui.ctx(), mode, bold(13.0)), 24.0).expand(4.0);
         let over = resp.hover_pos().is_some_and(|at| word.contains(at));
@@ -198,25 +180,63 @@ fn quality(ui: &mut Ui, app: &mut App, x: f32, y: f32, cw: f32, plan: &lc::Plan)
         }
     }
     if resp.clicked() {
-        app.set_custom(!custom);
+        app.set_custom(!open);
     }
-    if custom && gif {
+    if !open {
+        return h;
+    }
+    let row = |k: f32| rect(cx, y + 50.0 * k, cw, 40.0);
+    let label = |s: &str, k: f32| left(&p, s, rect(x, y + 50.0 * k, LABEL, 40.0), bold(13.0), SOFT);
+    if gif {
         left(&p, "Frame rate", rect(x, y + 54.0, LABEL, 44.0), bold(13.0), SOFT);
         gif_rates(ui, app, rect(cx, y + 50.0, cw, 52.0));
-    } else if custom {
-        left(&p, "Resolution", rect(x, y + 50.0, LABEL, 40.0), bold(13.0), SOFT);
-        left(&p, "Frame rate", rect(x, y + 100.0, LABEL, 40.0), bold(13.0), SOFT);
-        custom_rows(ui, app, rect(cx, y + 50.0, cw, 40.0), rect(cx, y + 100.0, cw, 40.0), plan);
+    } else if sound {
+        label("File type", 1.0);
+        let f = [(Format::M4a, "Good quality · Very compatible"), (Format::Mp3, "Plays anywhere · Lower quality")];
+        pick(ui, row(1.0), &f, plan.fmt, lc::name, App::set_format, app);
+    } else {
+        label("Codec", 1.0);
+        let f = [
+            (Format::Av1, "Best quality · Least compatible"),
+            (Format::H264, "Most compatible · Lower quality"),
+            (Format::Hevc, "Better quality · Less compatible"),
+        ];
+        pick(ui, row(1.0), &f, plan.fmt, lc::name, App::set_format, app);
+        label("File type", 2.0);
+        let f = [(Container::Mp4, "Plays almost anywhere"), (Container::Mkv, "Plays in fewer apps and websites")];
+        pick(ui, row(2.0), &f, plan.file, lc::file_name, App::set_container, app);
+        label("Resolution", 3.0);
+        label("Frame rate", 4.0);
+        custom_rows(ui, app, row(3.0), row(4.0), plan);
     }
     h
 }
 
-/// The quality box's height: Auto's one line, or Custom's rows under it.
-fn quality_h(app: &App) -> f32 {
-    match (app.clip.fps.is_some(), app.fmt() == Format::Gif) {
-        (false, _) => 40.0,
-        (true, true) => 102.0,
-        (true, false) => 140.0,
+/// One row of choices in the Output box, each with its tooltip, `on` lit.
+fn pick<T: Copy + PartialEq>(
+    ui: &mut Ui,
+    r: Rect,
+    f: &[(T, &str)],
+    on: T,
+    name: impl Fn(T) -> &'static str,
+    set: impl Fn(&mut App, T),
+    app: &mut App,
+) {
+    let at = f.iter().position(|x| x.0 == on).unwrap_or(0);
+    let items: Vec<(String, &str)> = f.iter().map(|(v, t)| (name(*v).to_string(), *t)).collect();
+    if let Some(i) = segments_bare(ui, r, &items, at, &[]) {
+        set(app, f[i].0);
+    }
+}
+
+/// The Output box's height: one line closed, or the rows under it open.
+fn output_h(app: &App) -> f32 {
+    let f = app.fmt();
+    match (app.clip.more, f == Format::Gif, f.is_audio()) {
+        (false, ..) => 40.0,
+        (true, true, _) => 102.0,
+        (true, _, true) => 90.0,
+        (true, ..) => 240.0,
     }
 }
 
@@ -465,7 +485,7 @@ fn exporting(ui: &mut Ui, app: &mut App, r: Rect) {
     let s = if pct > 0.0 { format!("Exporting · {pct:.0}%") } else { "Exporting".into() };
     left(&p, &s, rect(r.min.x, r.min.y + 14.0, r.width() - 90.0, 20.0), bold(13.0), INK);
     if let Some(m) = &app.clip.meta {
-        let mut s = format!("{} · {}", m.shape, lc::name(m.fmt));
+        let mut s = m.what.clone();
         let enc = lc::enc_info(app.enc.as_ref(), m.fmt);
         if enc.is_some() {
             s.push_str(" · ");
