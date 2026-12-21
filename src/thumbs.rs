@@ -221,6 +221,23 @@ mod tests {
     /// With the ffmpeg.exe RadPlayer ships: the Up next thumbnail, the seek bar's previews and the
     /// length, in each format. Their caches are cleared first, so ffmpeg runs every time.
     #[test]
+    fn an_audio_files_cover_is_its_thumbnail() {
+        // SAFETY: starting COM on this test's thread, for the imaging component.
+        let _ = unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED) };
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("test/media/formats");
+        let to = std::env::temp_dir().join(format!("radplayer-cover-test-{}.jpg", std::process::id()));
+        for (f, cover) in [("mp3.mp3", true), ("flac.flac", true), ("aac.m4a", false)] {
+            let made = cover_thumb(&dir.join(f).to_string_lossy(), &to);
+            assert_eq!(made, cover, "{f}");
+            if cover {
+                let p = crate::picture::load_image(&to.to_string_lossy()).unwrap();
+                assert_eq!((p.w, p.h), (64, 64), "{f}");
+            }
+            let _ = std::fs::remove_file(&to);
+        }
+    }
+
+    #[test]
     #[ignore = "runs ffmpeg.exe"]
     fn ffmpeg_reads_every_format() {
         for f in format_clips() {
