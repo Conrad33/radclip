@@ -1128,6 +1128,8 @@ mod tests {
             ("pcm.wav", false),
             ("pcm.aiff", false),
             ("wma.wma", false),
+            ("wavpack.wv", false),
+            ("dts.dts", false),
         ] {
             let e = open(&format!("formats/{name}"));
             until(name, || e.media().is_some() || e.error().is_some());

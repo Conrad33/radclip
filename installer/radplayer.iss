@@ -101,6 +101,17 @@ Root: HKCU; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueN
 #emit Assoc("webm", PROGID)
 #emit Assoc("mov", PROGID)
 #emit Assoc("ogv", PROGID)
+#emit Assoc("avi", PROGID)
+#emit Assoc("ts", PROGID)
+#emit Assoc("m2ts", PROGID)
+#emit Assoc("mts", PROGID)
+#emit Assoc("flv", PROGID)
+#emit Assoc("3gp", PROGID)
+#emit Assoc("mpg", PROGID)
+#emit Assoc("mpeg", PROGID)
+#emit Assoc("vob", PROGID)
+#emit Assoc("wmv", PROGID)
+#emit Assoc("asf", PROGID)
 #emit Assoc("mp3", AUDIO_PROGID)
 #emit Assoc("m4a", AUDIO_PROGID)
 #emit Assoc("aac", AUDIO_PROGID)
@@ -113,6 +124,9 @@ Root: HKCU; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueN
 #emit Assoc("mka", AUDIO_PROGID)
 #emit Assoc("aiff", AUDIO_PROGID)
 #emit Assoc("aif", AUDIO_PROGID)
+#emit Assoc("wv", AUDIO_PROGID)
+#emit Assoc("ape", AUDIO_PROGID)
+#emit Assoc("dts", AUDIO_PROGID)
 
 [Run]
 Filename: "{app}\{#EXE}"; Flags: nowait

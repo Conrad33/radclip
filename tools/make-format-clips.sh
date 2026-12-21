@@ -23,6 +23,17 @@ mk -c:v libx264 -preset ultrafast -crf 40 "${g[@]}" -c:a ac3 -b:a 64k -f mpegts 
 mk -c:v mpeg4 -q:v 20 "${g[@]}" -c:a libmp3lame -b:a 32k "$out/mpeg4.avi"
 mk -c:v prores_ks -profile:v 0 -c:a pcm_s16le -ar 8000 "$out/prores.mov"
 mk -c:v libx264 -preset ultrafast -crf 40 "${g[@]}" -c:a flac "$out/flac.mkv"
+# Blu-ray and camcorder (192-byte packets), Flash, and phone containers
+mk -c:v libx264 -preset ultrafast -crf 40 "${g[@]}" -c:a aac -b:a 32k -f mpegts -mpegts_m2ts_mode 1 "$out/m2ts.m2ts"
+mk -c:v libx264 -preset ultrafast -crf 40 "${g[@]}" -c:a aac -b:a 32k "$out/flv.flv"
+mk -c:v libx264 -preset ultrafast -crf 40 "${g[@]}" -c:a aac -b:a 32k "$out/3gp.3gp"
+# MPEG-1 and DVD (MPEG-2 program streams), and Windows Media
+mk -c:v mpeg1video -q:v 20 "${g[@]}" -c:a mp2 -b:a 64k -f mpeg "$out/mpeg1.mpg"
+mk -c:v mpeg2video -q:v 20 "${g[@]}" -c:a ac3 -b:a 64k -f vob "$out/mpeg2.vob"
+mk -c:v wmv2 -q:v 20 "${g[@]}" -c:a wmav2 -b:a 32k "$out/wmv.wmv"
+# movie sound: DTS and TrueHD, in MKV
+mk -c:v libx264 -preset ultrafast -crf 40 "${g[@]}" -c:a dca -strict -2 -b:a 320k "$out/dts.mkv"
+mk -c:v libx264 -preset ultrafast -crf 40 "${g[@]}" -c:a truehd -strict -2 "$out/truehd.mkv"
 # audio files: one in each format RadPlayer plays, two of them with a cover (album art)
 s=(-f lavfi -t 2 -i anullsrc=r=44100:cl=stereo)
 au() { ffmpeg -hide_banner -loglevel error -y "${s[@]}" "$@"; }
@@ -38,6 +49,8 @@ au -c:a pcm_s16be -ar 8000 "$out/pcm.aiff"
 au -c:a libvorbis -q:a 0 "$out/vorbis.ogg"
 au -c:a libopus -b:a 16k "$out/opus.opus"
 au -c:a wmav2 -b:a 32k "$out/wma.wma"
+au -c:a wavpack "$out/wavpack.wv"
+ffmpeg -hide_banner -loglevel error -y -f lavfi -t 2 -i anullsrc=r=48000:cl=stereo -c:a dca -strict -2 -b:a 320k "$out/dts.dts"
 ls -la "$out"
 
 # For the graphics card test in av.rs: the clips above are too small for cards to decode, so these

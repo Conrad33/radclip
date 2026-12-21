@@ -35,6 +35,11 @@ fn codec_name(s: &av::StreamAbout) -> String {
         AV_CODEC_ID_VP9 => "VP9",
         AV_CODEC_ID_VP8 => "VP8",
         AV_CODEC_ID_MPEG4 => "MPEG-4 Part 2",
+        AV_CODEC_ID_MPEG1VIDEO => "MPEG-1",
+        AV_CODEC_ID_MPEG2VIDEO => "MPEG-2",
+        AV_CODEC_ID_WMV1 | AV_CODEC_ID_WMV2 => "WMV",
+        AV_CODEC_ID_WMV3 => "WMV 9",
+        AV_CODEC_ID_VC1 => "VC-1",
         AV_CODEC_ID_PRORES => "Apple ProRes",
         AV_CODEC_ID_AAC => "AAC",
         AV_CODEC_ID_OPUS => "Opus",
@@ -42,6 +47,11 @@ fn codec_name(s: &av::StreamAbout) -> String {
         AV_CODEC_ID_EAC3 => "E-AC-3",
         AV_CODEC_ID_FLAC => "FLAC",
         AV_CODEC_ID_MP3 => "MP3",
+        AV_CODEC_ID_MP2 => "MP2",
+        AV_CODEC_ID_DTS => "DTS",
+        AV_CODEC_ID_TRUEHD => "TrueHD",
+        AV_CODEC_ID_WAVPACK => "WavPack",
+        AV_CODEC_ID_APE => "Monkey's Audio",
         AV_CODEC_ID_VORBIS => "Vorbis",
         AV_CODEC_ID_ALAC => "ALAC",
         AV_CODEC_ID_WMAV1 | AV_CODEC_ID_WMAV2 => "WMA",
@@ -216,6 +226,8 @@ mod tests {
             ("pcm.wav", "PCM"),
             ("pcm.aiff", "PCM"),
             ("wma.wma", "WMA"),
+            ("wavpack.wv", "WavPack"),
+            ("dts.dts", "DTS"),
         ] {
             let p = probe(&media(&format!("formats/{f}"))).unwrap_or_else(|e| panic!("{f}: {e}"));
             // the cover isn't a track
@@ -224,6 +236,19 @@ mod tests {
             assert!(p.tracks[0].codec.contains(codec), "{f}: {}", p.tracks[0].codec);
             assert!(p.duration.is_some_and(|d| (d - 2.0).abs() < 0.15), "{f}: {:?}", p.duration);
         }
+    }
+
+    #[test]
+    fn names_the_codecs_of_older_and_movie_formats() {
+        let codecs = |f: &str| {
+            let p = probe(&media(&format!("formats/{f}"))).unwrap_or_else(|e| panic!("{f}: {e}"));
+            p.tracks.iter().map(|t| t.codec.clone()).collect::<Vec<_>>()
+        };
+        assert_eq!(codecs("mpeg1.mpg"), ["MPEG-1", "MP2"]);
+        assert_eq!(codecs("mpeg2.vob"), ["MPEG-2", "AC-3"]);
+        assert_eq!(codecs("wmv.wmv"), ["WMV", "WMA"]);
+        assert_eq!(codecs("dts.mkv")[1], "DTS");
+        assert_eq!(codecs("truehd.mkv")[1], "TrueHD");
     }
 
     #[test]

@@ -859,6 +859,31 @@ impl Resampler {
 mod tests {
     use super::*;
 
+    /// Every sound track in the format clips decodes: without its decoder a track plays as silence.
+    #[test]
+    fn every_sound_track_decodes() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("test/media/formats");
+        for e in std::fs::read_dir(&dir).unwrap().flatten() {
+            let p = e.path().to_string_lossy().into_owned();
+            let mut input = Input::open(&p).unwrap_or_else(|e| panic!("{p}: {e}"));
+            let tracks = input.audio.clone();
+            assert!(!tracks.is_empty(), "{p}: no sound track");
+            let open = |s: usize| Decoder::open(input.params(s), input.base(s), Mode::One, None).unwrap_or_else(|e| panic!("{p}: {e}"));
+            let mut decs: Vec<Decoder> = tracks.iter().map(|s| open(*s)).collect();
+            let mut heard = vec![false; tracks.len()];
+            while let Some(pk) = input.read() {
+                if let Some(i) = tracks.iter().position(|s| *s == pk.stream()) {
+                    decs[i].send(Some(&pk));
+                    heard[i] |= decs[i].receive().is_some();
+                }
+                if heard.iter().all(|h| *h) {
+                    break;
+                }
+            }
+            assert!(heard.iter().all(|h| *h), "{p}: tracks decoded {heard:?}");
+        }
+    }
+
     #[test]
     fn the_videos_own_bitrate() {
         let kbps = |name: &str| Input::open(&format!("{}/test/media/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap().video_kbps();

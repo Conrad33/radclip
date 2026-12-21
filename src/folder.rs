@@ -5,8 +5,10 @@ use std::path::Path;
 
 /// The file types RadPlayer lists and opens. The installer's file types (`installer/radplayer.iss`,
 /// checked by `cargo xtask installer`) and the open dialog's (`exchange.rs`) are these too.
-pub const VIDEO_EXTS: &[&str] = &["mp4", "m4v", "mkv", "webm", "mov", "ogv"];
-pub const AUDIO_EXTS: &[&str] = &["mp3", "m4a", "aac", "flac", "wav", "ogg", "oga", "opus", "wma", "mka", "aiff", "aif"];
+pub const VIDEO_EXTS: &[&str] =
+    &["mp4", "m4v", "mkv", "webm", "mov", "ogv", "avi", "ts", "m2ts", "mts", "flv", "3gp", "mpg", "mpeg", "vob", "wmv", "asf"];
+pub const AUDIO_EXTS: &[&str] =
+    &["mp3", "m4a", "aac", "flac", "wav", "ogg", "oga", "opus", "wma", "mka", "aiff", "aif", "wv", "ape", "dts"];
 
 fn has_ext(p: &Path, exts: &[&str]) -> bool {
     p.extension().and_then(|e| e.to_str()).is_some_and(|e| exts.iter().any(|x| e.eq_ignore_ascii_case(x)))
