@@ -1,5 +1,6 @@
 //! The clip panel: the range's length, the audio tracks, format, quality (Auto, or a resolution and
-//! frame rate under Custom), max size, and exporting.
+//! frame rate under Custom), max size, and exporting. A clip of the sound alone (an audio file's, or
+//! a video's under Audio) picks M4A or MP3 instead of a quality.
 
 use super::bar::cover;
 use super::icons;
@@ -19,15 +20,15 @@ pub fn draw(ui: &mut Ui, app: &mut App) {
     let (busy, done) = (app.clip.busy, app.clip.done && !app.clip.busy);
     let no_ff = app.no_ffmpeg();
     let has_err = no_ff || !app.clip.err.is_empty();
-    let over = app.clip.meta.zip(app.clip.last.as_ref()).map_or(0.0, |(m, l)| if m.4 > 0.0 { l.size as f64 - m.4 } else { 0.0 });
+    let over =
+        app.clip.meta.as_ref().zip(app.clip.last.as_ref()).map_or(0.0, |(m, l)| if m.limit > 0.0 { l.size as f64 - m.limit } else { 0.0 });
     // each part's height, with 14 between parts
     let body = if busy {
         20.0 + 14.0 + 6.0 + 10.0 + 40.0
     } else if done {
         20.0 + 14.0 + 70.0 + 10.0 + 36.0 + if over > 0.0 { 26.0 } else { 0.0 }
     } else {
-        let quality = if no_ff { 0.0 } else { quality_h(app) + 10.0 };
-        20.0 + 10.0 + 50.0 + quality + if has_err { 76.0 } else { 0.0 } + 40.0
+        20.0 + 10.0 + 50.0 + middle_h(app, no_ff) + if has_err { 76.0 } else { 0.0 } + 40.0
     };
     let ph = (body + 28.0f32).min(most);
     let r = rect(w - 14.0 - pw, h - 112.0 - ph, pw, ph);
@@ -73,21 +74,35 @@ fn audio_labels(app: &App) -> Vec<String> {
 fn form(ui: &mut Ui, app: &mut App, x: f32, mut y: f32, iw: f32, has_err: bool, no_ff: bool) {
     let p = ui.painter().clone();
     let (cx, cw) = (x + LABEL, iw - LABEL);
-    left(&p, "Format", rect(x, y, LABEL, 40.0), bold(13.0), SOFT);
-    let f = [
-        (Format::Av1, "Best quality · Least compatible"),
-        (Format::H264, "Most compatible · Lower quality"),
-        (Format::Hevc, "Better quality · Less compatible"),
-        (Format::Gif, "Plays anywhere · No sound"),
-    ];
-    let on = f.iter().position(|x| x.0 == app.fmt()).unwrap_or(0);
-    let items: Vec<(String, &str)> = f.iter().map(|(f, t)| (lc::name(*f).to_string(), *t)).collect();
-    if let Some(i) = segments(ui, rect(cx, y, cw, 40.0), &items, on) {
-        app.set_format(f[i].0);
+    let sound = app.fmt().is_audio();
+    if app.audio_only() {
+        sound_row(ui, app, "Format", x, y, cw);
+    } else {
+        left(&p, "Format", rect(x, y, LABEL, 40.0), bold(13.0), SOFT);
+        let mut f = vec![
+            (Format::Av1, "Best quality · Least compatible"),
+            (Format::H264, "Most compatible · Lower quality"),
+            (Format::Hevc, "Better quality · Less compatible"),
+            (Format::Gif, "Plays anywhere · No sound"),
+        ];
+        // a video with no sound has no sound to clip
+        if app.n_tracks() > 0 {
+            f.push((app.sound_fmt(), "Sound only · No picture"));
+        }
+        let on = if sound { 4 } else { f.iter().position(|x| x.0 == app.fmt()).unwrap_or(0) };
+        let items: Vec<(String, &str)> =
+            f.iter().map(|(f, t)| (if f.is_audio() { "Audio".to_string() } else { lc::name(*f).to_string() }, *t)).collect();
+        if let Some(i) = segments(ui, rect(cx, y, cw, 40.0), &items, on) {
+            app.set_format(f[i].0);
+        }
+        if sound {
+            y += 50.0;
+            sound_row(ui, app, "File type", x, y, cw);
+        }
     }
     y += 50.0;
     let plan = app.plan();
-    if !no_ff {
+    if !no_ff && !sound {
         y += quality(ui, app, x, y, cw, &plan) + 10.0;
     }
     if has_err {
@@ -118,6 +133,30 @@ fn form(ui: &mut Ui, app: &mut App, x: f32, mut y: f32, iw: f32, has_err: bool, 
         let resp = ui.interact(c, Id::unique("low"), Sense::hover());
         resp.widget_info(|| WidgetInfo::labeled(Role::Image, true, "Low quality"));
         tip(&resp, (&lc::low_text(mb, plan.h), ""));
+    }
+}
+
+/// A sound clip's formats, under `label`. The bitrate is worked out from the max size, so there's no
+/// quality to pick.
+fn sound_row(ui: &mut Ui, app: &mut App, label: &str, x: f32, y: f32, cw: f32) {
+    left(ui.painter(), label, rect(x, y, LABEL, 40.0), bold(13.0), SOFT);
+    let f = [(Format::M4a, "Good quality · Very compatible"), (Format::Mp3, "Plays anywhere · Lower quality")];
+    let on = f.iter().position(|x| x.0 == app.sound_fmt()).unwrap_or(0);
+    let items: Vec<(String, &str)> = f.iter().map(|(f, t)| (lc::name(*f).to_string(), *t)).collect();
+    if let Some(i) = segments(ui, rect(x + LABEL, y, cw, 40.0), &items, on) {
+        app.set_format(f[i].0);
+    }
+}
+
+/// What goes between the format and the max size: the quality box, a video's row of sound formats
+/// under Audio, or nothing for an audio file.
+fn middle_h(app: &App, no_ff: bool) -> f32 {
+    if app.fmt().is_audio() {
+        if app.audio_only() { 0.0 } else { 50.0 }
+    } else if no_ff {
+        0.0
+    } else {
+        quality_h(app) + 10.0
     }
 }
 
@@ -425,9 +464,9 @@ fn exporting(ui: &mut Ui, app: &mut App, r: Rect) {
     }
     let s = if pct > 0.0 { format!("Exporting · {pct:.0}%") } else { "Exporting".into() };
     left(&p, &s, rect(r.min.x, r.min.y + 14.0, r.width() - 90.0, 20.0), bold(13.0), INK);
-    if let Some((h, f, fmt, ..)) = app.clip.meta {
-        let mut s = format!("{h}p · {} fps · {}", lf::fps_str(f), lc::name(fmt));
-        let enc = lc::enc_info(app.enc.as_ref(), fmt);
+    if let Some(m) = &app.clip.meta {
+        let mut s = format!("{} · {}", m.shape, lc::name(m.fmt));
+        let enc = lc::enc_info(app.enc.as_ref(), m.fmt);
         if enc.is_some() {
             s.push_str(" · ");
         }
@@ -463,11 +502,11 @@ fn finished(ui: &mut Ui, app: &mut App, x: f32, mut y: f32, iw: f32, over: f64) 
     if grab.drag_started() {
         app.drag_clip();
     }
-    let (Some(last), Some((h, f, _, len, _))) = (app.clip.last.clone(), app.clip.meta) else { return };
+    let (Some(last), Some(m)) = (app.clip.last.clone(), app.clip.meta.clone()) else { return };
     let (name, sub) = if let Some(s) = &app.clip.saved {
         (lf::base_of(s).to_string(), format!("Saved to {}", lf::base_of(lf::dir_of(s))))
     } else {
-        (lf::base_of(&last.path).to_string(), format!("{h}p · {} fps · {}", lf::fps_str(f), lc::len_text(len)))
+        (lf::base_of(&last.path).to_string(), format!("{} · {}", m.shape, lc::len_text(m.len)))
     };
     left(&p, &name, rect(x + 116.0, y + 14.0, iw - 126.0, 20.0), bold(13.0), INK);
     left(&p, &sub, rect(x + 116.0, y + 35.0, iw - 126.0, 18.0), text(12.5), SOFT);

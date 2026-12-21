@@ -121,8 +121,6 @@ fn row(ui: &mut Ui, app: &mut App, w: f32, h: f32) {
         (icons::LIST, Some(Open::Side), "Up next", ""),
         (fs.0, None, fs.1, "F"),
     ];
-    // clips are made from videos: an audio file has no Clip button
-    let buttons: Vec<_> = buttons.into_iter().filter(|b| !(b.1 == Some(Open::Clip) && app.audio_only())).collect();
     let rw = 56.0 + buttons.len() as f32 * 40.0 + 8.0;
     let mut x = w - 14.0 - rw;
     pill(x, rw);

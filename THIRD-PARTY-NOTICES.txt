@@ -5,8 +5,8 @@ RadPlayer is MIT licensed (see LICENSE.txt). It includes or uses the software be
 
 ffmpeg.exe
 ----------
-A build of FFmpeg 9.1 (https://ffmpeg.org) with x264, x265, SVT-AV1, dav1d and
-NVIDIA's nv-codec-headers. This build is licensed under the GNU General Public
+A build of FFmpeg 9.1 (https://ffmpeg.org) with x264, x265, SVT-AV1, dav1d,
+LAME (LGPL, https://lame.sourceforge.io), and NVIDIA's nv-codec-headers. This build is licensed under the GNU General Public
 License version 3; the full text is in COPYING.GPLv3.txt. RadPlayer runs it as a
 separate program. The complete corresponding source code, with the exact build
 script, is published with every release as RadPlayer-Source-ffmpeg.tar.xz at

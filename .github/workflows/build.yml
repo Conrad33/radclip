@@ -40,7 +40,7 @@ jobs:
         if: steps.cache.outputs.cache-hit != 'true'
         run: |
           sudo apt-get update -q
-          sudo apt-get install -qy --no-install-recommends mingw-w64 cmake ninja-build meson nasm pkg-config git make build-essential xz-utils
+          sudo apt-get install -qy --no-install-recommends mingw-w64 cmake ninja-build meson nasm pkg-config git make build-essential xz-utils curl
           # the C++ encoders (x265, SVT-AV1) need the threads-capable MinGW runtime
           sudo update-alternatives --set x86_64-w64-mingw32-gcc /usr/bin/x86_64-w64-mingw32-gcc-posix
           sudo update-alternatives --set x86_64-w64-mingw32-g++ /usr/bin/x86_64-w64-mingw32-g++-posix
@@ -60,7 +60,11 @@ jobs:
           mkdir -p "$GITHUB_WORKSPACE/src/radclip-ffmpeg-sources/AMF/amf/public"
           cp -r AMF/amf/public/include "$GITHUB_WORKSPACE/src/radclip-ffmpeg-sources/AMF/amf/public/"
           echo "AMF $(git -C AMF remote get-url origin) $(git -C AMF rev-parse HEAD)" >> "$GITHUB_WORKSPACE/src/radclip-ffmpeg-sources/SOURCES.txt"
-          cp "$GITHUB_WORKSPACE"/tools/build-ffmpeg.sh "$GITHUB_WORKSPACE"/tools/ffmpeg-components.sh "$GITHUB_WORKSPACE/src/radclip-ffmpeg-sources/"
+          # LAME is a release tarball, not a git repository: it goes in as downloaded
+          . "$GITHUB_WORKSPACE/tools/ffmpeg-components.sh"
+          cp lame.tar.gz "$GITHUB_WORKSPACE/src/radclip-ffmpeg-sources/lame-$LAME_VERSION.tar.gz"
+          echo "lame https://downloads.sourceforge.net/project/lame/lame/$LAME_VERSION/lame-$LAME_VERSION.tar.gz sha256 $LAME_SHA256" >> "$GITHUB_WORKSPACE/src/radclip-ffmpeg-sources/SOURCES.txt"
+          cp "$GITHUB_WORKSPACE"/tools/build-ffmpeg.sh "$GITHUB_WORKSPACE"/tools/ffmpeg-components.sh "$GITHUB_WORKSPACE"/tools/versions.sh "$GITHUB_WORKSPACE/src/radclip-ffmpeg-sources/"
           tar -cJf "$GITHUB_WORKSPACE/out/radclip-ffmpeg-sources.tar.xz" -C "$GITHUB_WORKSPACE/src" radclip-ffmpeg-sources
           ls -la "$GITHUB_WORKSPACE/out"
       - uses: actions/upload-artifact@v7

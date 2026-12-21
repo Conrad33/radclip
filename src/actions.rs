@@ -42,9 +42,15 @@ impl App {
         self.drop_unfit_size();
     }
 
+    /// Picks the clip's format. A sound format picked for an audio file is kept for audio files only.
     pub fn set_format(&mut self, now: Format) {
         let was = self.fmt();
-        self.keep("clipFormat", now);
+        if now.is_audio() {
+            self.keep("clipSound", now);
+        }
+        if !now.is_audio() || !self.audio_only() {
+            self.keep("clipFormat", now);
+        }
         if (was == Format::Gif) != (now == Format::Gif) {
             // GIF and video sizes and frame rates differ, so they go back to their defaults
             (self.clip.res, self.clip.fps) = (None, None);
@@ -117,9 +123,9 @@ impl App {
     /// list).
     pub fn save_clip(&mut self) {
         let Some(c) = &self.clip.last else { return };
-        let gif = c.path.to_lowercase().ends_with(".gif");
-        let to = lc::save_path(&self.clip.file, lf::base_of(&self.clip.file), if gif { "_clip.gif" } else { "_clip.mp4" });
-        self.reqs.push(Req::SaveClip { from: c.path.clone(), to, gif });
+        let ext = c.path.rsplit_once('.').map_or("mp4", |x| x.1).to_lowercase();
+        let to = lc::save_path(&self.clip.file, lf::base_of(&self.clip.file), &format!("_clip.{ext}"));
+        self.reqs.push(Req::SaveClip { from: c.path.clone(), to, ext });
     }
 
     pub fn show_clip(&mut self) {

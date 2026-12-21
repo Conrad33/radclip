@@ -1042,8 +1042,13 @@ fn request(hwnd: HWND, r: Req) {
                     with(|h| h.app.open_path(&p));
                 }
             }
-            Req::SaveClip { from, to, gif } => {
-                let kind = if gif { (w!("GIF"), w!("*.gif"), w!("gif")) } else { (w!("MP4 video"), w!("*.mp4"), w!("mp4")) };
+            Req::SaveClip { from, to, ext } => {
+                let kind = match ext.as_str() {
+                    "gif" => (w!("GIF"), w!("*.gif"), w!("gif")),
+                    "m4a" => (w!("M4A audio"), w!("*.m4a"), w!("m4a")),
+                    "mp3" => (w!("MP3 audio"), w!("*.mp3"), w!("mp3")),
+                    _ => (w!("MP4 video"), w!("*.mp4"), w!("mp4")),
+                };
                 if let Some(p) = save(hwnd, w!("Save clip"), &to, kind) {
                     with(|h| h.app.clip_saved(from, p));
                 }
@@ -1585,6 +1590,31 @@ mod tests {
 
         app.show_diag(true);
         shoot(&mut app, &mut u, "diagnostics", &|a| still(a) && a.list.thumb_jobs == 0 && a.enc.is_some() && a.about.cache.is_some());
+
+        // a video's sound alone, as MP3: one with two tracks, mixed
+        app.show_diag(false);
+        app.show_about(false);
+        app.open_path(&std::path::Path::new(&media).join("charlie.mp4").to_string_lossy());
+        until(&mut app, "charlie", |a| a.ready() && a.starting.is_none());
+        app.set_playing(false);
+        app.seek_to(at);
+        until(&mut app, "the frame", |a| !a.engine.seeking());
+        app.show(Open::Clip);
+        app.set_format(crate::clip::Format::Mp3);
+        shoot(&mut app, &mut u, "clip-audio", &|a| !a.engine.seeking() && info(a) && a.enc.is_some());
+        app.set_format(was);
+
+        // an audio file's clips are sound only: M4A or MP3, from half a second to a second and a half
+        app.open_path(&std::path::Path::new(&media).join("formats").join("mp3.mp3").to_string_lossy());
+        until(&mut app, "the audio file", |a| a.ready() && a.starting.is_none());
+        app.set_playing(false);
+        for (t, edge) in [(0.5, Edge::Start), (1.5, Edge::End)] {
+            app.seek_to(t);
+            until(&mut app, "the clip's edge", |a| !a.engine.seeking());
+            app.act(keys::Action::ClipSet(edge), false);
+        }
+        app.set_format(crate::clip::Format::M4a);
+        shoot(&mut app, &mut u, "clip-audio-file", &|a| !a.engine.seeking() && a.enc.is_some() && a.open == Open::Clip);
     }
 
     /// The window's own loop, on a hidden window: when egui asks to draw again later, it has to,
