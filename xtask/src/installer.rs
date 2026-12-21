@@ -105,16 +105,9 @@ pub fn run(a: &Args) -> Result<(), String> {
         c.check("RadClip was closed", wait_until(20, || old_running.iter().all(|p| p.exited())));
         c.check("RadClip.exe is gone", !app.join("RadClip.exe").exists());
         c.check("RadClip's shortcut is gone", !programs.join("RadClip.lnk").exists());
-        c.check("RadClip.Video is gone", !reg_key(r"Software\Classes\RadClip.Video"));
         c.check(r"Applications\RadClip.exe is gone", !reg_key(r"Software\Classes\Applications\RadClip.exe"));
         c.check("RadClip is out of Default apps", reg_text(r"Software\RegisteredApplications", Some("RadClip")).is_none());
         c.check(r"Software\RadClip is gone", !reg_key(r"Software\RadClip"));
-        for e in EXTS {
-            c.check(
-                &format!("RadClip is out of .{e}'s Open with list"),
-                !reg_has(&format!(r"Software\Classes\.{e}\OpenWithProgids"), "RadClip.Video"),
-            );
-        }
         // moved by RadPlayer as it starts
         let moved = || std::fs::read_to_string(data.join("settings.json")).is_ok_and(|t| t.contains("renameTest"));
         c.check("RadClip's settings are in the RadPlayer folder", wait_until(20, moved));
@@ -136,7 +129,16 @@ pub fn run(a: &Args) -> Result<(), String> {
     c.check("in Apps (uninstall entry)", reg_text(&uninstall_key, Some("DisplayName")).as_deref() == Some("RadPlayer"));
     let open = format!("\"{}\" \"%1\"", exe.display());
     c.check("opens videos with RadPlayer", reg_text(r"Software\Classes\RadPlayer.Video\shell\open\command", None).as_ref() == Some(&open));
-    c.check("opens audio with RadPlayer", reg_text(r"Software\Classes\RadPlayer.Audio\shell\open\command", None) == Some(open));
+    c.check("opens audio with RadPlayer", reg_text(r"Software\Classes\RadPlayer.Audio\shell\open\command", None).as_ref() == Some(&open));
+    // a default set to RadClip before the rename still names its ProgID; it's in no Open with list, so
+    // RadPlayer isn't listed twice
+    c.check("RadClip.Video opens RadPlayer", reg_text(r"Software\Classes\RadClip.Video\shell\open\command", None) == Some(open));
+    for (e, _) in types() {
+        c.check(
+            &format!("RadClip.Video is not in .{e}'s Open with list"),
+            !reg_has(&format!(r"Software\Classes\.{e}\OpenWithProgids"), "RadClip.Video"),
+        );
+    }
     c.check(
         "in Default apps",
         reg_text(r"Software\RegisteredApplications", Some("RadPlayer")).as_deref() == Some(r"Software\RadPlayer\Capabilities"),
@@ -182,6 +184,7 @@ pub fn run(a: &Args) -> Result<(), String> {
     c.check("the shortcut is gone", !shortcut.exists());
     c.check("RadPlayer.Video is gone", !reg_key(r"Software\Classes\RadPlayer.Video"));
     c.check("RadPlayer.Audio is gone", !reg_key(r"Software\Classes\RadPlayer.Audio"));
+    c.check("RadClip.Video is gone", !reg_key(r"Software\Classes\RadClip.Video"));
     c.check(r"Applications\RadPlayer.exe is gone", !reg_key(r"Software\Classes\Applications\RadPlayer.exe"));
     c.check("out of Default apps", reg_text(r"Software\RegisteredApplications", Some("RadPlayer")).is_none());
     c.check(r"Software\RadPlayer is gone", !reg_key(r"Software\RadPlayer"));

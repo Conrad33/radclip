@@ -22,6 +22,8 @@
 #define EXE "RadPlayer.exe"
 #define PROGID "RadPlayer.Video"
 #define AUDIO_PROGID "RadPlayer.Audio"
+; RadClip's, before 1.3.0: Windows' default for a type can still name it
+#define OLD_PROGID "RadClip.Video"
 
 [Setup]
 ; from when it was called RadClip: the same id, so an update replaces that install, in its folder
@@ -83,6 +85,11 @@ Root: HKCU; Subkey: "Software\Classes\{#PROGID}\shell\open\command"; ValueType: 
 Root: HKCU; Subkey: "Software\Classes\{#AUDIO_PROGID}"; ValueType: string; ValueData: "Audio file"; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\Classes\{#AUDIO_PROGID}\DefaultIcon"; ValueType: string; ValueData: """{app}\{#EXE}"",0"
 Root: HKCU; Subkey: "Software\Classes\{#AUDIO_PROGID}\shell\open\command"; ValueType: string; ValueData: """{app}\{#EXE}"" ""%1"""
+; a type whose default was RadClip still names its ProgID, and only the user can change a default, so
+; it opens RadPlayer too; it's in no Open with list or Default apps, so RadPlayer isn't listed twice
+Root: HKCU; Subkey: "Software\Classes\{#OLD_PROGID}"; ValueType: string; ValueData: "Video file"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\{#OLD_PROGID}\DefaultIcon"; ValueType: string; ValueData: """{app}\{#EXE}"",0"
+Root: HKCU; Subkey: "Software\Classes\{#OLD_PROGID}\shell\open\command"; ValueType: string; ValueData: """{app}\{#EXE}"" ""%1"""
 Root: HKCU; Subkey: "Software\Classes\Applications\{#EXE}"; ValueType: string; ValueName: "FriendlyAppName"; ValueData: "{#APP}"; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\Classes\Applications\{#EXE}\shell\open\command"; ValueType: string; ValueData: """{app}\{#EXE}"" ""%1"""
 ; the key itself, which only holds Capabilities
@@ -134,16 +141,16 @@ Filename: "{app}\{#EXE}"; Flags: nowait
 [Code]
 procedure ForgetOldType(Ext: String);
 begin
-  RegDeleteValue(HKCU, 'Software\Classes\.' + Ext + '\OpenWithProgids', 'RadClip.Video');
+  RegDeleteValue(HKCU, 'Software\Classes\.' + Ext + '\OpenWithProgids', '{#OLD_PROGID}');
 end;
 
 // an install from when it was called RadClip: its file types and Default apps entry go before
-// RadPlayer's are written
+// RadPlayer's are written (its ProgID is written again, opening RadPlayer)
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
   if CurStep <> ssInstall then
     Exit;
-  RegDeleteKeyIncludingSubkeys(HKCU, 'Software\Classes\RadClip.Video');
+  RegDeleteKeyIncludingSubkeys(HKCU, 'Software\Classes\{#OLD_PROGID}');
   RegDeleteKeyIncludingSubkeys(HKCU, 'Software\Classes\Applications\RadClip.exe');
   RegDeleteKeyIncludingSubkeys(HKCU, 'Software\RadClip');
   RegDeleteValue(HKCU, 'Software\RegisteredApplications', 'RadClip');
