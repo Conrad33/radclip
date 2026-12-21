@@ -103,8 +103,10 @@ mod tests {
             let quoted: Vec<String> = exts.iter().map(|e| format!("\"{e}\"")).collect();
             format!("const {name}: [&str; {}] = [{}];", exts.len(), quoted.join(", "))
         };
-        assert!(xtask.contains(&list("EXTS", VIDEO_EXTS)), "xtask's EXTS");
-        assert!(xtask.contains(&list("AUDIO_EXTS", AUDIO_EXTS)), "xtask's AUDIO_EXTS");
+        // as rustfmt lays the lists out, on one line or several
+        let flat = |s: &str| s.split_whitespace().collect::<String>();
+        assert!(flat(&xtask).contains(&flat(&list("EXTS", VIDEO_EXTS))), "xtask's EXTS");
+        assert!(flat(&xtask).contains(&flat(&list("AUDIO_EXTS", AUDIO_EXTS))), "xtask's AUDIO_EXTS");
     }
 
     #[test]
