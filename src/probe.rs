@@ -228,6 +228,7 @@ mod tests {
             ("wma.wma", "WMA"),
             ("wavpack.wv", "WavPack"),
             ("dts.dts", "DTS"),
+            ("ape.ape", "Monkey's Audio"),
         ] {
             let p = probe(&media(&format!("formats/{f}"))).unwrap_or_else(|e| panic!("{f}: {e}"));
             // the cover isn't a track

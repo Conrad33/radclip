@@ -1130,6 +1130,7 @@ mod tests {
             ("wma.wma", false),
             ("wavpack.wv", false),
             ("dts.dts", false),
+            ("ape.ape", false),
         ] {
             let e = open(&format!("formats/{name}"));
             until(name, || e.media().is_some() || e.error().is_some());

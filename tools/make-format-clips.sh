@@ -1,7 +1,7 @@
 #!/bin/bash
 # Makes the clips in test/media/formats: one short video in each container and codec RadPlayer has to
 # read (thumbnails, the seek-bar previews, frame times), for the ffmpeg tests in thumbs.rs and
-# frames.rs, and one audio file in each format it plays, for engine.rs and probe.rs. Needs a full ffmpeg (not RadPlayer's trimmed one) on PATH. Silent: the audio tracks are
+# frames.rs, and one audio file in each format it plays, for engine.rs and probe.rs. Needs a full ffmpeg (not RadPlayer's trimmed one) and Monkey's Audio's `mac` on PATH. Silent: the audio tracks are
 # empty, so the tests never make a sound. Run it again only to add a format.
 set -euo pipefail
 out="$(dirname "$(readlink -f "$0")")/../test/media/formats"
@@ -51,6 +51,12 @@ au -c:a libopus -b:a 16k "$out/opus.opus"
 au -c:a wmav2 -b:a 32k "$out/wma.wma"
 au -c:a wavpack "$out/wavpack.wv"
 ffmpeg -hide_banner -loglevel error -y -f lavfi -t 2 -i anullsrc=r=48000:cl=stereo -c:a dca -strict -2 -b:a 320k "$out/dts.dts"
+# FFmpeg can't write Monkey's Audio: its own encoder, `mac` (built from the SDK at
+# monkeysaudio.com), makes it from a WAV
+wav="$(mktemp -d)"
+au -c:a pcm_s16le "$wav/silence.wav"
+mac "$wav/silence.wav" "$out/ape.ape" -c2000
+rm -r "$wav"
 ls -la "$out"
 
 # For the graphics card test in av.rs: the clips above are too small for cards to decode, so these
