@@ -1084,7 +1084,9 @@ mod tests {
 
     #[test]
     fn seeks_and_steps_land_on_exact_frames() {
-        for (name, tracks) in [("steps.mp4", 1), ("steps.mkv", 2), ("steps.webm", 0)] {
+        // TS and VOB have no index of keyframes: a seek has to look back for one
+        for (name, tracks) in [("steps.mp4", 1), ("steps.mkv", 2), ("steps.webm", 0), ("steps.ts", 1), ("steps.m2ts", 1), ("steps.vob", 1)]
+        {
             let e = open(name);
             near(settle(&e), 0.0);
             let m = e.media().unwrap();

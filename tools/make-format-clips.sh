@@ -66,3 +66,11 @@ ffmpeg -hide_banner -loglevel error -y -i "$m/steps.mp4" -an -c:v libx265 -prese
   -x265-params log-level=error:keyint=30 -tag:v hvc1 "$m/steps-hevc.mp4"
 ffmpeg -hide_banner -loglevel error -y -i "$m/steps.mp4" -an -c:v libsvtav1 -preset 12 -crf 50 -g 30 \
   "$m/steps-av1.mp4"
+
+# For the seek test in engine.rs: steps.mp4 in containers with no index of keyframes, where a seek
+# has to look back for one, with a silent track in place of its sound
+steps() { ffmpeg -hide_banner -loglevel error -y -i "$m/steps.mp4" -f lavfi -i anullsrc=r=48000:cl=stereo \
+  -map 0:v -map 1:a -shortest "$@"; }
+steps -c:v copy -c:a aac -b:a 32k "$m/steps.ts"
+steps -c:v copy -c:a aac -b:a 32k -f mpegts -mpegts_m2ts_mode 1 "$m/steps.m2ts"
+steps -c:v mpeg2video -q:v 10 -g 60 -c:a mp2 -b:a 64k -f vob "$m/steps.vob"

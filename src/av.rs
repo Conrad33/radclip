@@ -3,6 +3,7 @@
 use crate::avsys::*;
 use crate::gpu::{Colour, Frame, Gpu, Look, PlaneData, Uploader};
 use crate::stretch::Sample;
+use std::collections::VecDeque;
 use std::ffi::{CStr, CString, c_int, c_void};
 use std::ptr::{null, null_mut};
 use windows::Win32::Graphics::Direct3D11::{ID3D11Texture2D, ID3D11VideoDevice};
@@ -80,6 +81,8 @@ pub struct Input {
     pub origin: f64,
     /// the file's size in bytes
     size: u64,
+    /// packets read while looking for a keyframe after a seek, for `read` to give first
+    held: VecDeque<Packet>,
 }
 // SAFETY: only the thread that owns it uses the context.
 unsafe impl Send for Input {}
@@ -105,7 +108,7 @@ impl Input {
                 return Err(err(r));
             }
             let size = std::fs::metadata(path).map_or(0, |m| m.len());
-            let mut me = Input { ctx, video: None, cover: None, audio: vec![], duration: 0.0, origin: 0.0, size };
+            let mut me = Input { ctx, video: None, cover: None, audio: vec![], duration: 0.0, origin: 0.0, size, held: VecDeque::new() };
             // MP4 and MKV headers say everything needed. Reading packets to find out more takes a
             // while, so it's only done when something is missing.
             if me.streams().is_empty() || (*ctx).duration <= 0 || me.streams().iter().any(|s| !complete(*s)) {
@@ -127,6 +130,13 @@ impl Input {
                 if Some(i) != video && !is(s, AVMEDIA_TYPE_AUDIO) {
                     (**s).discard = AVDISCARD_ALL;
                 }
+            }
+            // times count from the video's start: in an MPEG-TS the sound often starts a little before it
+            if me.origin != 0.0
+                && let Some(v) = video
+                && (*streams[v]).start_time != NOPTS
+            {
+                me.origin = (*streams[v]).start_time as f64 * me.base(v);
             }
             (me.video, me.cover, me.audio) = (video, pic, audio);
             me.duration = if (*ctx).duration > 0 { (*ctx).duration as f64 / 1e6 } else { 0.0 };
@@ -202,6 +212,9 @@ impl Input {
 
     /// The next packet; None at the end (or when the rest can't be read).
     pub fn read(&mut self) -> Option<Packet> {
+        if let Some(p) = self.held.pop_front() {
+            return Some(p);
+        }
         let p = Packet::new();
         for _ in 0..100 {
             // SAFETY: FFmpeg fills the packet it's given.
@@ -216,16 +229,82 @@ impl Input {
 
     /// Moves to the keyframe at or before t; in an audio file, to the packet there.
     pub fn seek(&mut self, t: f64) {
+        self.held.clear();
         // without a video, the file's own time (stream -1 counts in microseconds)
         let (stream, base) = self.video.map_or((-1, 1e-6), |v| (v as c_int, self.base(v)));
+        let origin = self.origin;
+        let at = |t: f64| ((t + origin) / base).floor() as i64;
+        let goal = at(t);
+        self.seek_ts(stream, goal);
+        let Some(v) = self.video else { return };
+        // A file with no index of its keyframes (MPEG-TS, MPEG-PS) lands on whatever packet is at
+        // that time, and the decoder can't start until the next keyframe, seconds on: look back for
+        // the one before.
+        if self.next_is_key(v) {
+            return;
+        }
+        let mut back = 1.0;
+        loop {
+            self.held.clear();
+            let from = t - back;
+            if from <= 0.0 {
+                self.seek_byte(0);
+                return;
+            }
+            self.seek_ts(stream, at(from));
+            if let Some(pos) = self.last_key(v, goal) {
+                self.held.clear();
+                self.seek_byte(pos);
+                return;
+            }
+            back *= 2.0;
+        }
+    }
+
+    fn seek_ts(&mut self, stream: c_int, ts: i64) {
         // SAFETY: plain FFmpeg calls on this context.
         unsafe {
-            let ts = ((t + self.origin) / base).floor() as i64;
-            let r = avformat_seek_file(self.ctx, stream, i64::MIN, ts, ts, 0);
-            if r < 0 {
+            if avformat_seek_file(self.ctx, stream, i64::MIN, ts, ts, 0) < 0 {
                 avformat_seek_file(self.ctx, stream, i64::MIN, ts, i64::MAX, AVSEEK_FLAG_BACKWARD as c_int);
             }
         }
+    }
+
+    fn seek_byte(&mut self, pos: i64) {
+        // SAFETY: a plain FFmpeg call on this context.
+        unsafe { avformat_seek_file(self.ctx, -1, i64::MIN, pos, i64::MAX, AVSEEK_FLAG_BYTE as c_int) };
+    }
+
+    /// Whether the next video packet is a keyframe (or there's none); the packets read to find out
+    /// are held for `read`.
+    fn next_is_key(&mut self, v: usize) -> bool {
+        for _ in 0..4096 {
+            let Some(p) = self.read() else { return true };
+            let found = (p.stream() == v).then(|| p.key());
+            self.held.push_back(p);
+            if let Some(key) = found {
+                return key;
+            }
+        }
+        true
+    }
+
+    /// Reads on to the video packet past ts: where the last keyframe at or before it starts.
+    fn last_key(&mut self, v: usize, ts: i64) -> Option<i64> {
+        let mut pos = None;
+        while let Some(p) = self.read() {
+            if p.stream() != v {
+                continue;
+            }
+            let (pts, dts) = p.times();
+            if dts.or(pts).is_some_and(|d| d > ts) {
+                break;
+            }
+            if p.key() && pts.or(dts).is_none_or(|t| t <= ts) && p.pos() >= 0 {
+                pos = Some(p.pos());
+            }
+        }
+        pos
     }
 
     /// The cover picture's file (a JPEG or PNG), if the file has one.
@@ -396,6 +475,11 @@ impl Packet {
     pub fn key(&self) -> bool {
         // SAFETY: as above.
         unsafe { (*self.0).flags & AV_PKT_FLAG_KEY as c_int != 0 }
+    }
+    /// where in the file the packet starts; -1 when unknown
+    pub fn pos(&self) -> i64 {
+        // SAFETY: the packet is valid.
+        unsafe { (*self.0).pos }
     }
     /// pts and dts, when the packet has them
     pub fn times(&self) -> (Option<i64>, Option<i64>) {
