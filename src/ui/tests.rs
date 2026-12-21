@@ -163,7 +163,22 @@ fn the_clip_panel_opens_and_changes_format() {
     h.get_by_role_and_label(Role::RadioButton, "GIF").click();
     h.run_steps(2);
     assert_eq!(h.state().fmt(), Format::Gif);
-    // Audio: the sound alone, as M4A or MP3, with no quality to pick
+    // a video with no sound has no Audio
+    assert!(h.query_by_role_and_label(Role::RadioButton, "Audio").is_none());
+    // a second press of the button closes it
+    h.get_by_label("Clip").click();
+    h.run_steps(2);
+    assert_eq!(h.state().open, Open::None);
+}
+
+/// Audio: a video's sound alone, as M4A or MP3, with no quality to pick.
+#[test]
+fn a_videos_sound_clips_alone() {
+    let mut h = opened("charlie.mp4");
+    h.get_by_label("Clip").click();
+    h.run_steps(2);
+    until(&mut h, "the encoders", |a| a.enc.is_some());
+    h.state_mut().enc = Some(crate::encoders::Encoders { ffmpeg: true, ..Default::default() });
     h.get_by_role_and_label(Role::RadioButton, "Audio").click();
     h.run_steps(2);
     assert_eq!(h.state().fmt(), Format::M4a);
@@ -171,14 +186,11 @@ fn the_clip_panel_opens_and_changes_format() {
     h.get_by_role_and_label(Role::RadioButton, "MP3").click();
     h.run_steps(2);
     assert_eq!(h.state().fmt(), Format::Mp3);
+    assert!(h.state().can_export());
     h.get_by_role_and_label(Role::RadioButton, "H.264").click();
     h.run_steps(2);
     assert_eq!(h.state().fmt(), Format::H264);
     h.get_by_label("Quality: Auto");
-    // a second press of the button closes it
-    h.get_by_label("Clip").click();
-    h.run_steps(2);
-    assert_eq!(h.state().open, Open::None);
 }
 
 #[test]

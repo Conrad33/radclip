@@ -79,13 +79,16 @@ fn form(ui: &mut Ui, app: &mut App, x: f32, mut y: f32, iw: f32, has_err: bool, 
         sound_row(ui, app, "Format", x, y, cw);
     } else {
         left(&p, "Format", rect(x, y, LABEL, 40.0), bold(13.0), SOFT);
-        let f = [
+        let mut f = vec![
             (Format::Av1, "Best quality · Least compatible"),
             (Format::H264, "Most compatible · Lower quality"),
             (Format::Hevc, "Better quality · Less compatible"),
             (Format::Gif, "Plays anywhere · No sound"),
-            (app.sound_fmt(), "Sound only · No picture"),
         ];
+        // a video with no sound has no sound to clip
+        if app.n_tracks() > 0 {
+            f.push((app.sound_fmt(), "Sound only · No picture"));
+        }
         let on = if sound { 4 } else { f.iter().position(|x| x.0 == app.fmt()).unwrap_or(0) };
         let items: Vec<(String, &str)> =
             f.iter().map(|(f, t)| (if f.is_audio() { "Audio".to_string() } else { lc::name(*f).to_string() }, *t)).collect();

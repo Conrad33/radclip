@@ -1009,7 +1009,7 @@ impl App {
     // ---------- the clip tool ----------
 
     /// The clip's format. An audio file's clips are always sound, in the sound format picked last, which
-    /// doesn't change what a video's clips are.
+    /// doesn't change what a video's clips are. A video with no sound can't have its sound clipped.
     pub fn fmt(&self) -> Format {
         if self.audio_only() {
             return self.sound_fmt();
@@ -1018,7 +1018,7 @@ impl App {
             "h264" => Format::H264,
             "hevc" => Format::Hevc,
             "gif" => Format::Gif,
-            "m4a" | "mp3" => self.sound_fmt(),
+            "m4a" | "mp3" if self.n_tracks() > 0 => self.sound_fmt(),
             _ => Format::Av1,
         }
     }
