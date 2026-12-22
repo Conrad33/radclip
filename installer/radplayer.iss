@@ -63,6 +63,8 @@ SolidCompression=yes
 ; what an install from when it was called RadClip had under that name
 Type: files; Name: "{app}\RadClip.exe"
 Type: files; Name: "{userprograms}\RadClip.lnk"
+; the licence of the FFmpeg DLL up to 1.4.1, which is GPL now
+Type: files; Name: "{app}\COPYING.LGPLv2.1.txt"
 
 [Files]
 Source: "{#EXE}"; DestDir: "{app}"
@@ -72,7 +74,6 @@ Source: "ffmpeg.exe"; DestDir: "{app}"
 Source: "LICENSE.txt"; DestDir: "{app}"
 Source: "THIRD-PARTY-NOTICES.txt"; DestDir: "{app}"
 Source: "COPYING.GPLv3.txt"; DestDir: "{app}"
-Source: "COPYING.LGPLv2.1.txt"; DestDir: "{app}"
 
 [Icons]
 Name: "{userprograms}\{#APP}"; Filename: "{app}\{#EXE}"

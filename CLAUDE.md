@@ -66,8 +66,9 @@ icons, `soft.rs` the interface drawn on the CPU before there's a graphics device
 - Windows calls back into the window from dialogs and window changes, so `App` asks for those through
   `Req`, and `window.rs` runs them outside `with`.
 - Set `dirty` when something visible changes; nothing is drawn otherwise.
-- `radclip-av.dll` must stay LGPL (`build-av.sh` checks). GPL parts only go in `ffmpeg.exe`, which runs
-  as its own program.
+- FFmpeg is there once: `radclip-av.dll` has all of it, with the export encoders, and `ffmpeg.exe` is only
+  its command line on top of that DLL, so the two always ship together. x264 and x265 make them GPLv3, and
+  so the app as it ships; its own code stays MIT.
 
 ## Writing for users
 
@@ -85,9 +86,9 @@ The interface tests (`ui/tests.rs`) run it without a window through `egui_kittes
 by name and check `App`. A change to something a user does should add or update one. Tests only play
 the silent clips in `test/media`, with the volume at zero, and never read or save settings.
 
-Tests and the app need `radclip-av.dll` next to the exe or on PATH, and exporting needs `ffmpeg.exe`:
-take both from an installed RadPlayer or a Build run. `tools/build-av.sh` and `tools/build-ffmpeg.sh`
-make them on Linux.
+Tests and the app need `radclip-av.dll` next to the exe or on PATH, and exporting needs `ffmpeg.exe` next
+to that DLL: take both from the same installed RadPlayer or Build run. `tools/build-ffmpeg.sh` makes them
+on Linux.
 
 The tests that run `ffmpeg.exe` go through the app's own code, so there's one copy of each command:
 the real exports (`clip::exports`, `export_…`), and thumbnails, previews and encoders
@@ -97,7 +98,7 @@ the real exports (`clip::exports`, `export_…`), and thumbnails, previews and e
 job with the `ffmpeg.exe` it built, so a component missing from `tools/ffmpeg-components.sh` fails
 there. On a PC with a graphics card the exports use its encoder, which CI can't test, so after
 changing hardware encoder settings also export with one. A new format RadPlayer should read gets a clip
-in `make-format-clips.sh`. A new audio format also needs its demuxer and decoder in `tools/build-av.sh`
+in `make-format-clips.sh`. A new audio format also needs its demuxer and decoder in `tools/ffmpeg-components.sh`
 and its extension in `folder.rs`, which the installer's file types are tested against. Audio files play
 on `radclip-av.dll` alone: they have no clips, and their Up next pictures are their covers, so
 `ffmpeg.exe` doesn't need to read them.

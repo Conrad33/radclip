@@ -1,5 +1,5 @@
-# cargo-deny: known vulnerabilities, licences compatible with the app's MIT licence (ffmpeg, the only
-# GPL part, ships as a separate exe and isn't a crate), and crates only from crates.io. Run `cargo deny check` here.
+# cargo-deny: known vulnerabilities, licences that fit the app's own (MIT, and GPLv3 as it
+# ships, because of FFmpeg, which isn't a crate), and crates only from crates.io. Run `cargo deny check` here.
 
 [graph]
 targets = ["x86_64-pc-windows-msvc"]
