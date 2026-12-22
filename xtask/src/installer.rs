@@ -120,7 +120,6 @@ pub fn run(a: &Args) -> Result<(), String> {
         "LICENSE.txt",
         "THIRD-PARTY-NOTICES.txt",
         "COPYING.GPLv3.txt",
-        "COPYING.LGPLv2.1.txt",
         "unins000.exe",
     ] {
         c.check(&format!("installed {f}"), app.join(f).exists());

@@ -1,10 +1,14 @@
 #!/bin/bash
-# Cross-compiles a trimmed static ffmpeg.exe for Windows x64.
+# Cross-compiles FFmpeg for Windows x64, trimmed to what RadPlayer uses, as two files:
+# - radclip-av.dll has all of FFmpeg and the encoders. The player calls it directly.
+# - ffmpeg.exe is only FFmpeg's command line, on top of that DLL, so the decoders are there once.
+# x264 and x265 make both GPL, and so RadPlayer as it ships (its own code stays MIT).
 set -euo pipefail
+here="$(dirname "$(readlink -f "$0")")"
 # shellcheck source=tools/ffmpeg-components.sh
-. "$(dirname "$(readlink -f "$0")")/ffmpeg-components.sh"
+. "$here/ffmpeg-components.sh"
 # shellcheck source=tools/versions.sh
-. "$(dirname "$(readlink -f "$0")")/versions.sh"
+. "$here/versions.sh"
 P=/opt/w64
 H=x86_64-w64-mingw32
 J=$(nproc)
@@ -30,7 +34,7 @@ if [ ! -d AMF ]; then
   git -C AMF sparse-checkout set amf/public/include
   git -C AMF checkout -q "$AMF_COMMIT"
 fi
-mkdir -p "$P/include/AMF" && cp -r AMF/amf/public/include/* "$P/include/AMF/"
+mkdir -p "$P/include/AMF" && cp -R AMF/amf/public/include/* "$P/include/AMF/"
 
 step x264
 clone mirror/x264 x264 stable
@@ -99,10 +103,30 @@ clone FFmpeg/FFmpeg ffmpeg "$FFMPEG_VERSION"
 cd ffmpeg
 ./configure --prefix="$P/ff" --arch=x86_64 --target-os=mingw32 --cross-prefix=$H- \
   --pkg-config=pkg-config --pkg-config-flags=--static \
-  "${FF_COMPONENTS[@]}" --enable-w32threads \
+  "${FF_COMPONENTS[@]}" --enable-w32threads --enable-pic \
   --extra-cflags="-I$P/include" --extra-ldflags="-L$P/lib -static" \
   --extra-libs="-lstdc++ -lpthread" >/tmp/ff-configure.log
-make -j"$J" >/dev/null && make install >/dev/null
-$H-strip "$P/ff/bin/ffmpeg.exe"
-ls -la "$P/ff/bin/ffmpeg.exe"
+make -j"$J" >/dev/null
+make install >/dev/null
+
+step "radclip-av.dll and ffmpeg.exe"
+# the DLL exports what the player calls (radclip-av.def) and what ffmpeg's own objects need from the
+# libraries: the names they leave undefined that a library defines
+$H-nm -g --defined-only lib*/lib*.a 2>/dev/null | awk 'NF == 3 {print $3, $2}' | sort -u >defined.txt
+$H-nm -u fftools/*.o fftools/*/*.o | awk '$1 == "U" {print $2}' | sort -u >needed.txt
+{
+  echo "LIBRARY radclip-av.dll"
+  echo EXPORTS
+  {
+    awk 'f {print $1} /^EXPORTS/ {f = 1}' "$here/radclip-av.def"
+    # tables and other data are marked, so nothing calls them as functions
+    awk 'NR == FNR {kind[$1] = $2; next} $1 in kind {print $1 (kind[$1] == "T" ? "" : " DATA")}' defined.txt needed.txt
+  } | sort -u -k1,1
+} >all.def
+$H-g++ -shared -o "$P/radclip-av.dll" all.def -static -static-libgcc -static-libstdc++ -s -Wl,--gc-sections \
+  -Wl,--out-implib,libradclip-av.dll.a -Llibavdevice -Llibavfilter -Llibavformat -Llibavcodec -Llibswresample -Llibswscale -Llibavutil -L"$P/lib" \
+  -lavdevice -lavfilter -lavformat -lavcodec -lswresample -lswscale -lavutil -ldav1d -lSvtAv1Enc -lx264 -lx265 \
+  -lbcrypt -lole32 -luser32 -lpsapi -luuid -lshell32 -lpthread -lm
+$H-gcc -s -static -o "$P/ffmpeg.exe" fftools/*.o fftools/*/*.o libradclip-av.dll.a -lpsapi -lshell32 -lole32 -luser32 -lm
+ls -la "$P/radclip-av.dll" "$P/ffmpeg.exe"
 echo BUILD-OK

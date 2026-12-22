@@ -20,4 +20,4 @@ See [CLAUDE.md](CLAUDE.md) for how RadPlayer is built, tested, and released.
 
 ## Licence
 
-MIT, see [LICENSE](LICENSE). The bundled ffmpeg is GPLv3 and the decoding library is LGPLv2.1; their source is attached to each release. Other licences: [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt).
+MIT, see [LICENSE](LICENSE). The bundled FFmpeg is GPLv3, so the installed app as a whole is too; its source is attached to each release. Other licences: [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt).
