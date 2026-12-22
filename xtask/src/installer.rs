@@ -113,15 +113,9 @@ pub fn run(a: &Args) -> Result<(), String> {
         c.check("RadClip's settings are in the RadPlayer folder", wait_until(20, moved));
         c.check("the RadClip folder is gone", !old_data.exists());
     }
-    for f in [
-        "RadPlayer.exe",
-        "radclip-av.dll",
-        "ffmpeg.exe",
-        "LICENSE.txt",
-        "THIRD-PARTY-NOTICES.txt",
-        "COPYING.GPLv3.txt",
-        "unins000.exe",
-    ] {
+    for f in
+        ["RadPlayer.exe", "radclip-av.dll", "ffmpeg.exe", "LICENSE.txt", "THIRD-PARTY-NOTICES.txt", "COPYING.GPLv3.txt", "unins000.exe"]
+    {
         c.check(&format!("installed {f}"), app.join(f).exists());
     }
     c.check("Start menu shortcut", shortcut.exists());
