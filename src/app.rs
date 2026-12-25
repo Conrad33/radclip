@@ -5,7 +5,7 @@ use crate::about::BuildInfo;
 use crate::clip::{ClipDone, ClipState, Format};
 use crate::encoders::Encoders;
 use crate::engine::{Engine, Media, Now};
-use crate::logic::{audio as la, clip as lc, format as lf, frames as lfr, player as lp, playlist as pl, range as lr};
+use crate::logic::{audio as la, clip as lc, format as lf, frames as lfr, player as lp, playlist as pl, range as lr, subs as ls};
 use crate::picture::Pixels;
 use crate::probe::{Probe, TrackInfo};
 use crate::recover::{Cause, Resume};
@@ -13,7 +13,7 @@ use crate::report::Consent;
 use crate::settings::Settings;
 use crate::thumbs::{CacheInfo, Thumbs};
 use crate::update::UpdateInfo;
-use crate::{clip, folder, frames, probe, recover, report, shell, thumbs, update};
+use crate::{clip, folder, frames, probe, recover, report, shell, subs, thumbs, update};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
@@ -23,11 +23,16 @@ pub use lr::Edge;
 /// A picture on the graphics card.
 pub type Image = egui::TextureHandle;
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Page {
     Main,
     Speed,
     Audio,
+    Subs,
+    /// how subtitles look
+    SubLook,
+    /// the choices of one of those, by its place in `subs::STYLES`
+    SubStyle(usize),
 }
 
 /// One open panel at a time.
@@ -165,6 +170,10 @@ pub enum Msg {
     Target(Result<Target, String>, Opened),
     Times(String, Option<Vec<f64>>),
     Probe(String, Result<Probe, String>),
+    /// the subtitle files beside a video
+    Subs(String, Vec<(ls::Track, Vec<ls::Cue>)>),
+    /// a font for the subtitles
+    SubFont(&'static str, Option<&'static [u8]>),
     Thumb(String, thumbs::ListThumb, Option<Pixels>),
     /// the timeline previews, or None if they couldn't be made
     Sheet(String, Option<(Thumbs, Pixels)>),
@@ -245,6 +254,24 @@ pub struct Prefs {
     /// the window stays above other windows
     pub on_top: bool,
     pub shuf: bool,
+    /// subtitles are on, in videos that have them
+    pub subs: bool,
+    pub sub_look: ls::Look,
+}
+
+/// The open video's subtitles.
+#[derive(Default)]
+pub struct Subs {
+    /// what's been read of each track in the video
+    inside: Vec<Vec<ls::Cue>>,
+    /// the files beside it
+    files: Vec<(ls::Track, Vec<ls::Cue>)>,
+    /// the track picked in this video, by its place in `App::sub_tracks`
+    sel: Option<usize>,
+    /// what's on screen now
+    pub shown: Vec<String>,
+    /// the fonts from Windows' folder asked for so far, by file; None until it's read, or if it can't be
+    pub fonts: Vec<(&'static str, Option<&'static [u8]>)>,
 }
 
 /// What the Video info panel shows: ffprobe's facts and the frame times.
@@ -309,6 +336,7 @@ pub struct App {
     pub prefs: Prefs,
     pub a_sel: Option<Vec<usize>>,
     pub a_n: usize,
+    pub subs: Subs,
     /// the Video info panel's facts
     pub info: Info,
     pub sheet: Option<Sheet>,
@@ -372,9 +400,12 @@ impl App {
                 loop_one: set.get("loopOne", false),
                 on_top: set.get("onTop", false),
                 shuf: set.get("shuf", false),
+                subs: set.get("subs", false),
+                sub_look: ls::checked_look(set.get("subLook", ls::start_look())),
             },
             a_sel: None,
             a_n: 0,
+            subs: Subs::default(),
             info: Info::default(),
             sheet: None,
             sheet_at: None,
@@ -605,6 +636,7 @@ impl App {
         (self.info.probe, self.info.probe_err, self.info.probing) = (None, false, false);
         (self.info.times, self.info.counting) = (None, true);
         (self.sheet, self.sheet_at) = (None, None);
+        self.subs = Subs { fonts: std::mem::take(&mut self.subs.fonts), ..Default::default() };
         self.win.drag = None;
         report::note_video(&f.path);
         self.reqs.push(Req::Title(f.name.clone()));
@@ -648,6 +680,12 @@ impl App {
         self.loaded = true;
         self.starting = None;
         self.sheet_at = Some(Instant::now() + Duration::from_millis(400));
+        if let Some(p) = self.cur().map(|f| f.path.clone()) {
+            self.spawn(move || {
+                let found = subs::beside(&p);
+                Msg::Subs(p, found)
+            });
+        }
         self.audio_apply();
         // track names and default flags come from the file's details
         if self.n_tracks() > 1 {
@@ -964,6 +1002,66 @@ impl App {
     }
     pub fn audio_apply(&self) {
         self.engine.audio().set_tracks(&self.heard_tracks());
+    }
+
+    // ---------- subtitles ----------
+
+    /// The video's own subtitle tracks, then the files beside it.
+    pub fn sub_tracks(&self) -> Vec<ls::Track> {
+        let inside = self.media.iter().flat_map(|m| m.subs.iter());
+        inside.chain(self.subs.files.iter().map(|f| &f.0)).cloned().collect()
+    }
+    /// The track that's on.
+    pub fn sub_on(&self) -> Option<usize> {
+        if !self.prefs.subs {
+            return None;
+        }
+        ls::pick(&self.sub_tracks(), self.subs.sel, &self.set.get("subLang", String::new()))
+    }
+    /// Turns subtitles off, or a track on. Both carry over to the next video: the track as its language.
+    pub fn set_subs(&mut self, track: Option<usize>) {
+        self.prefs.subs = track.is_some();
+        self.keep("subs", track.is_some());
+        if let Some(i) = track {
+            self.subs.sel = Some(i);
+            if let Some(t) = self.sub_tracks().get(i).filter(|t| !t.lang.is_empty()) {
+                self.keep("subLang", &t.lang);
+            }
+        }
+    }
+    /// The CC button: off, or on with the track that suits.
+    pub fn flip_subs(&mut self) {
+        self.prefs.subs = !self.prefs.subs;
+        self.keep("subs", self.prefs.subs);
+    }
+    pub fn set_sub_look(&mut self, look: ls::Look) {
+        self.prefs.sub_look = look;
+        self.keep("subLook", look);
+    }
+
+    /// Takes the subtitles read since the last time, and finds the ones to show now.
+    fn tick_subs(&mut self) {
+        for (i, c) in self.engine.take_cues() {
+            if self.subs.inside.len() <= i {
+                self.subs.inside.resize_with(i + 1, Vec::new);
+            }
+            ls::add(&mut self.subs.inside[i], c);
+        }
+        let n = self.media.as_ref().map_or(0, |m| m.subs.len());
+        let on = self.sub_on();
+        if on.is_some()
+            && let Some(file) = ls::font_file(ls::value(&self.prefs.sub_look, ls::FAMILY))
+            && !self.subs.fonts.iter().any(|f| f.0 == file)
+        {
+            self.subs.fonts.push((file, None));
+            self.spawn(move || Msg::SubFont(file, subs::font(file)));
+        }
+        let cues = on.and_then(|i| if i < n { self.subs.inside.get(i) } else { self.subs.files.get(i - n).map(|f| &f.1) });
+        let now = cues.map_or_else(Vec::new, |c| ls::at(c, self.t));
+        if self.subs.shown != now {
+            self.subs.shown = now.into_iter().map(str::to_owned).collect();
+            self.dirty = true;
+        }
     }
 
     // ---------- panels ----------
@@ -1372,6 +1470,7 @@ impl App {
         if self.loaded && self.t != n.t {
             self.t = n.t;
         }
+        self.tick_subs();
         if let Some(h) = &mut self.hold {
             // an even pace, about 12 frames a second
             if h.next <= now && self.step_q == 0 {
@@ -1476,6 +1575,12 @@ impl App {
                     Err(_) => self.info.probe_err = true,
                 }
                 self.audio_apply();
+            }
+            Msg::Subs(p, found) if here(self, &p) => self.subs.files = found,
+            Msg::SubFont(file, font) => {
+                if let Some(f) = self.subs.fonts.iter_mut().find(|f| f.0 == file) {
+                    f.1 = font;
+                }
             }
             Msg::Thumb(p, t, px) => {
                 self.list.thumb_jobs -= 1;

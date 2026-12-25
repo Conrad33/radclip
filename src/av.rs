@@ -2,6 +2,7 @@
 
 use crate::avsys::*;
 use crate::gpu::{Colour, Frame, Gpu, Look, PlaneData, Uploader};
+use crate::logic::subs;
 use crate::stretch::Sample;
 use std::collections::VecDeque;
 use std::ffi::{CStr, CString, c_int, c_void};
@@ -75,6 +76,8 @@ pub struct Input {
     cover: Option<usize>,
     /// stream numbers of the audio tracks, in order
     pub audio: Vec<usize>,
+    /// stream numbers of the text subtitles, in order, and how each is written
+    pub subs: Vec<(usize, subs::Kind)>,
     /// seconds; 0 when unknown
     pub duration: f64,
     /// seconds taken off every timestamp
@@ -108,7 +111,17 @@ impl Input {
                 return Err(err(r));
             }
             let size = std::fs::metadata(path).map_or(0, |m| m.len());
-            let mut me = Input { ctx, video: None, cover: None, audio: vec![], duration: 0.0, origin: 0.0, size, held: VecDeque::new() };
+            let mut me = Input {
+                ctx,
+                video: None,
+                cover: None,
+                audio: vec![],
+                subs: vec![],
+                duration: 0.0,
+                origin: 0.0,
+                size,
+                held: VecDeque::new(),
+            };
             // MP4 and MKV headers say everything needed. Reading packets to find out more takes a
             // while, so it's only done when something is missing.
             if me.streams().is_empty() || (*ctx).duration <= 0 || me.streams().iter().any(|s| !complete(*s)) {
@@ -126,8 +139,10 @@ impl Input {
             if video.is_none() && audio.is_empty() {
                 return Err("No video or sound in this file".into());
             }
+            let subs: Vec<_> =
+                streams.iter().enumerate().filter_map(|(i, s)| Some((i, subtitle_kind((*(**s).codecpar).codec_id)?))).collect();
             for (i, s) in streams.iter().enumerate() {
-                if Some(i) != video && !is(s, AVMEDIA_TYPE_AUDIO) {
+                if Some(i) != video && !is(s, AVMEDIA_TYPE_AUDIO) && subs.iter().all(|x| x.0 != i) {
                     (**s).discard = AVDISCARD_ALL;
                 }
             }
@@ -138,7 +153,7 @@ impl Input {
             {
                 me.origin = (*streams[v]).start_time as f64 * me.base(v);
             }
-            (me.video, me.cover, me.audio) = (video, pic, audio);
+            (me.video, me.cover, me.audio, me.subs) = (video, pic, audio, subs);
             me.duration = if (*ctx).duration > 0 { (*ctx).duration as f64 / 1e6 } else { 0.0 };
             Ok(me)
         }
@@ -170,14 +185,14 @@ impl Input {
         let kbps = |stream: usize| {
             // SAFETY: streams and their parameters live as long as the context.
             let b = unsafe { (*self.params(stream)).bit_rate };
-            (b > 0).then(|| b as f64 / 1000.0)
+            (b > 0).then_some(b as f64 / 1000.0)
         };
         let v = self.video?;
         if let Some(v) = kbps(v) {
             return Some(v);
         }
         let audio: f64 = self.audio.iter().map(|a| kbps(*a).unwrap_or(128.0)).sum();
-        (self.size > 0 && self.duration > 0.0).then(|| self.size as f64 * 8.0 / 1000.0 / self.duration - audio).filter(|v| *v > 0.0)
+        (self.size > 0 && self.duration > 0.0).then_some(self.size as f64 * 8.0 / 1000.0 / self.duration - audio).filter(|v| *v > 0.0)
     }
 
     /// The video's average frame rate, if the file says; 0 without a video.
@@ -305,6 +320,25 @@ impl Input {
             }
         }
         pos
+    }
+
+    /// The text subtitle tracks, in `subs`' order.
+    pub fn sub_tracks(&self) -> Vec<subs::Track> {
+        let track = |(i, _): &(usize, subs::Kind)| {
+            // SAFETY: streams live as long as the context.
+            let (tags, flags) = unsafe {
+                let s = &*self.streams()[*i];
+                (tags(s.metadata), s.disposition as u32)
+            };
+            let get = |k: &str| tags.iter().find(|t| t.0.eq_ignore_ascii_case(k)).map_or_else(String::new, |t| t.1.trim().to_string());
+            subs::Track {
+                lang: get("language"),
+                name: get("title"),
+                default: flags & AV_DISPOSITION_DEFAULT != 0,
+                forced: flags & AV_DISPOSITION_FORCED != 0,
+            }
+        };
+        self.subs.iter().map(track).collect()
     }
 
     /// The cover picture's file (a JPEG or PNG), if the file has one.
@@ -443,6 +477,16 @@ fn tags(d: *const AVDictionary) -> Vec<(String, String)> {
     }
 }
 
+/// How a subtitle codec's text is written; None for the ones that are pictures.
+fn subtitle_kind(id: AVCodecID) -> Option<subs::Kind> {
+    match id {
+        AV_CODEC_ID_SUBRIP | AV_CODEC_ID_WEBVTT | AV_CODEC_ID_TEXT => Some(subs::Kind::Plain),
+        AV_CODEC_ID_ASS | AV_CODEC_ID_SSA => Some(subs::Kind::Ass),
+        AV_CODEC_ID_MOV_TEXT => Some(subs::Kind::Mov),
+        _ => None,
+    }
+}
+
 /// Whether a stream's header is enough to decode it.
 /// # Safety
 /// `s` must be a live stream of an open format context.
@@ -471,6 +515,18 @@ impl Packet {
     pub fn size(&self) -> usize {
         // SAFETY: as above.
         unsafe { (*self.0).size as usize }
+    }
+    pub fn data(&self) -> &[u8] {
+        // SAFETY: the packet's data is `size` bytes, and lives as long as it does.
+        unsafe {
+            let p = &*self.0;
+            if p.data.is_null() || p.size <= 0 { &[] } else { std::slice::from_raw_parts(p.data, p.size as usize) }
+        }
+    }
+    /// how long it shows, in its stream's units; 0 when unknown
+    pub fn duration(&self) -> i64 {
+        // SAFETY: the packet is valid.
+        unsafe { (*self.0).duration }
     }
     pub fn key(&self) -> bool {
         // SAFETY: as above.
