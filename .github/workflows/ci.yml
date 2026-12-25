@@ -25,9 +25,8 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
+      # the version in rust-toolchain.toml
+      - run: rustup toolchain install --no-self-update
       - uses: Swatinem/rust-cache@v2
         with:
           # saved by main only: a pull request's own cache would only help its reruns, and saving it
