@@ -172,10 +172,11 @@ pub fn packet(kind: Kind, data: &[u8]) -> Option<String> {
         Kind::Mov => {
             let n = usize::from(u16::from_be_bytes([*data.first()?, *data.get(1)?]));
             let text = data.get(2..2 + n)?;
-            match text {
+            // plain text, but ffmpeg leaves SubRip's character codes in when it makes an MP4 from it
+            unescape(match text {
                 [0xfe, 0xff, rest @ ..] => utf16(rest, u16::from_be_bytes),
                 _ => String::from_utf8_lossy(text).into_owned(),
-            }
+            })
         }
     };
     tidy(&s)
@@ -253,7 +254,11 @@ fn time(s: &str) -> Option<f64> {
 /// written by name put in.
 fn plain(s: &str) -> String {
     let s = strip(s, '<', '>', |c| c.is_ascii_alphanumeric() || c == '/');
-    let s = strip(&s, '{', '}', |c| c == '\\');
+    unescape(strip(&s, '{', '}', |c| c == '\\'))
+}
+
+/// `&amp;` and the like as the characters they stand for.
+fn unescape(s: String) -> String {
     [("&lt;", "<"), ("&gt;", ">"), ("&nbsp;", " "), ("&lrm;", ""), ("&rlm;", ""), ("&amp;", "&")]
         .iter()
         .fold(s, |s, (a, b)| s.replace(a, b))
@@ -426,6 +431,7 @@ mod tests {
         // the style records after the text are left out
         assert_eq!(packet(Kind::Mov, b"\0\x02Hi\0\0\0\x08styl").as_deref(), Some("Hi"));
         assert_eq!(packet(Kind::Mov, b"\0\x06\xfe\xff\0H\0i").as_deref(), Some("Hi"));
+        assert_eq!(packet(Kind::Mov, b"\0\x09A &amp; B").as_deref(), Some("A & B"));
         // MP4 fills the gaps between subtitles with empty ones
         assert_eq!(packet(Kind::Mov, b"\0\0"), None);
         assert_eq!((packet(Kind::Mov, b"\0"), packet(Kind::Mov, b"\0\x09Hi"), packet(Kind::Ass, b"1,2")), (None, None, None));
