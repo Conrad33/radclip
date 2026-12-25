@@ -185,14 +185,14 @@ impl Input {
         let kbps = |stream: usize| {
             // SAFETY: streams and their parameters live as long as the context.
             let b = unsafe { (*self.params(stream)).bit_rate };
-            (b > 0).then(|| b as f64 / 1000.0)
+            (b > 0).then_some(b as f64 / 1000.0)
         };
         let v = self.video?;
         if let Some(v) = kbps(v) {
             return Some(v);
         }
         let audio: f64 = self.audio.iter().map(|a| kbps(*a).unwrap_or(128.0)).sum();
-        (self.size > 0 && self.duration > 0.0).then(|| self.size as f64 * 8.0 / 1000.0 / self.duration - audio).filter(|v| *v > 0.0)
+        (self.size > 0 && self.duration > 0.0).then_some(self.size as f64 * 8.0 / 1000.0 / self.duration - audio).filter(|v| *v > 0.0)
     }
 
     /// The video's average frame rate, if the file says; 0 without a video.
