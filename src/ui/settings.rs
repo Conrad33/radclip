@@ -77,7 +77,9 @@ pub fn draw(ui: &mut Ui, app: &mut App) {
     let above = if sub { 49.0 } else { 0.0 };
     // a long list (a film's subtitles) scrolls
     let lh = (rows.len() as f32 * rh).min((h - 90.0 - 56.0 - 16.0 - above).max(rh * 3.0));
-    let (pw, ph) = (need.clamp(250.0, 400.0).min(w - 28.0), 16.0 + lh + above);
+    // room for each option's name and its longest choice
+    let least = if page == Page::SubLook { 310.0 } else { 250.0 };
+    let (pw, ph) = (need.clamp(least, 400.0).min(w - 28.0), 16.0 + lh + above);
     let r = rect(w - 14.0 - pw, h - 90.0 - ph, pw, ph);
     let p = ui.painter().clone();
     panel(&p, r, 12.0, rgba(0x1c1c1ceb));
@@ -122,7 +124,8 @@ pub fn draw(ui: &mut Ui, app: &mut App) {
                 let b = rect(r.min.x, y, pw, rh);
                 let resp = row(ui, b, &s, Role::Button);
                 left(&p, &s, rect(r.min.x + if sub { 36.0 } else { 16.0 }, y, pw - 48.0, rh), text(14.0), INK);
-                let val = rect(r.min.x + pw / 2.0, y, pw / 2.0 - 34.0, rh);
+                let vx = if page == Page::SubLook { 48.0 + width(ui.ctx(), &s, text(14.0)) } else { pw / 2.0 };
+                let val = rect(r.min.x + vx, y, pw - vx - 34.0, rh);
                 match kind {
                     Row::Go(pg) => {
                         icons::paint(&p, icons::RIGHT, rect(b.max.x - 30.0, b.center().y - 10.0, 20.0, 20.0), MUTE);

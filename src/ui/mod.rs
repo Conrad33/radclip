@@ -19,6 +19,8 @@ mod tests;
 mod title;
 mod widgets;
 
+pub use style::FONTS;
+
 use crate::app::{App, Fresh, Open, Sheet};
 use crate::picture::Pixels;
 use egui::{Context, CursorIcon, Event, Id, Key, Modifiers, PointerButton, Rect, TextureHandle, TextureOptions, pos2, vec2};

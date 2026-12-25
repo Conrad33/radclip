@@ -241,6 +241,15 @@ fn subtitles_turn_on_from_the_button_and_change_in_the_menu() {
         h.run_steps(2);
     }
     assert_eq!((h.state().page, ls::value(&h.state().prefs.sub_look, ls::SIZE)), (Page::SubLook, 150));
+    for name in ["Character edge style", "Outline", "Window opacity", "50%", "Font family", "Proportional Serif"] {
+        h.get_by_label(name).click();
+        h.run_steps(2);
+    }
+    let look = h.state().prefs.sub_look;
+    assert_eq!([ls::EDGE, ls::WINDOW_OPACITY, ls::FAMILY].map(|i| ls::value(&look, i)), [ls::OUTLINE, 50, ls::SERIF]);
+    until(&mut h, "the font", |a| a.subs.fonts.iter().any(|f| f.0 == "times.ttf" && f.1.is_some()));
+    h.run_steps(3);
+    assert!(h.ctx.fonts(|f| f.definitions().families.contains_key(&egui::FontFamily::Name("times.ttf".into()))));
     h.get_by_label("Reset").click();
     h.run_steps(2);
     assert_eq!(h.state().prefs.sub_look, ls::start_look());

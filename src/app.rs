@@ -172,6 +172,8 @@ pub enum Msg {
     Probe(String, Result<Probe, String>),
     /// the subtitle files beside a video
     Subs(String, Vec<(ls::Track, Vec<ls::Cue>)>),
+    /// a font for the subtitles
+    SubFont(&'static str, Option<&'static [u8]>),
     Thumb(String, thumbs::ListThumb, Option<Pixels>),
     /// the timeline previews, or None if they couldn't be made
     Sheet(String, Option<(Thumbs, Pixels)>),
@@ -268,6 +270,8 @@ pub struct Subs {
     sel: Option<usize>,
     /// what's on screen now
     pub shown: Vec<String>,
+    /// the fonts from Windows' folder asked for so far, by file; None until it's read, or if it can't be
+    pub fonts: Vec<(&'static str, Option<&'static [u8]>)>,
 }
 
 /// What the Video info panel shows: ffprobe's facts and the frame times.
@@ -632,7 +636,7 @@ impl App {
         (self.info.probe, self.info.probe_err, self.info.probing) = (None, false, false);
         (self.info.times, self.info.counting) = (None, true);
         (self.sheet, self.sheet_at) = (None, None);
-        self.subs = Subs::default();
+        self.subs = Subs { fonts: std::mem::take(&mut self.subs.fonts), ..Default::default() };
         self.win.drag = None;
         report::note_video(&f.path);
         self.reqs.push(Req::Title(f.name.clone()));
@@ -1044,7 +1048,15 @@ impl App {
             ls::add(&mut self.subs.inside[i], c);
         }
         let n = self.media.as_ref().map_or(0, |m| m.subs.len());
-        let cues = self.sub_on().and_then(|i| if i < n { self.subs.inside.get(i) } else { self.subs.files.get(i - n).map(|f| &f.1) });
+        let on = self.sub_on();
+        if on.is_some()
+            && let Some(file) = ls::font_file(ls::value(&self.prefs.sub_look, ls::FAMILY))
+            && !self.subs.fonts.iter().any(|f| f.0 == file)
+        {
+            self.subs.fonts.push((file, None));
+            self.spawn(move || Msg::SubFont(file, subs::font(file)));
+        }
+        let cues = on.and_then(|i| if i < n { self.subs.inside.get(i) } else { self.subs.files.get(i - n).map(|f| &f.1) });
         let now = cues.map_or_else(Vec::new, |c| ls::at(c, self.t));
         if self.subs.shown != now {
             self.subs.shown = now.into_iter().map(str::to_owned).collect();
@@ -1565,6 +1577,11 @@ impl App {
                 self.audio_apply();
             }
             Msg::Subs(p, found) if here(self, &p) => self.subs.files = found,
+            Msg::SubFont(file, font) => {
+                if let Some(f) = self.subs.fonts.iter_mut().find(|f| f.0 == file) {
+                    f.1 = font;
+                }
+            }
             Msg::Thumb(p, t, px) => {
                 self.list.thumb_jobs -= 1;
                 let x = self.list.thumbs.entry(p.clone()).or_default();

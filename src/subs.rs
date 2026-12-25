@@ -1,4 +1,4 @@
-//! Subtitle files beside a video: Film.srt or Film.en.vtt for Film.mkv.
+//! Subtitle files beside a video (Film.srt or Film.en.vtt for Film.mkv), and the fonts to show them in.
 
 use crate::logic::format as lf;
 use crate::logic::subs::{self, Cue, Track};
@@ -32,6 +32,11 @@ pub fn beside(path: &str) -> Vec<(Track, Vec<Cue>)> {
     }
     found.sort_by(|a, b| a.0.cmp(&b.0));
     found.into_iter().map(|(_, t, c)| (t, c)).collect()
+}
+
+/// One of Windows' fonts, kept for the life of the app, like every font egui has.
+pub fn font(file: &str) -> Option<&'static [u8]> {
+    Some(std::fs::read(Path::new(crate::ui::FONTS).join(file)).ok()?.leak())
 }
 
 /// Text in this PC's own older encoding, which subtitle files that aren't Unicode usually have.

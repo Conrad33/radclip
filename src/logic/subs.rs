@@ -329,11 +329,30 @@ pub struct Style {
 }
 
 /// Places in `STYLES`.
-pub const COLOUR: usize = 0;
-pub const SIZE: usize = 1;
-pub const BACK_COLOUR: usize = 2;
-pub const BACK_OPACITY: usize = 3;
-pub const OPACITY: usize = 4;
+pub const FAMILY: usize = 0;
+pub const COLOUR: usize = 1;
+pub const SIZE: usize = 2;
+pub const BACK_COLOUR: usize = 3;
+pub const BACK_OPACITY: usize = 4;
+pub const WINDOW_COLOUR: usize = 5;
+pub const WINDOW_OPACITY: usize = 6;
+pub const EDGE: usize = 7;
+pub const OPACITY: usize = 8;
+
+/// The font families' values.
+pub const MONO_SERIF: u32 = 0;
+pub const SERIF: u32 = 1;
+pub const MONO_SANS: u32 = 2;
+pub const SANS: u32 = 3;
+pub const CASUAL: u32 = 4;
+pub const CURSIVE: u32 = 5;
+pub const SMALL_CAPS: u32 = 6;
+
+/// The edge styles' values.
+pub const DROP_SHADOW: u32 = 1;
+pub const RAISED: u32 = 2;
+pub const DEPRESSED: u32 = 3;
+pub const OUTLINE: u32 = 4;
 
 /// YouTube's colours for captions, 0xRRGGBB. Its black is this dark grey.
 const COLOURS: &[(&str, u32)] = &[
@@ -347,8 +366,23 @@ const COLOURS: &[(&str, u32)] = &[
     ("Black", 0x080808),
 ];
 
+const OPACITIES: &[(&str, u32)] = &[("0%", 0), ("25%", 25), ("50%", 50), ("75%", 75), ("100%", 100)];
+
 /// The options, in YouTube's order and with its choices.
-pub const STYLES: [Style; 5] = [
+pub const STYLES: [Style; 9] = [
+    Style {
+        name: "Font family",
+        choices: &[
+            ("Monospaced Serif", MONO_SERIF),
+            ("Proportional Serif", SERIF),
+            ("Monospaced Sans-Serif", MONO_SANS),
+            ("Proportional Sans-Serif", SANS),
+            ("Casual", CASUAL),
+            ("Cursive", CURSIVE),
+            ("Small Capitals", SMALL_CAPS),
+        ],
+        start: 3,
+    },
     Style { name: "Font color", choices: COLOURS, start: 0 },
     Style {
         name: "Font size",
@@ -356,7 +390,14 @@ pub const STYLES: [Style; 5] = [
         start: 2,
     },
     Style { name: "Background color", choices: COLOURS, start: 7 },
-    Style { name: "Background opacity", choices: &[("0%", 0), ("25%", 25), ("50%", 50), ("75%", 75), ("100%", 100)], start: 3 },
+    Style { name: "Background opacity", choices: OPACITIES, start: 3 },
+    Style { name: "Window color", choices: COLOURS, start: 7 },
+    Style { name: "Window opacity", choices: OPACITIES, start: 0 },
+    Style {
+        name: "Character edge style",
+        choices: &[("None", 0), ("Drop Shadow", DROP_SHADOW), ("Raised", RAISED), ("Depressed", DEPRESSED), ("Outline", OUTLINE)],
+        start: 0,
+    },
     Style { name: "Font opacity", choices: &[("25%", 25), ("50%", 50), ("75%", 75), ("100%", 100)], start: 3 },
 ];
 
@@ -375,6 +416,17 @@ pub fn checked_look(l: Look) -> Look {
 /// An option's value.
 pub fn value(l: &Look, i: usize) -> u32 {
     STYLES[i].choices[l[i]].1
+}
+
+/// The file in Windows' fonts for a family, when it isn't one the interface already has.
+pub fn font_file(family: u32) -> Option<&'static str> {
+    match family {
+        MONO_SERIF => Some("cour.ttf"),
+        SERIF => Some("times.ttf"),
+        CASUAL => Some("comic.ttf"),
+        CURSIVE => Some("segoesc.ttf"),
+        _ => None,
+    }
 }
 
 /// The text's size for a video shown `w` by `h`: YouTube's, 16 at 640×360, but never too small to read.
@@ -507,6 +559,7 @@ mod tests {
         let mut l = start_look();
         assert_eq!((value(&l, COLOUR), value(&l, SIZE), value(&l, BACK_OPACITY)), (0xffffff, 100, 75));
         assert_eq!((value(&l, BACK_COLOUR), value(&l, OPACITY)), (0x080808, 100));
+        assert_eq!((value(&l, FAMILY), value(&l, WINDOW_OPACITY), value(&l, EDGE), font_file(value(&l, FAMILY))), (SANS, 0, 0, None));
         l[SIZE] = 99;
         assert_eq!(checked_look(l), start_look());
         assert_eq!((font_size(640.0, 360.0, 100), font_size(1920.0, 1080.0, 150)), (16.0, 72.0));

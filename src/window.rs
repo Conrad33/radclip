@@ -1502,6 +1502,7 @@ mod tests {
     fn ui_screens() {
         use crate::app::Open;
         use crate::logic::range::Edge;
+        use crate::logic::subs as ls;
         let dir = std::path::PathBuf::from(std::env::var_os("RADPLAYER_SCREENS").expect("set RADPLAYER_SCREENS to a folder"));
         std::fs::create_dir_all(&dir).unwrap();
         let media = std::env::var("RADPLAYER_SCREENS_MEDIA").unwrap_or_else(|_| format!("{}/test/media", env!("CARGO_MANIFEST_DIR")));
@@ -1600,6 +1601,16 @@ mod tests {
         shoot(&mut app, &mut u, "subtitles-menu", &still);
         app.page = crate::app::Page::SubLook;
         shoot(&mut app, &mut u, "subtitles-options", &still);
+        let mut look = app.prefs.sub_look;
+        // Proportional Serif, a blue window at 50% and an outline
+        for (i, choice) in
+            [(ls::FAMILY, 1), (ls::COLOUR, 1), (ls::BACK_OPACITY, 0), (ls::WINDOW_COLOUR, 4), (ls::WINDOW_OPACITY, 2), (ls::EDGE, 4)]
+        {
+            look[i] = choice;
+        }
+        app.set_sub_look(look);
+        let font = |a: &App| still(a) && a.subs.fonts.iter().any(|f| f.1.is_some());
+        shoot(&mut app, &mut u, "subtitles-styled", &font);
     }
 
     /// The window's own loop, on a hidden window: when egui asks to draw again later, it has to,
