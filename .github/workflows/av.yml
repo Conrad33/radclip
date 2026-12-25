@@ -1,5 +1,6 @@
 # FFmpeg as radclip-av.dll, and ffmpeg.exe on top of it, for CI's tests and Build's installer, with
-# their sources. Cached until the build scripts change, so it's usually just restored.
+# their sources. Cached until the build scripts change, so it's usually just restored. The encoders,
+# half of the build, are also cached on their own, for changes that are only to FFmpeg.
 name: FFmpeg
 
 on:
@@ -19,7 +20,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: out-av
-          key: ffmpeg-${{ hashFiles('tools/build-ffmpeg.sh', 'tools/ffmpeg-components.sh', 'tools/versions.sh', 'tools/radclip-av.def') }}
+          key: ffmpeg-${{ hashFiles('tools/build-encoders.sh', 'tools/build-ffmpeg.sh', 'tools/ffmpeg-components.sh', 'tools/versions.sh', 'tools/radclip-av.def') }}
       - name: Install build tools
         if: steps.cache.outputs.cache-hit != 'true'
         env:
@@ -30,16 +31,42 @@ jobs:
           # the C++ encoders (x265, SVT-AV1) need the threads-capable MinGW runtime
           sudo update-alternatives --set x86_64-w64-mingw32-gcc /usr/bin/x86_64-w64-mingw32-gcc-posix
           sudo update-alternatives --set x86_64-w64-mingw32-g++ /usr/bin/x86_64-w64-mingw32-g++-posix
+          # where the build goes, so the cache's files can be put there too
+          sudo mkdir -p /opt/w64 /opt/src
+          sudo chown -R "$USER" /opt/w64 /opt/src
+      # FFmpeg's own version is in the same file as the encoders' and doesn't change them
+      - name: What the encoders are built from
+        id: encoders
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: echo "key=$(grep -v '^FFMPEG_VERSION=' tools/versions.sh | cat - tools/build-encoders.sh | sha256sum | cut -c1-40)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: encoders-cache
+        if: steps.cache.outputs.cache-hit != 'true'
+        with:
+          path: |
+            /opt/w64
+            /opt/src
+          key: encoders-${{ steps.encoders.outputs.key }}
+      - name: Build the encoders
+        if: steps.cache.outputs.cache-hit != 'true' && steps.encoders-cache.outputs.cache-hit != 'true'
+        run: bash tools/build-encoders.sh
+      # saved now, not at the end: FFmpeg is built in the same folders
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: steps.cache.outputs.cache-hit != 'true' && steps.encoders-cache.outputs.cache-hit != 'true'
+        with:
+          path: |
+            /opt/w64
+            /opt/src
+          key: encoders-${{ steps.encoders.outputs.key }}
       - name: Build radclip-av.dll and ffmpeg.exe
         if: steps.cache.outputs.cache-hit != 'true'
-        run: sudo -E bash tools/build-ffmpeg.sh
+        run: bash tools/build-ffmpeg.sh
       - name: Pack them and their sources (the GPL requires publishing them)
         if: steps.cache.outputs.cache-hit != 'true'
         run: |
           s="$GITHUB_WORKSPACE/src-av/radclip-ffmpeg-sources"
           mkdir -p out-av "$s/AMF/amf/public"
           cp /opt/w64/radclip-av.dll /opt/w64/ffmpeg.exe out-av/
-          sudo git config --system --add safe.directory '*'
           cd /opt/src
           for r in nvh x264 x265 svt dav1d ffmpeg; do
             git -C "$r" archive --prefix="$r/" HEAD | tar -x -C "$s"
@@ -48,8 +75,12 @@ jobs:
           cp -R AMF/amf/public/include "$s/AMF/amf/public/"
           echo "AMF $(git -C AMF remote get-url origin) $(git -C AMF rev-parse HEAD)" >> "$s/SOURCES.txt"
           cd "$GITHUB_WORKSPACE"
-          cp tools/build-ffmpeg.sh tools/ffmpeg-components.sh tools/versions.sh tools/radclip-av.def "$s/"
-          tar -cJf out-av/radclip-ffmpeg-sources.tar.xz -C src-av radclip-ffmpeg-sources
+          cp tools/build-encoders.sh tools/build-ffmpeg.sh tools/ffmpeg-components.sh tools/versions.sh tools/radclip-av.def "$s/"
+          # published with a release as it is. Named to sort last there, just above GitHub's own "Source
+          # code" archives
+          XZ_OPT=-T0 tar -cJf out-av/RadPlayer-Source-ffmpeg.tar.xz -C src-av radclip-ffmpeg-sources
+          # grep reads the whole list: -q would stop early and fail tar, which pipefail counts
+          tar -tJf out-av/RadPlayer-Source-ffmpeg.tar.xz | grep '/ffmpeg/configure$' >/dev/null || { echo "::error::The source archive has no ffmpeg source"; exit 1; }
           ls -la out-av
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

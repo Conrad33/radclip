@@ -4,9 +4,9 @@
 #   also be run by hand (Actions → Build → Run workflow). Building on main also keeps ffmpeg cached
 #   there, so pull requests always find it (a cache made on one PR's branch can't be used by another).
 # - A version tag (v1.2.0) also signs the installer for the updater and opens a draft release with it,
-#   to check and publish. Every other build goes through the same release steps (the ffmpeg source
-#   archive, signing with a throwaway key) without keeping their results, so a change that breaks a
-#   release fails on its pull request instead of on release day.
+#   to check and publish. Every other build is signed too, with a throwaway key and without
+#   keeping the signature, so a change that breaks a release fails on its pull request instead of on
+#   release day.
 name: Build
 
 on:
@@ -33,7 +33,7 @@ jobs:
 
   app:
     needs: av
-    runs-on: windows-latest
+    runs-on: windows-2025
     timeout-minutes: 30
     env:
       # what About shows: a release, or a test build from a PR or main, with its commit and run
@@ -74,8 +74,10 @@ jobs:
         if: env.HAS_SENTRY == 'true' && github.event_name != 'pull_request'
         env:
           SENTRY_PROJECT: conrad-7a/radclip
+          # renovate: datasource=npm depName=@sentry/cli
+          SENTRY_CLI_VERSION: 4.6.0
           SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
-        run: npx -y @sentry/cli@4.6.0 debug-files upload --include-sources target/release/radplayer.exe target/release/radplayer.pdb
+        run: npx -y "@sentry/cli@$env:SENTRY_CLI_VERSION" debug-files upload --include-sources target/release/radplayer.exe target/release/radplayer.pdb
       # main's is also what pull requests' startup times are compared with, until the next merge: built
       # as it ships, as the startup job builds a pull request
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -95,7 +97,7 @@ jobs:
   # so the installer doesn't wait for it
   startup:
     needs: av
-    runs-on: windows-latest
+    runs-on: windows-2025
     timeout-minutes: 30
     permissions:
       contents: read
@@ -175,7 +177,7 @@ jobs:
   # previews and frame times of a clip in each container and codec, and the encoders it uses
   exports:
     needs: av
-    runs-on: windows-latest
+    runs-on: windows-2025
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -200,7 +202,7 @@ jobs:
   screens:
     if: github.event_name == 'pull_request'
     needs: av
-    runs-on: windows-latest
+    runs-on: windows-2025
     timeout-minutes: 30
     outputs:
       changed: ${{ steps.draw.outputs.changed }}
@@ -299,7 +301,7 @@ jobs:
   package:
     needs: [av, app]
     # Inno Setup only runs on Windows; the steps are bash (Git's), as on Linux
-    runs-on: windows-latest
+    runs-on: windows-2025
     timeout-minutes: 20
     defaults:
       run:
@@ -342,19 +344,9 @@ jobs:
           MSYS2_ARG_CONV_EXCL='*' "$iscc" /Q /DVERSION=${{ steps.version.outputs.version }} "${label[@]}" installer/radplayer.iss
           mkdir -p release
           mv installer/RadPlayer-Setup-*.exe release/
-          # the ffmpeg source archive, made on every build but only kept for releases: for a PR it
-          # would just make the download bigger. Named to sort last, just above GitHub's own "Source
-          # code" archives on the release page
-          # (relative: tar takes the colon after a Windows drive letter for a remote machine's name)
-          out=$([ "$GITHUB_REF_TYPE" = tag ] && echo release || echo source-check)
-          mkdir -p "$out"
-          # not "src": that's the app's own code
-          mkdir sources
-          tar -xJf artifacts/av/radclip-ffmpeg-sources.tar.xz -C sources
-          XZ_OPT=-T0 tar -cJf "$out/RadPlayer-Source-ffmpeg.tar.xz" -C sources .
-          # grep reads the whole list: -q would stop early and fail tar, which pipefail counts
-          tar -tJf "$out/RadPlayer-Source-ffmpeg.tar.xz" | grep '/configure$' >/dev/null || { echo "::error::The source archive has no ffmpeg source"; exit 1; }
-          ls -la release "$out/RadPlayer-Source-ffmpeg.tar.xz"
+          # only a release needs ffmpeg's sources next to it: for a PR they would just make the download bigger
+          if [ "$GITHUB_REF_TYPE" = tag ]; then cp artifacts/av/RadPlayer-Source-ffmpeg.tar.xz release/; fi
+          ls -la release
       - name: Sign the installer for the updater
         env:
           # only a release gets the real key
@@ -397,7 +389,7 @@ jobs:
   install:
     needs: package
     if: ${{ !cancelled() }}
-    runs-on: windows-latest
+    runs-on: windows-2025
     timeout-minutes: 20
     steps:
       - if: needs.package.result != 'success'

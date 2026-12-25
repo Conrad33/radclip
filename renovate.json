@@ -18,14 +18,29 @@
   "customManagers": [
     {
       "customType": "regex",
-      "description": "What the build scripts build (tools/versions.sh), and the tools the workflows install (Inno Setup, actionlint)",
+      "description": "What the build scripts build (tools/versions.sh), and the tools the workflows install (Inno Setup, actionlint, Sentry's command line)",
       "managerFilePatterns": ["/^tools/versions\\.sh$/", "/^\\.github/workflows/(build|ci)\\.yml$/"],
       "matchStrings": [
         "# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)(?: registryUrl=(?<registryUrl>\\S+))?(?: versioning=(?<versioning>\\S+))?\\s*\\n\\s*[A-Za-z0-9_]+(?:=|: ) *(?<currentValue>\\S+)"
       ]
+    },
+    {
+      "customType": "regex",
+      "description": "What tools/versions.sh has as a commit of a branch: x264 and x265",
+      "managerFilePatterns": ["/^tools/versions\\.sh$/"],
+      "matchStrings": [
+        "# renovate: datasource=(?<datasource>git-refs) depName=(?<depName>\\S+) packageName=(?<packageName>\\S+) branch=(?<currentValue>\\S+)\\s*\\n\\s*[A-Z0-9_]+=(?<currentDigest>[0-9a-f]{40})"
+      ]
     }
   ],
   "packageRules": [
+    {
+      "description": "Commits have no release date for minimumReleaseAge to check. Once a month: each update builds the encoders again",
+      "matchDatasources": ["git-refs"],
+      "groupName": "x264 and x265",
+      "minimumReleaseAge": null,
+      "schedule": ["* 0-5 1 * *"]
+    },
     {
       "description": "Rust crates: updates that can't break the API, together. A minor update of a crate still on 0.x can, so those get their own pull requests",
       "matchManagers": ["cargo"],
@@ -60,7 +75,7 @@
     },
     {
       "description": "CI can't test the graphics card encoders and decoding these touch, and newer nv-codec-headers need a newer NVIDIA driver: the Claude job makes them pass CI, a person tests and merges",
-      "matchDepNames": ["FFmpeg/FFmpeg", "AOMediaCodec/SVT-AV1", "FFmpeg/nv-codec-headers"],
+      "matchDepNames": ["FFmpeg/FFmpeg", "AOMediaCodec/SVT-AV1", "FFmpeg/nv-codec-headers", "GPUOpen-LibrariesAndSDKs/AMF"],
       "addLabels": ["check by hand"]
     }
   ]
