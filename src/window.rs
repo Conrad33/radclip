@@ -1590,9 +1590,10 @@ mod tests {
         app.open_path(&std::path::Path::new(&media).join("subs").join("inside.mkv").to_string_lossy());
         until(&mut app, "the video with subtitles", |a| a.ready() && a.starting.is_none());
         app.set_playing(false);
-        app.seek_to(1.0);
+        // in the first subtitle, after the keyframe it follows: subtitles are read from there on
+        app.seek_to(0.9);
         app.set_subs(Some(0));
-        let still = |a: &App| !a.engine.seeking() && (a.t - 1.0).abs() < 0.05 && !a.subs.shown.is_empty();
+        let still = |a: &App| !a.engine.seeking() && (a.t - 0.9).abs() < 0.05 && !a.subs.shown.is_empty();
         shoot(&mut app, &mut u, "subtitles", &still);
         app.show(Open::Settings);
         app.page = crate::app::Page::Subs;
