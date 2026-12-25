@@ -31,6 +31,7 @@ Each module starts with a `//!` comment saying what it does.
 | `timing.rs` | startup times (`%LOCALAPPDATA%\RadPlayer\startup.txt`; Build checks it) |
 | `logic/` | rules with no window or files; unit tested |
 | `clip.rs`, `encoders.rs`, `thumbs.rs` | ffmpeg.exe work |
+| `subs.rs` | subtitle files beside the video; the ones inside come from `engine.rs`, read by `logic/subs.rs` |
 | `probe.rs`, `frames.rs` | file details and frame times, read with FFmpeg's libraries |
 | `recover.rs`, `report.rs` | restart after a crash or hang, crash reports |
 
@@ -39,7 +40,7 @@ Each module starts with a `//!` comment saying what it does.
 `mod.rs` turns window input into egui's, runs a frame and draws it with `render.rs` and `ui.hlsl`;
 `draw` puts the areas together. `bar.rs` the controls along the bottom, `title.rs` the title bar,
 `side.rs` Up next, `settings.rs`, `clip.rs`, `info.rs` and `about.rs` the panels, `menus.rs` the
-right-click menus, `notes.rs` what's over the video (empty window, snackbar, messages, spinner),
+right-click menus, `subs.rs` the subtitles, `notes.rs` what's over the video (empty window, snackbar, messages, spinner),
 `widgets.rs` shared pieces (glass, buttons, tooltips), `style.rs` colours and fonts, `icons.rs` the
 icons, `soft.rs` the interface drawn on the CPU before there's a graphics device.
 

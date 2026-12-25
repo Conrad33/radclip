@@ -10,6 +10,7 @@
 use crate::audio::{Audio, RATE};
 use crate::av::{AvFrame, Decoder, Input, Mode, Packet, Resampler, Scaler};
 use crate::gpu::{Frame, Gpu, Uploader};
+use crate::logic::subs::{self, Cue};
 use std::collections::VecDeque;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Duration;
@@ -23,6 +24,8 @@ const AHEAD: usize = 5;
 const BEHIND: usize = 4;
 /// Graphics memory for the frames made ready when stepping back.
 const BACK_BYTES: usize = 256 << 20;
+/// How long a subtitle shows when the file doesn't say, in seconds.
+const NO_LENGTH: f64 = 4.0;
 /// Timestamps closer than this are the same moment.
 const EPS: f64 = 0.0005;
 
@@ -33,6 +36,8 @@ pub struct Media {
     pub size: (u32, u32),
     pub fps: f64,
     pub audio_tracks: usize,
+    /// the text subtitles in the file
+    pub subs: Arc<[subs::Track]>,
     /// the video's own bitrate, kbps (`Input::video_kbps`)
     pub video_kbps: Option<f64>,
     /// the first frame's time
@@ -71,6 +76,8 @@ struct State {
     opened: u32,
     /// an audio file: `frames` holds its still, and the sound's clock is the time
     still: bool,
+    /// subtitles read since `take_cues`, each with its track's place in `Media::subs`
+    cues: Vec<(usize, Cue)>,
 }
 
 impl State {
@@ -165,6 +172,7 @@ impl Engine {
             st.media = None;
             st.error = None;
             st.still = false;
+            st.cues.clear();
             st.opened = st.opened.wrapping_add(1);
         }
         self.send(Cmd::Open { path: path.into(), at });
@@ -240,6 +248,11 @@ impl Engine {
     }
     pub fn media(&self) -> Option<Media> {
         self.sh.lock().media.clone()
+    }
+    /// The subtitles read since the last call, each with its track's place in `Media::subs`. They come
+    /// as the file is read, so ahead of when they show; again after a seek back.
+    pub fn take_cues(&self) -> Vec<(usize, Cue)> {
+        std::mem::take(&mut self.sh.lock().cues)
     }
     pub fn error(&self) -> Option<String> {
         self.sh.lock().error.clone()
@@ -452,6 +465,7 @@ impl Worker {
         let base = input.base(vs);
         let (turns, sar) = input.look();
         let par = input.params(vs);
+        let subs: Arc<[subs::Track]> = input.sub_tracks().into();
         let mut queue = VecDeque::new();
         let mut others = vec![];
         // the first video packet; sound read on the way is kept for later
@@ -485,6 +499,7 @@ impl Worker {
                 size: p.1,
                 fps,
                 audio_tracks: input.audio.len(),
+                subs: subs.clone(),
                 video_kbps: input.video_kbps(),
                 first: 0.0,
                 on_card: false,
@@ -521,6 +536,7 @@ impl Worker {
                 size: frame.shown,
                 fps,
                 audio_tracks: n,
+                subs: subs.clone(),
                 video_kbps: input.video_kbps(),
                 first: t,
                 on_card: false,
@@ -565,7 +581,7 @@ impl Worker {
             fd,
         });
         for p in others {
-            self.sound(&p);
+            self.other(&p);
         }
         if first.is_some() {
             self.sh.audio.hold(false);
@@ -574,7 +590,7 @@ impl Worker {
             let mut st = self.sh.lock();
             if st.cmd.is_none() {
                 st.media =
-                    Some(Media { duration, size: (0, 0), fps, audio_tracks: n, video_kbps, first: 0.0, on_card: false, video: true });
+                    Some(Media { duration, size: (0, 0), fps, audio_tracks: n, subs, video_kbps, first: 0.0, on_card: false, video: true });
                 (st.eof, st.starved) = (false, false);
             }
             drop(st);
@@ -593,8 +609,17 @@ impl Worker {
         let n = input.audio.len();
         let duration = input.duration;
         let frame = Arc::new(picture.upload(&up, &mut Scaler::new(), 0.0, duration.max(1.0), 0, 1.0)?);
-        let media =
-            Media { duration, size: frame.shown, fps: 0.0, audio_tracks: n, video_kbps: None, first: 0.0, on_card: false, video: false };
+        let media = Media {
+            duration,
+            size: frame.shown,
+            fps: 0.0,
+            audio_tracks: n,
+            subs: input.sub_tracks().into(),
+            video_kbps: None,
+            first: 0.0,
+            on_card: false,
+            video: false,
+        };
         if at > 0.0 {
             input.seek(at);
         }
@@ -739,12 +764,28 @@ impl Worker {
             f.queued += p.size();
             f.queue.push_back(p);
         } else {
-            self.sound(&p);
+            self.other(&p);
         }
     }
 
-    fn sound(&mut self, p: &Packet) {
+    /// Takes a packet that isn't the video's: sound or subtitles.
+    fn other(&mut self, p: &Packet) {
         let Some(f) = &mut self.f else { return };
+        if let Some(i) = f.input.subs.iter().position(|s| s.0 == p.stream()) {
+            let (base, kind) = (f.input.base(p.stream()), f.input.subs[i].1);
+            if let (Some(ts), Some(text)) = (p.ts(), subs::packet(kind, p.data())) {
+                let s = ts as f64 * base - f.input.origin;
+                let len = if p.duration() > 0 { p.duration() as f64 * base } else { NO_LENGTH };
+                let mut st = self.sh.lock();
+                // not once another video was asked for: they'd be taken for its own
+                if !matches!(st.cmd, Some(Cmd::Open { .. })) {
+                    st.cues.push((i, Cue { s, e: s + len, text }));
+                }
+                drop(st);
+                (self.sh.wake)();
+            }
+            return;
+        }
         let Some(i) = f.tracks.iter().position(|t| t.stream == p.stream()) else { return };
         if let Some(d) = &mut f.tracks[i].dec {
             d.send(Some(p));
@@ -1115,6 +1156,36 @@ mod tests {
             near(settle(&e), 119.0 / 30.0);
             until("the end", || e.at_last());
             assert!(!e.step(1));
+        }
+    }
+
+    /// The subtitles in an MKV (one track packed with zlib, one in ASS) and an MP4 come as they're read.
+    #[test]
+    fn subtitles_come_with_their_times() {
+        for name in ["subs/inside.mkv", "subs/inside.mp4"] {
+            let e = open(name);
+            settle(&e);
+            let m = e.media().unwrap();
+            assert_eq!(subs::labels(&m.subs), [if name.ends_with("mkv") { "English - SDH" } else { "English" }, "French"], "{name}");
+            assert!(m.subs[0].default && !m.subs[1].default, "{name}");
+            e.seek(3.9);
+            settle(&e);
+            let mut got = e.take_cues();
+            // the ones before the seek's keyframe
+            e.seek(0.0);
+            settle(&e);
+            e.audio().set_volume(0.0);
+            e.play(true, None);
+            until("the end", || e.now().ended);
+            got.extend(e.take_cues());
+            let mut tracks = [vec![], vec![]];
+            for (i, c) in got {
+                subs::add(&mut tracks[i], c);
+            }
+            let show =
+                |i: usize| tracks[i].iter().map(|c| ((c.s * 1000.0).round(), (c.e * 1000.0).round(), c.text.as_str())).collect::<Vec<_>>();
+            assert_eq!(show(0), [(500.0, 1500.0, "First line\nSecond line"), (2000.0, 3500.0, "Fish & chips")], "{name}");
+            assert_eq!(show(1), [(500.0, 1500.0, "Première ligne"), (2000.0, 3500.0, "Deuxième ligne")], "{name}");
         }
     }
 

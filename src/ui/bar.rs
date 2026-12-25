@@ -116,20 +116,27 @@ fn row(ui: &mut Ui, app: &mut App, w: f32, h: f32) {
     let fs = if app.win.full { (icons::UNFULL, "Exit full screen") } else { (icons::FULL, "Full screen") };
     let buttons = [
         (icons::GEAR, Some(Open::Settings), "Settings", ""),
-        (icons::CUT, Some(Open::Clip), "Clip", "C"),
+        (icons::CUT, Some(Open::Clip), "Clip", "X"),
         (icons::INFO, Some(Open::Info), "Video info", "I"),
         (icons::LIST, Some(Open::Side), "Up next", ""),
         (fs.0, None, fs.1, "F"),
     ];
     // clips are made from videos: an audio file has no Clip button
     let buttons: Vec<_> = buttons.into_iter().filter(|b| !(b.1 == Some(Open::Clip) && app.audio_only())).collect();
-    let rw = 56.0 + buttons.len() as f32 * 40.0 + 8.0;
+    // the CC button is there when the video has subtitles, as on YouTube,
+    // and there's room (the menu and C are always there)
+    let cc = w >= 620.0 && !app.sub_tracks().is_empty();
+    let rw = 56.0 + (buttons.len() + usize::from(cc)) as f32 * 40.0 + 8.0;
     let mut x = w - 14.0 - rw;
     pill(x, rw);
     let right = rect(x, y, rw, 48.0);
     x += 4.0;
     autoplay(ui, app, rect(x, y + 4.0, 56.0, 40.0));
     x += 56.0;
+    if cc {
+        subtitles(ui, app, rect(x, y + 4.0, 40.0, 40.0));
+        x += 40.0;
+    }
     for (icon, open, tip_, key) in buttons {
         let on = open.is_some_and(|o| app.open == o);
         // a button whose panel is open doesn't need its name
@@ -253,6 +260,19 @@ fn autoplay(ui: &mut Ui, app: &mut App, ab: Rect) {
     tip(&resp, (if app.prefs.auto { "Autoplay is on" } else { "Autoplay is off" }, ""));
     if resp.clicked() {
         app.set_auto(!app.prefs.auto);
+    }
+}
+
+/// The CC button, with YouTube's red line under it while subtitles are on.
+fn subtitles(ui: &mut Ui, app: &mut App, b: Rect) {
+    let on = app.sub_on().is_some();
+    let resp = button_at(ui, b, icons::CC, 24.0, ("Subtitles/closed captions", "C"), false, false);
+    if on {
+        fill(ui.painter(), rect(b.center().x - 9.0, b.max.y - 7.0, 18.0, 3.0), 1.5, RED);
+    }
+    resp.widget_info(|| WidgetInfo::selected(Role::CheckBox, true, on, "Subtitles/closed captions"));
+    if resp.clicked() {
+        app.flip_subs();
     }
 }
 

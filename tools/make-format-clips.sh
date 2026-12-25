@@ -1,7 +1,7 @@
 #!/bin/bash
 # Makes the clips in test/media/formats: one short video in each container and codec RadPlayer has to
 # read (thumbnails, the seek-bar previews, frame times), for the ffmpeg tests in thumbs.rs and
-# frames.rs, and one audio file in each format it plays, for engine.rs and probe.rs. Needs a full ffmpeg (not RadPlayer's trimmed one) and Monkey's Audio's `mac` on PATH. Silent: the audio tracks are
+# frames.rs, and one audio file in each format it plays, for engine.rs and probe.rs. Needs a full ffmpeg (not RadPlayer's trimmed one), mkvmerge, and Monkey's Audio's `mac` on PATH. Silent: the audio tracks are
 # empty, so the tests never make a sound. Run it again only to add a format.
 set -euo pipefail
 out="$(dirname "$(readlink -f "$0")")/../test/media/formats"
@@ -74,3 +74,19 @@ steps() { ffmpeg -hide_banner -loglevel error -y -i "$m/steps.mp4" -f lavfi -i a
 steps -c:v copy -c:a aac -b:a 32k "$m/steps.ts"
 steps -c:v copy -c:a aac -b:a 32k -f mpegts -mpegts_m2ts_mode 1 "$m/steps.m2ts"
 steps -c:v mpeg2video -q:v 10 -g 60 -c:a mp2 -b:a 64k -f vob "$m/steps.vob"
+
+# For the subtitle tests (subs.rs, engine.rs, ui/tests.rs), a video with subtitles inside as MKV and
+# MP4, and one with SubRip and WebVTT files beside it. mkvmerge packs one track with zlib, as some MKV
+# files have it, which ffmpeg can't write.
+s="$m/subs"
+mkdir -p "$s"
+printf '1\n00:00:00,500 --> 00:00:01,500\n<i>First</i> line\nSecond line\n\n2\n00:00:02,000 --> 00:00:03,500\nFish &amp; chips\n' >"$s/beside.en.srt"
+printf 'WEBVTT\n\nNOTE a comment\n\n00:00.500 --> 00:01.500 line:90%%\n<v Ann>Première ligne\n\n00:02.000 --> 00:03.500\nDeuxième ligne\n' >"$s/beside.fr.vtt"
+ffmpeg -hide_banner -loglevel error -y -f lavfi -i testsrc2=s=320x180:r=30:d=4 -c:v libx264 -preset ultrafast -crf 40 -g 30 "$s/beside.mp4"
+ffmpeg -hide_banner -loglevel error -y -i "$s/beside.mp4" -i "$s/beside.en.srt" -i "$s/beside.fr.vtt" -map 0 -map 1 -map 2 \
+  -c:v copy -c:s mov_text -metadata:s:s:0 language=eng -metadata:s:s:1 language=fra "$s/inside.mp4"
+ass="$(mktemp -d)"
+ffmpeg -hide_banner -loglevel error -y -i "$s/beside.fr.vtt" "$ass/fr.ass"
+mkvmerge -q -o "$s/inside.mkv" "$s/beside.mp4" --language 0:en --track-name 0:SDH --compression 0:zlib "$s/beside.en.srt" \
+  --language 0:fr --default-track-flag 0:no "$ass/fr.ass"
+rm -r "$ass"

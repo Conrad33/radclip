@@ -1585,6 +1585,20 @@ mod tests {
 
         app.show_diag(true);
         shoot(&mut app, &mut u, "diagnostics", &|a| still(a) && a.list.thumb_jobs == 0 && a.enc.is_some() && a.about.cache.is_some());
+
+        app.show_about(false);
+        app.open_path(&std::path::Path::new(&media).join("subs").join("inside.mkv").to_string_lossy());
+        until(&mut app, "the video with subtitles", |a| a.ready() && a.starting.is_none());
+        app.set_playing(false);
+        app.seek_to(1.0);
+        app.set_subs(Some(0));
+        let still = |a: &App| !a.engine.seeking() && (a.t - 1.0).abs() < 0.05 && !a.subs.shown.is_empty();
+        shoot(&mut app, &mut u, "subtitles", &still);
+        app.show(Open::Settings);
+        app.page = crate::app::Page::Subs;
+        shoot(&mut app, &mut u, "subtitles-menu", &still);
+        app.page = crate::app::Page::SubLook;
+        shoot(&mut app, &mut u, "subtitles-options", &still);
     }
 
     /// The window's own loop, on a hidden window: when egui asks to draw again later, it has to,

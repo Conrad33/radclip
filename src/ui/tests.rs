@@ -2,12 +2,13 @@
 //! app does is checked. Only the silent test videos play, with the volume at zero.
 
 use super::{draw, style};
-use crate::app::{App, Drag, Open, Req};
+use crate::app::{App, Drag, Open, Page, Req};
 use crate::clip::Format;
 use crate::engine::Engine;
 use crate::gpu::Gpu;
 use crate::logic::clip as lc;
 use crate::logic::keys::Action;
+use crate::logic::subs as ls;
 use egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
@@ -213,6 +214,71 @@ fn on_top_shows_a_pin_that_turns_it_off() {
     assert!(!h.state().prefs.on_top);
     let reqs: Vec<_> = h.state().reqs.iter().filter(|r| matches!(r, Req::OnTop(_))).collect();
     assert!(matches!(reqs[..], [Req::OnTop(true), Req::OnTop(false)]), "{reqs:?}");
+}
+
+/// The CC button turns subtitles on in the language picked last, and the menu picks a track and how
+/// they look.
+#[test]
+fn subtitles_turn_on_from_the_button_and_change_in_the_menu() {
+    let mut h = opened("subs/beside.mp4");
+    until(&mut h, "the files beside it", |a| a.sub_tracks().len() == 2);
+    h.state_mut().set_playing(false);
+    h.state_mut().seek_to(1.0);
+    until(&mut h, "the seek", |a| !a.engine.seeking() && (a.t - 1.0).abs() < 0.05);
+    assert_eq!(h.state().subs.shown, Vec::<String>::new());
+    h.get_by_label("Subtitles/closed captions").click();
+    h.run_steps(2);
+    assert_eq!(h.state().subs.shown, ["First line\nSecond line"]);
+    h.get_by_label("Settings").click();
+    h.run_steps(2);
+    h.get_by_label("Subtitles/CC (2)").click();
+    h.run_steps(2);
+    h.get_by_label("French").click();
+    h.run_steps(2);
+    assert_eq!((h.state().page, &h.state().subs.shown[..]), (Page::Main, &["Première ligne".to_string()][..]));
+    for name in ["Subtitles/CC (2)", "Options", "Font size", "150%"] {
+        h.get_by_label(name).click();
+        h.run_steps(2);
+    }
+    assert_eq!((h.state().page, ls::value(&h.state().prefs.sub_look, ls::SIZE)), (Page::SubLook, 150));
+    h.get_by_label("Reset").click();
+    h.run_steps(2);
+    assert_eq!(h.state().prefs.sub_look, ls::start_look());
+    for page in [Page::Subs, Page::Main] {
+        h.get_by_label("Back").click();
+        h.run_steps(2);
+        assert_eq!(h.state().page, page);
+    }
+    // C, + and what they say
+    h.state_mut().act(Action::SubSize(1), false);
+    assert_eq!(h.state().win.osd.as_ref().map(|o| o.0.as_str()), Some("Subtitles 150%"));
+    h.state_mut().act(Action::Subs, false);
+    h.run_steps(2);
+    assert_eq!(h.state().subs.shown, Vec::<String>::new());
+    h.state_mut().act(Action::Subs, false);
+    h.run_steps(2);
+    assert_eq!(h.state().subs.shown, ["Première ligne"]);
+    // nothing shows between two of them
+    h.state_mut().seek_to(1.8);
+    until(&mut h, "the gap", |a| a.subs.shown.is_empty());
+}
+
+#[test]
+fn subtitles_inside_a_video_show() {
+    let mut h = opened("subs/inside.mkv");
+    h.state_mut().set_playing(false);
+    h.state_mut().seek_to(2.5);
+    h.state_mut().set_subs(Some(1));
+    until(&mut h, "the subtitle", |a| a.subs.shown == ["Deuxième ligne"]);
+}
+
+#[test]
+fn a_video_without_subtitles_has_no_button_for_them() {
+    let mut h = opened("alpha.mp4");
+    assert!(h.query_by_label("Subtitles/closed captions").is_none());
+    h.state_mut().act(Action::Subs, false);
+    assert_eq!(h.state().win.osd.as_ref().map(|o| o.0.as_str()), Some("No subtitles"));
+    assert!(!h.state().prefs.subs);
 }
 
 #[test]
