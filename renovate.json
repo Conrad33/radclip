@@ -1,6 +1,6 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "extends": ["config:recommended"],
+  "extends": ["config:recommended", "helpers:pinGitHubActionDigests"],
   "description": "Weekly dependency updates. A scheduled Claude job reviews them and fixes what breaks: it merges what CI covers, and gets pull requests labelled 'check by hand' passing CI for a person to test and merge.",
   "timezone": "UTC",
   "schedule": ["* 0-5 * * 1"],

@@ -11,10 +11,12 @@ permissions:
 jobs:
   av:
     runs-on: ubuntu-26.04
+    # a full build takes about 15
+    timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - id: cache
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: out-av
           key: ffmpeg-${{ hashFiles('tools/build-ffmpeg.sh', 'tools/ffmpeg-components.sh', 'tools/versions.sh', 'tools/radclip-av.def') }}
@@ -49,7 +51,7 @@ jobs:
           cp tools/build-ffmpeg.sh tools/ffmpeg-components.sh tools/versions.sh tools/radclip-av.def "$s/"
           tar -cJf out-av/radclip-ffmpeg-sources.tar.xz -C src-av radclip-ffmpeg-sources
           ls -la out-av
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: av
           path: out-av/

@@ -34,6 +34,7 @@ jobs:
   app:
     needs: av
     runs-on: windows-latest
+    timeout-minutes: 30
     env:
       # what About shows: a release, or a test build from a PR or main, with its commit and run
       RADPLAYER_BUILD_KIND: ${{ github.ref_type == 'tag' && 'release' || github.event_name == 'pull_request' && 'pr' || 'main' }}
@@ -41,14 +42,15 @@ jobs:
       RADPLAYER_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
       RADPLAYER_RUN_NUMBER: ${{ github.run_number }}
       RADPLAYER_RUN_ID: ${{ github.run_id }}
-      # for uploading debug symbols; empty where the secret isn't available
-      SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
+      # false where the secret isn't available. The token itself is only given to the step that uploads,
+      # so nothing cargo builds or runs can read it
+      HAS_SENTRY: ${{ secrets.SENTRY_AUTH_TOKEN != '' }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # the version in rust-toolchain.toml
       - run: rustup toolchain install --no-self-update
       # shared with the startup job, which saves it (from main) with both profiles' builds in it
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: app
           save-if: false
@@ -69,20 +71,21 @@ jobs:
       # belongs to), with the source files it points at
       - name: Upload debug symbols to Sentry
         # not for pull requests: their builds aren't released, and it takes half a minute
-        if: env.SENTRY_AUTH_TOKEN != '' && github.event_name != 'pull_request'
+        if: env.HAS_SENTRY == 'true' && github.event_name != 'pull_request'
         env:
           SENTRY_PROJECT: conrad-7a/radclip
+          SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
         run: npx -y @sentry/cli@4.6.0 debug-files upload --include-sources target/release/radplayer.exe target/release/radplayer.pdb
       # main's is also what pull requests' startup times are compared with, until the next merge: built
       # as it ships, as the startup job builds a pull request
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: app
           path: target/release/radplayer.exe
           retention-days: ${{ github.event_name == 'pull_request' && 7 || 30 }}
       # for the install job, which would take a minute to build it without this job's cache
       - run: cargo build --locked --package xtask
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: xtask
           path: target/debug/xtask.exe
@@ -93,15 +96,16 @@ jobs:
   startup:
     needs: av
     runs-on: windows-latest
+    timeout-minutes: 30
     permissions:
       contents: read
       # to download main's app for the comparison
       actions: read
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # the version in rust-toolchain.toml
       - run: rustup toolchain install --no-self-update
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           # shared with the app job. Saved by main only: a pull request's own cache would only help its
           # reruns, and saving it takes a while
@@ -111,7 +115,7 @@ jobs:
       # main also builds the pull requests' profile, so its cache has their build in it
       - if: github.event_name != 'pull_request'
         run: cargo build --profile pr --locked
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: av
           path: target/release
@@ -158,7 +162,7 @@ jobs:
         env:
           RADPLAYER_SLOW_GPU_MS: 300
         run: cargo xtask startup --new target/release/radplayer.exe --before 300 --runs 5
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: screenshot
@@ -172,16 +176,17 @@ jobs:
   exports:
     needs: av
     runs-on: windows-latest
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # the version in rust-toolchain.toml
       - run: rustup toolchain install --no-self-update
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           # saved by main only: a pull request's own cache would only help its reruns, and saving it
           # takes a while
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: av
           path: bin
@@ -196,18 +201,19 @@ jobs:
     if: github.event_name == 'pull_request'
     needs: av
     runs-on: windows-latest
+    timeout-minutes: 30
     outputs:
       changed: ${{ steps.draw.outputs.changed }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # the version in rust-toolchain.toml
       - run: rustup toolchain install --no-self-update
       # the exports job's: the same build of the tests
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: exports
           save-if: false
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: av
           path: bin
@@ -239,7 +245,7 @@ jobs:
             }
           }
           $global:LASTEXITCODE = 0
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: steps.draw.outputs.changed == 'true'
         with:
           name: screens
@@ -254,14 +260,15 @@ jobs:
     needs: screens
     if: needs.screens.outputs.changed == 'true' && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-26.04
+    timeout-minutes: 10
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.pull_request.head.ref }}
           token: ${{ secrets.SCREENS_TOKEN || github.token }}
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: screens
           path: ${{ runner.temp }}/screens
@@ -293,15 +300,14 @@ jobs:
     needs: [av, app]
     # Inno Setup only runs on Windows; the steps are bash (Git's), as on Linux
     runs-on: windows-latest
+    timeout-minutes: 20
     defaults:
       run:
         shell: bash
-    permissions:
-      contents: write
-    env:
-      GH_TOKEN: ${{ github.token }}
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Version
         id: version
         run: |
@@ -310,7 +316,7 @@ jobs:
             echo "::error::Tag $GITHUB_REF_NAME doesn't match the app's version $v"; exit 1
           fi
           echo "version=$v" >> "$GITHUB_OUTPUT"
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: artifacts
       - name: Build the installer
@@ -377,32 +383,32 @@ jobs:
           rm -f "$key"
           # a throwaway signature would only confuse: just releases ship one
           if [ "$GITHUB_REF_TYPE" != tag ]; then rm release/*.sig; fi
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: installer
           path: release/
           # main's is the latest version until the next merge, so it's kept longer
           retention-days: ${{ github.event_name == 'pull_request' && 7 || 30 }}
-      - name: Open a draft release
-        if: github.ref_type == 'tag'
-        run: |
-          # the page shows a label in place of the file's name; the updater finds the files by name
-          inst=$(ls release/*.exe)
-          gh release create "$GITHUB_REF_NAME" "$inst" "$inst.sig#Signature" "release/RadPlayer-Source-ffmpeg.tar.xz#Source code (ffmpeg)" --draft --verify-tag --generate-notes --title "RadPlayer ${{ steps.version.outputs.version }}"
 
   # installs the installer on a clean machine, updates over the running app as the updater does, and
   # uninstalls, checking files, shortcuts and file types at each step
+  # (it's the check main's rules require for the installer, and GitHub counts a skipped check as
+  # passed, so when there's no installer it runs anyway, and fails)
   install:
     needs: package
+    if: ${{ !cancelled() }}
     runs-on: windows-latest
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/download-artifact@v8
+      - if: needs.package.result != 'success'
+        run: throw "The installer wasn't built, see the package job (or the job it was waiting for)"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: installer
           path: release
       # built by the app job
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: xtask
           path: xtask-bin
@@ -414,3 +420,27 @@ jobs:
         run: |
           gh release download v1.2.0 --pattern 'RadClip-Setup-*.exe' --dir old
           xtask-bin/xtask.exe test-installer (Get-Item release/RadPlayer-Setup-*.exe).FullName --from (Get-Item old/RadClip-Setup-*.exe).FullName
+
+  # opens the draft release, once the installer has passed its test. The only job that can write
+  # releases, and nothing but the finished files comes into it
+  release:
+    if: github.ref_type == 'tag'
+    needs: [package, install]
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: installer
+          path: release
+      - name: Open a draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.package.outputs.version }}
+        run: |
+          # the page shows a label in place of the file's name; the updater finds the files by name
+          inst=$(ls release/*.exe)
+          gh release create "$GITHUB_REF_NAME" "$inst" "$inst.sig#Signature" "release/RadPlayer-Source-ffmpeg.tar.xz#Source code (ffmpeg)" --draft --verify-tag --generate-notes --title "RadPlayer $VERSION"
