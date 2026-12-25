@@ -25,6 +25,7 @@ concurrency:
 
 env:
   DEBIAN_FRONTEND: noninteractive
+  CARGO_TERM_COLOR: always
 
 jobs:
   av:
@@ -44,7 +45,8 @@ jobs:
       SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      # the version in rust-toolchain.toml
+      - run: rustup toolchain install --no-self-update
       # shared with the startup job, which saves it (from main) with both profiles' builds in it
       - uses: Swatinem/rust-cache@v2
         with:
@@ -78,6 +80,13 @@ jobs:
           name: app
           path: target/release/radplayer.exe
           retention-days: ${{ github.event_name == 'pull_request' && 7 || 30 }}
+      # for the install job, which would take a minute to build it without this job's cache
+      - run: cargo build --locked --package xtask
+      - uses: actions/upload-artifact@v7
+        with:
+          name: xtask
+          path: target/debug/xtask.exe
+          retention-days: 7
 
   # starts the app for real, built as it ships, and checks how long it shows the video in. Its own job,
   # so the installer doesn't wait for it
@@ -90,7 +99,8 @@ jobs:
       actions: read
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      # the version in rust-toolchain.toml
+      - run: rustup toolchain install --no-self-update
       - uses: Swatinem/rust-cache@v2
         with:
           # shared with the app job. Saved by main only: a pull request's own cache would only help its
@@ -164,7 +174,8 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      # the version in rust-toolchain.toml
+      - run: rustup toolchain install --no-self-update
       - uses: Swatinem/rust-cache@v2
         with:
           # saved by main only: a pull request's own cache would only help its reruns, and saving it
@@ -189,7 +200,8 @@ jobs:
       changed: ${{ steps.draw.outputs.changed }}
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      # the version in rust-toolchain.toml
+      - run: rustup toolchain install --no-self-update
       # the exports job's: the same build of the tests
       - uses: Swatinem/rust-cache@v2
         with:
@@ -389,11 +401,16 @@ jobs:
         with:
           name: installer
           path: release
-      - run: cargo xtask test-installer (Get-Item release/RadPlayer-Setup-*.exe).FullName
+      # built by the app job
+      - uses: actions/download-artifact@v8
+        with:
+          name: xtask
+          path: xtask-bin
+      - run: xtask-bin/xtask.exe test-installer (Get-Item release/RadPlayer-Setup-*.exe).FullName
       # the last release from when the app was called RadClip, updated to this one as its updater would
       - name: Update from RadClip
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release download v1.2.0 --pattern 'RadClip-Setup-*.exe' --dir old
-          cargo xtask test-installer (Get-Item release/RadPlayer-Setup-*.exe).FullName --from (Get-Item old/RadClip-Setup-*.exe).FullName
+          xtask-bin/xtask.exe test-installer (Get-Item release/RadPlayer-Setup-*.exe).FullName --from (Get-Item old/RadClip-Setup-*.exe).FullName

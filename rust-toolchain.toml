@@ -1,0 +1,7 @@
+# The Rust version CI and every PC build with. Renovate opens a pull request when a newer one comes
+# out. CI's saved builds only work for the version they were made with, so without this every new
+# Rust made each pull request build all the crates again until the next merge to main.
+[toolchain]
+channel = "1.101.0"
+profile = "minimal"
+components = ["rustfmt", "clippy"]

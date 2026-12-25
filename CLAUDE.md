@@ -145,6 +145,7 @@ the bash in `tools/` builds FFmpeg on Linux, and CI runs shellcheck on it.
   publish it.
 - Dependencies: Renovate (`renovate.json`) opens update PRs weekly, for the crates, the Actions, and
   what the build scripts build. Those versions live in `tools/versions.sh`; change them there.
+  Rust's version is pinned in `rust-toolchain.toml`, and Renovate updates that too.
   `advisories.yml` checks the crates against RustSec every week.
 - Several agents may work in parallel on separate branches. Keep changes to the area you were asked
   about.
