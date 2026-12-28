@@ -239,6 +239,9 @@ impl App {
     // ---------- pictures made in the background ----------
 
     pub fn load_sheet(&mut self) {
+        if self.recording() {
+            return;
+        }
         // an audio file's still is the same all the way through
         let (Some(f), Some(m)) = (self.cur(), self.media.as_ref().filter(|m| m.video)) else { return };
         let (p, d, (w, h)) = (f.path.clone(), m.duration, m.size);

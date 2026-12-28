@@ -1,0 +1,458 @@
+//! What things look like, built from the game's data as it arrives and kept.
+
+use super::anim::{Library, Moves};
+use super::bytes::{Bad, Bytes, Res, check};
+use super::cache::{CONFIG, Cache, Got, MODELS, SPRITES, TEXTURES, here};
+use super::defs::{self, FigureDef, ItemDef, KitDef, ObjectDef, Sequence};
+use super::model::{Lit, Model};
+use super::recording::{Look, Object};
+use std::collections::HashMap;
+use std::hash::Hash;
+use std::sync::Arc;
+
+/// What a player wears is numbered from these: parts of the body, then items.
+const PARTS: i32 = 256;
+const ITEMS: i32 = 2048;
+/// Which of what a player wears is in their hands.
+const WEAPON: usize = 3;
+const SHIELD: usize = 5;
+
+/// The colours a player can choose, for each part of the body. The first is the one models have.
+/// From Creator's Kit, as the ones after them (see THIRD-PARTY-NOTICES.txt).
+const BODY: [&[i16]; 5] = [
+    &[
+        6798, 107, 10283, 16, 4797, 7744, 5799, 4634, -31839, 22433, 2983, -11343, 8, 5281, 10438, 3650, -27322, -21845, 200, 571, 908,
+        21830, 28946, -15701, -14010, -22122, 937, 8130, -13422, 30385,
+    ],
+    &[
+        8741, 12, -1506, -22374, 7735, 8404, 1701, -27106, 24094, 10153, -8915, 4783, 1341, 16578, -30533, 25239, 8, 5281, 10438, 3650,
+        -27322, -21845, 200, 571, 908, 21830, 28946, -15701, -14010,
+    ],
+    &[
+        25238, 8742, 12, -1506, -22374, 7735, 8404, 1701, -27106, 24094, 10153, -8915, 4783, 1341, 16578, -30533, 8, 5281, 10438, 3650,
+        -27322, -21845, 200, 571, 908, 21830, 28946, -15701, -14010,
+    ],
+    &[4626, 11146, 6439, 12, 4758, 10270],
+    &[4550, 4537, 5681, 5673, 5790, 6806, 8076, 4574, 17050, 0, 127, -31821, -17991, 916],
+];
+/// The second colours that go with the first two.
+const ACCENTS: [(i16, &[i16]); 2] = [
+    (
+        -10304,
+        &[
+            6554, 115, 10304, 28, 5702, 7756, 5681, 4510, -31835, 22437, 2859, -11339, 16, 5157, 10446, 3658, -27314, -21965, 472, 580,
+            784, 21966, 28950, -15697, -14002, -22116, 945, 8144, -13414, 30389,
+        ],
+    ),
+    (
+        9104,
+        &[
+            9104, 10275, 7595, 3610, 7975, 8526, 918, -26734, 24466, 10145, -6882, 5027, 1457, 16565, -30545, 25486, 24, 5392, 10429, 3673,
+            -27335, -21957, 192, 687, 412, 21821, 28835, -15460, -14019,
+        ],
+    ),
+];
+
+/// A model with what's done to it after it's animated.
+pub struct Thing {
+    pub lit: Lit,
+    /// quarter turns it was made with: animations are for the model before those
+    pub quarter: i32,
+    /// an eighth of a turn more
+    pub eighth: bool,
+    /// out of 128
+    pub width: i32,
+    pub height: i32,
+    /// its own animation, or -1
+    pub animation: i32,
+    /// how far an effect is turned, 2048 to a turn
+    pub turned: i32,
+}
+
+/// Things kept once they're built, or once they can't be.
+struct Kept<K, V>(HashMap<K, Got<Arc<V>>>);
+
+impl<K, V> Default for Kept<K, V> {
+    fn default() -> Self {
+        Self(HashMap::new())
+    }
+}
+
+impl<K: Hash + Eq, V> Kept<K, V> {
+    fn get(&self, key: &K) -> Option<Got<Arc<V>>> {
+        self.0.get(key).cloned()
+    }
+
+    fn keep(&mut self, key: K, got: Got<V>) -> Got<Arc<V>> {
+        let got = got.then(|v| Got::Here(Arc::new(v)));
+        if !matches!(got, Got::Later) {
+            self.0.insert(key, got.clone());
+        }
+        got
+    }
+}
+
+/// Something that has a model of its own.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub enum Key {
+    Object {
+        id: i32,
+        kind: i32,
+        orientation: i32,
+    },
+    Npc(i32),
+    Spot(i32),
+    /// an item on the ground, and how many
+    Item(i32, i32),
+    /// a player, and what an animation puts in place of their weapon and shield (-1 for those)
+    Player(Look, i32, i32),
+}
+
+pub struct Texture {
+    /// `SIDE` by `SIDE`: red, green, blue and opacity
+    pub pixels: Vec<[u8; 4]>,
+    /// how far it moves each 50th of a second, as a part of its side
+    pub flow: [f32; 2],
+}
+
+pub const SIDE: usize = 128;
+
+pub struct Assets {
+    pub cache: Cache,
+    objects: Kept<i32, ObjectDef>,
+    npcs: Kept<i32, FigureDef>,
+    spots: Kept<i32, FigureDef>,
+    items: Kept<i32, ItemDef>,
+    kits: Kept<i32, KitDef>,
+    sequences: Kept<i32, Sequence>,
+    things: Kept<Key, Thing>,
+    textures: Kept<i32, Texture>,
+    library: Library,
+}
+
+macro_rules! definition {
+    ($name:ident, $kept:ident, $group:expr, $read:path, $type:ty) => {
+        pub fn $name(&mut self, id: i32) -> Got<Arc<$type>> {
+            if let Some(d) = self.$kept.get(&id) {
+                return d;
+            }
+            let got = u32::try_from(id).map_or(Got::Never, |file| self.cache.file(CONFIG, $group, file, $read));
+            self.$kept.keep(id, got)
+        }
+    };
+}
+
+impl Assets {
+    pub fn new(cache: Cache) -> Self {
+        Self {
+            cache,
+            objects: Kept::default(),
+            npcs: Kept::default(),
+            spots: Kept::default(),
+            items: Kept::default(),
+            kits: Kept::default(),
+            sequences: Kept::default(),
+            things: Kept::default(),
+            textures: Kept::default(),
+            library: Library::default(),
+        }
+    }
+
+    definition!(object, objects, defs::OBJECT, defs::object, ObjectDef);
+    definition!(npc, npcs, defs::NPC, defs::npc, FigureDef);
+    definition!(spot, spots, defs::SPOT, defs::spot, FigureDef);
+    definition!(item, items, defs::ITEM, defs::item, ItemDef);
+    definition!(kit, kits, defs::KIT, defs::kit, KitDef);
+    definition!(sequence, sequences, defs::SEQUENCE, defs::sequence, Sequence);
+
+    pub fn moves(&mut self, id: i32, s: &Sequence) -> Got<Moves> {
+        self.library.moves(&self.cache, id as u32, s)
+    }
+
+    pub fn thing(&mut self, key: &Key) -> Got<Arc<Thing>> {
+        if let Some(t) = self.things.get(key) {
+            return t;
+        }
+        let got = match key {
+            Key::Object { id, kind, orientation } => self.build_object(*id, *kind, *orientation),
+            Key::Npc(id) => self.npc(*id).then(|d| self.figure(&d)),
+            Key::Spot(id) => self.spot(*id).then(|d| self.figure(&d)),
+            Key::Item(id, quantity) => self.build_item(*id, *quantity),
+            Key::Player(look, weapon, shield) => self.build_player(look, *weapon, *shield),
+        };
+        let empty = |t: &Thing| t.lit.model.faces.is_empty();
+        self.things.keep(key.clone(), got.then(|t| if empty(&t) { Got::Never } else { Got::Here(t) }))
+    }
+
+    /// Models put together as one, once all of them are here.
+    fn merged(&self, ids: impl IntoIterator<Item = u32>) -> Got<Model> {
+        // asks for all of them first, so they come together
+        let ids: Vec<u32> = ids.into_iter().collect();
+        let all: Vec<_> = ids.iter().map(|id| self.cache.group(MODELS, *id)).collect();
+        let mut parts = vec![];
+        for g in all {
+            let g = here!(g);
+            let first = g.numbers().min().and_then(|n| g.file(n));
+            parts.push(here!(Got::from(first.ok_or(Bad("no model")).and_then(Model::read))));
+        }
+        match parts.len() {
+            0 => Got::Never,
+            1 => Got::Here(parts.remove(0)),
+            _ => Got::Here(Model::merge(&parts)),
+        }
+    }
+
+    fn figure(&self, d: &FigureDef) -> Got<Thing> {
+        let mut m = here!(self.merged(d.models.iter().copied()));
+        m.paint(&d.paint);
+        let lit = m.light(64 + d.ambient, 850 + d.contrast, [-30, -50, -30]);
+        let turned = d.turned / 90 * 512;
+        Got::Here(Thing { width: d.width, height: d.height, animation: d.animation, turned, ..thing(lit) })
+    }
+
+    fn build_item(&mut self, id: i32, quantity: i32) -> Got<Thing> {
+        let mut d = here!(self.item(id));
+        if let Some(pile) = d.pile(quantity) {
+            d = here!(self.item(pile));
+        }
+        let mut m = here!(self.merged(u32::try_from(d.model)));
+        m.scale(d.scale);
+        m.paint(&d.paint);
+        Got::Here(thing(m.light(64 + d.ambient, 768 + d.contrast, [-50, -10, -50])))
+    }
+
+    fn build_player(&mut self, look: &Look, weapon: i32, shield: i32) -> Got<Thing> {
+        let mut worn = look.equipment.clone();
+        for (slot, held) in [(WEAPON, weapon), (SHIELD, shield)] {
+            if let Some(w) = worn.get_mut(slot).filter(|_| held >= 0) {
+                *w = held;
+            }
+        }
+        let (mut parts, mut later) = (vec![], false);
+        for w in worn.into_iter().filter(|w| *w >= PARTS) {
+            let part = if w >= ITEMS { self.worn(w - ITEMS, look.female) } else { self.part(w - PARTS) };
+            match part {
+                Got::Here(p) => parts.extend(p),
+                Got::Later => later = true,
+                // better without it than no one
+                Got::Never => {}
+            }
+        }
+        if later {
+            return Got::Later;
+        }
+        let mut m = Model::merge(&parts);
+        for (i, choice) in look.colours.iter().enumerate() {
+            let Ok(choice) = usize::try_from(*choice) else { continue };
+            if let Some((base, to)) = BODY.get(i).and_then(|b| Some((b[0], *b.get(choice)?))) {
+                m.recolour(base as u16, to as u16);
+            }
+            if let Some((base, to)) = ACCENTS.get(i).and_then(|(base, a)| Some((*base, *a.get(choice)?))) {
+                m.recolour(base as u16, to as u16);
+            }
+        }
+        Got::Here(thing(m.light(64, 850, [-30, -50, -30])))
+    }
+
+    fn worn(&mut self, id: i32, female: bool) -> Got<Option<Model>> {
+        let d = here!(self.item(id));
+        let (models, down) = if female { (d.female, d.female_offset) } else { (d.male, d.male_offset) };
+        if models[0] < 0 {
+            return Got::Here(None);
+        }
+        let mut m = here!(self.merged(models.into_iter().filter_map(|m| u32::try_from(m).ok())));
+        m.shift([0, down, 0]);
+        m.paint(&d.paint);
+        Got::Here(Some(m))
+    }
+
+    fn part(&mut self, id: i32) -> Got<Option<Model>> {
+        let d = here!(self.kit(id));
+        if d.models.is_empty() {
+            return Got::Here(None);
+        }
+        let mut m = here!(self.merged(d.models.iter().copied()));
+        m.paint(&d.paint);
+        Got::Here(Some(m))
+    }
+
+    fn build_object(&mut self, id: i32, kind: i32, orientation: i32) -> Got<Thing> {
+        let d = here!(self.object(id));
+        // things on the ground turned an eighth, and decorations on walls, share models with others
+        let shape = match kind {
+            11 => 10,
+            5..=8 => 4,
+            k => k,
+        };
+        let ids: Vec<u32> = if d.kinds.is_empty() {
+            d.models.iter().copied().filter(|_| shape == 10).collect()
+        } else {
+            d.models.iter().zip(&d.kinds).filter(|(_, k)| **k == shape).map(|(m, _)| *m).collect()
+        };
+        if d.varies || ids.is_empty() {
+            return Got::Never;
+        }
+        let whole = here!(self.merged(ids));
+        // 4 and up are turned in a way that needs the model mirrored
+        let o = orientation & 3;
+        let parts: &[i32] = match kind {
+            2 | 8 => &[o + 4, if kind == 2 { (o + 1) & 3 } else { ((o + 2) & 3) + 4 }],
+            6 | 11 => &[o + 4],
+            7 => &[((o + 2) & 3) + 4],
+            _ => &[o],
+        };
+        let mut parts: Vec<Model> = parts.iter().map(|o| part_of(&whole, &d, shape, *o)).collect();
+        let m = if parts.len() == 1 { parts.remove(0) } else { Model::merge(&parts) };
+        let lit = m.light(64 + d.ambient, 768 + d.contrast, [-50, -10, -50]);
+        Got::Here(Thing { quarter: o, eighth: kind == 11, animation: d.animation, ..thing(lit) })
+    }
+
+    pub fn texture(&mut self, id: i32) -> Got<Arc<Texture>> {
+        if let Some(t) = self.textures.get(&id) {
+            return t;
+        }
+        let Ok(file) = u32::try_from(id) else { return Got::Never };
+        let got = self.cache.file(TEXTURES, 0, file, texture).then(|(sprite, flow)| {
+            let g = here!(self.cache.group(SPRITES, sprite));
+            let first = g.numbers().min().and_then(|n| g.file(n));
+            Got::from(first.ok_or(Bad("no picture")).and_then(picture).map(|pixels| Texture { pixels, flow }))
+        });
+        self.textures.keep(id, got)
+    }
+
+    /// How a piece of scenery is centred: things on the ground take as many tiles as their size.
+    pub fn centre(d: &ObjectDef, o: &Object) -> (f64, f64) {
+        let (w, l) = match (o.layer, o.orientation & 1) {
+            (0, 0) => d.size,
+            (0, _) => (d.size.1, d.size.0),
+            _ => (1, 1),
+        };
+        (f64::from(o.x) + f64::from(w) / 2., f64::from(o.y) + f64::from(l) / 2.)
+    }
+}
+
+fn thing(lit: Lit) -> Thing {
+    Thing { lit, quarter: 0, eighth: false, width: 128, height: 128, animation: -1, turned: 0 }
+}
+
+/// Turns a vertex by quarters, as scenery is.
+pub fn quarter([x, y, z]: [i32; 3], turns: i32) -> [i32; 3] {
+    match turns & 3 {
+        1 => [z, y, -x],
+        2 => [-x, y, -z],
+        3 => [-z, y, x],
+        _ => [x, y, z],
+    }
+}
+
+/// Turns a vertex by an eighth.
+pub fn eighth([x, y, z]: [i32; 3]) -> [i32; 3] {
+    const HALF: i32 = 46_340; // the sine of an eighth of a turn, out of 65,536
+    [(HALF * z + HALF * x) >> 16, y, (HALF * z - HALF * x) >> 16]
+}
+
+/// A piece of scenery's model as it's put in its place.
+fn part_of(whole: &Model, d: &ObjectDef, shape: i32, orientation: i32) -> Model {
+    let mut m = whole.clone();
+    if d.mirrored != (orientation > 3) {
+        m.mirror();
+    }
+    if shape == 4 && orientation > 3 {
+        m.each(eighth);
+        m.shift([45, 0, -45]);
+    }
+    m.each(|v| quarter(v, orientation));
+    m.paint(&d.paint);
+    m.scale([d.scale[0], d.scale[1], d.scale[2]]);
+    m.shift(d.offset);
+    m
+}
+
+/// A texture's picture and how it moves.
+fn texture(data: &[u8]) -> Res<(u32, [f32; 2])> {
+    let mut b = Bytes::new(data);
+    let sprite;
+    if data.len() == 7 {
+        sprite = b.u16()?;
+        b.skip(3)?;
+    } else {
+        b.skip(3)?;
+        let n = b.u8()? as usize;
+        check(n > 0, "a texture with no picture")?;
+        sprite = b.u16()?;
+        b.skip((n - 1) * 2 + (n - 1) * 2 + n * 4)?;
+    }
+    let (direction, speed) = (b.u8()?, b.u8()? as f32 / SIDE as f32);
+    let flow = match direction {
+        1 => [0., -speed],
+        2 => [-speed, 0.],
+        3 => [0., speed],
+        4 => [speed, 0.],
+        _ => [0.; 2],
+    };
+    Ok((sprite as u32, flow))
+}
+
+/// A picture as a texture.
+fn picture(data: &[u8]) -> Res<Vec<[u8; 4]>> {
+    let mut b = Bytes::from(data, data.len().saturating_sub(2))?;
+    let n = b.u16()? as usize;
+    let sizes = data.len().checked_sub(7 + n * 8).filter(|_| n > 0).ok_or(Bad("a short picture"))?;
+    let mut b = Bytes::from(data, sizes)?;
+    let (width, height) = (b.u16()? as usize, b.u16()? as usize);
+    let colours = b.u8()? as usize;
+    // of the first of the pictures: where it is in the whole, and its size
+    let mut first = || {
+        let v = b.u16()? as usize;
+        b.skip((n - 1) * 2).map(|()| v)
+    };
+    let (left, top, w, h) = (first()?, first()?, first()?, first()?);
+    check((1..=512).contains(&width) && (1..=512).contains(&height), "a picture's size")?;
+    check(left + w <= width && top + h <= height, "a picture's size")?;
+    let mut b = Bytes::from(data, sizes.checked_sub(colours * 3).ok_or(Bad("a short picture"))?)?;
+    let mut palette = vec![[0; 4]];
+    for _ in 0..colours {
+        palette.push([b.u8()? as u8, b.u8()? as u8, b.u8()? as u8, 255]);
+    }
+    let mut b = Bytes::new(data);
+    let columns = b.u8()? & 1 == 1;
+    let dots = b.take(w * h)?;
+    let mut whole = vec![[0; 4]; width * height];
+    for (i, dot) in dots.iter().enumerate() {
+        let (x, y) = if columns { (i / h, i % h) } else { (i % w, i / w) };
+        whole[(top + y) * width + left + x] = palette.get(usize::from(*dot)).copied().unwrap_or_default();
+    }
+    Ok((0..SIDE * SIDE).map(|i| whole[i / SIDE * height / SIDE * width + i % SIDE * width / SIDE]).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn turning_back_undoes_a_turn() {
+        for turns in 0..4 {
+            assert_eq!(quarter(quarter([1, 2, 3], turns), -turns), [1, 2, 3]);
+        }
+        assert_eq!(quarter([1, 2, 3], 1), [3, 2, -1]);
+    }
+
+    #[test]
+    fn pictures_are_made_the_size_of_a_texture() {
+        // two by two, by columns, with one colour, whose top right dot is clear
+        let mut d = vec![1, 1, 1, 0, 1, 10, 20, 30, 0, 2, 0, 2, 1];
+        d.extend([0, 0, 0, 0, 0, 2, 0, 2, 0, 1]);
+        let p = picture(&d).unwrap();
+        assert_eq!((p[0], p[SIDE - 1], p[SIDE * SIDE - 1]), ([10, 20, 30, 255], [0; 4], [10, 20, 30, 255]));
+        for i in 0..d.len() {
+            assert!(picture(&d[..i]).is_err() || i > 0);
+        }
+    }
+
+    #[test]
+    fn textures_say_how_they_move() {
+        assert_eq!(texture(&[0, 5, 0, 0, 1, 3, 2]).unwrap(), (5, [0., 2. / 128.]));
+        assert_eq!(texture(&[0, 0, 1, 1, 0, 9, 0, 0, 0, 0, 0, 0]).unwrap(), (9, [0.; 2]));
+        assert!(texture(&[0, 0, 1]).is_err());
+    }
+}

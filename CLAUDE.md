@@ -31,6 +31,7 @@ Each module starts with a `//!` comment saying what it does.
 | `timing.rs` | startup times (`%LOCALAPPDATA%\RadPlayer\startup.txt`; Build checks it) |
 | `logic/` | rules with no window or files; unit tested |
 | `clip.rs`, `encoders.rs`, `thumbs.rs` | ffmpeg.exe work |
+| `e4d/` | recordings from RuneLite's 3D Recorder: reading them, the game's files they need, drawing them, frames for clips (below) |
 | `probe.rs`, `frames.rs` | file details and frame times, read with FFmpeg's libraries |
 | `recover.rs`, `report.rs` | restart after a crash or hang, crash reports |
 
@@ -50,6 +51,26 @@ icons, `soft.rs` the interface drawn on the CPU before there's a graphics device
 - Windows' hit testing needs the title bar's parts: `title.rs` returns them as `Chrome`.
 - `window.rs` decides whether a key is for egui (typing, a menu, Tab and Enter on a focused control)
   or a shortcut in `logic/keys.rs`.
+
+### Recordings (`src/e4d/`)
+
+An `.e4d` file has no video: it says what was where in the game, and is drawn with the game's models.
+`read.rs` and `rows.rs` read the file into a `Recording`; `scene.rs` says what's in view at a moment and
+`draw.rs` draws it; `play.rs` is what the engine and clips use. `engine.rs` takes its frames in place of
+decoded ones.
+
+- The game's files come through `cache.rs`, on its own thread: from RuneLite's folder, which is only
+  read, and what's missing from archive.openrs2.org (`online.rs`), never before the person says yes.
+  Downloads are checked against the checksums in the game's own tables, and kept in
+  `%LOCALAPPDATA%\RadPlayer\game`.
+- All of these files are untrusted: keep the limits on sizes and counts, and return `Bad` for what's wrong.
+- Drawing never waits long for a file: what isn't here is left out and drawn once it is. A clip waits for
+  everything, or fails and says why.
+- `ffmpeg.exe` has no raw video input, so `film.rs` sends a clip's frames as uncompressed H.264 blocks.
+- Never commit recordings, the game's files, or pictures made from them. Tests make their own small
+  recordings and never use this PC's files or the network. To try real ones, set `RADCLIP_E4D` to
+  recordings (`;` between them) and run `cargo test -- --ignored e4d::`; one of those downloads from the
+  archive. `RADPLAYER_NO_RUNELITE` makes the app ignore RuneLite's files.
 
 ## Rules
 

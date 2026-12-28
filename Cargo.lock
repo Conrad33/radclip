@@ -1200,6 +1200,7 @@ dependencies = [
  "egui",
  "egui_kittest",
  "embed-resource",
+ "flate2",
  "kurbo",
  "sentry",
  "serde",

@@ -1,0 +1,452 @@
+//! What a recording holds, and where everything in it is at a moment.
+
+use super::ground::Terrain;
+use std::collections::HashMap;
+use std::f64::consts::{PI, TAU};
+
+/// The sky when a recording gives no colour for it.
+const SKY: i32 = 0x17_1b_22;
+/// The most time and distance between two places someone is moved smoothly between.
+const MAX_GAP: f64 = 1.2;
+const MAX_STEP: f64 = 8.;
+/// How long after they were last seen someone is still there.
+const SEEN: f64 = 2.;
+
+#[derive(Default)]
+pub struct Recording {
+    pub duration: f64,
+    /// which build of the game it's of
+    pub revision: i32,
+    pub sky: Vec<(f64, i32)>,
+    pub scenes: Vec<Scene>,
+    /// how each player looks, by name
+    pub looks: HashMap<String, Vec<(f64, Look)>>,
+}
+
+/// What a player wears, or the creature they've become.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Look {
+    pub equipment: Vec<i32>,
+    pub colours: Vec<i32>,
+    pub female: bool,
+    pub npc: i32,
+}
+
+/// Somewhere with its own ground and people: the recording moves to another when the game loads one.
+pub struct Scene {
+    pub start: f64,
+    pub terrain: Terrain,
+    pub actors: Vec<Actor>,
+    pub names: HashMap<String, usize>,
+    pub objects: Vec<Vec<Object>>,
+    pub drops: Vec<Drop>,
+    pub effects: Vec<Effect>,
+    pub boats: Vec<Boat>,
+}
+
+pub struct Drop {
+    pub start: f64,
+    pub end: f64,
+    pub x: i32,
+    pub y: i32,
+    pub plane: i32,
+    pub id: i32,
+    pub quantity: i32,
+}
+
+/// A piece of scenery, from `t` until the next in its list.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Object {
+    pub t: f64,
+    /// when its animation began: earlier than `t` if it's the same piece told of again
+    pub animated: f64,
+    pub x: i32,
+    pub y: i32,
+    pub plane: i32,
+    pub id: i32,
+    /// its place and shape, as the game numbers them: 0 to 9 walls, 10 and 11 things, 22 on the ground
+    pub kind: i32,
+    pub orientation: i32,
+    /// 0 for things that take whole tiles, by their size
+    pub layer: i32,
+    pub animation: i32,
+    pub present: bool,
+}
+
+#[derive(Default)]
+pub struct Actor {
+    pub name: String,
+    pub npc: i32,
+    /// where they were each game tick, and in between
+    pub ticks: Vec<Sample>,
+    pub moves: Vec<Sample>,
+    pub present: Vec<(f64, bool)>,
+    pub npcs: Vec<(f64, i32)>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Sample {
+    pub t: f64,
+    pub x: f64,
+    pub y: f64,
+    pub plane: i32,
+    pub orientation: i32,
+    pub animation: i32,
+    pub frame: i32,
+    /// the animation for standing or walking
+    pub pose: i32,
+    pub npc: i32,
+    /// where they are in the game's list of who's on a tile, which is who it draws; -1 if unknown
+    pub slot: i32,
+    pub graphic: Option<Graphic>,
+    pub frame_start: f64,
+    pub pose_start: f64,
+    /// from `moves`
+    pub fine: bool,
+}
+
+/// An effect on someone, such as a spell landing.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Graphic {
+    pub id: i32,
+    pub height: i32,
+    pub start: f64,
+}
+
+/// The last of a list in order of time that's at or before `t`.
+pub fn last_by<T>(list: &[T], t: f64, time: impl Fn(&T) -> f64) -> Option<usize> {
+    list.partition_point(|x| time(x) <= t).checked_sub(1)
+}
+
+fn last<T>(list: &[(f64, T)], t: f64) -> Option<&(f64, T)> {
+    last_by(list, t, |x| x.0).map(|i| &list[i])
+}
+
+impl Recording {
+    pub fn sky_at(&self, t: f64) -> i32 {
+        let Some(i) = last_by(&self.sky, t, |s| s.0) else { return SKY };
+        let (start, colour) = self.sky[i];
+        // black while a place loads is the colour around it
+        if colour == 0
+            && let Some(&(next, after)) = self.sky.get(i + 1)
+            && after != 0
+        {
+            if i == 0 && start < 0.05 && next <= 0.6 {
+                return after;
+            }
+            if i > 0 && next - start <= 0.2 {
+                return self.sky[i - 1].1;
+            }
+        }
+        colour
+    }
+
+    pub fn scene_at(&self, t: f64) -> usize {
+        last_by(&self.scenes, t, |s| s.start).unwrap_or(0)
+    }
+
+    pub fn look(&self, name: &str, t: f64) -> Option<&Look> {
+        last(self.looks.get(name)?, t).map(|l| &l.1)
+    }
+}
+
+impl Scene {
+    pub fn new(start: f64, place: &str) -> Self {
+        let mut terrain = Terrain::default();
+        terrain.instance = place.starts_with("osrs:instance");
+        Self { start, terrain, actors: vec![], names: HashMap::new(), objects: vec![], drops: vec![], effects: vec![], boats: vec![] }
+    }
+
+    pub fn actor(&self, name: &str) -> Option<&Actor> {
+        self.names.get(name).map(|i| &self.actors[*i])
+    }
+
+    /// Where the camera looks: at the player who recorded, or the nearest there is to that.
+    pub fn centre(&self, t: f64) -> Option<Sample> {
+        let player = self.actor("player");
+        let near = |p: &Actor| p.sample(t).or_else(|| p.moves.first().copied()).or_else(|| p.ticks.first().copied());
+        player.and_then(near).or_else(|| self.actors.iter().find_map(|a| a.sample(t)))
+    }
+}
+
+impl Actor {
+    pub fn sample(&self, t: f64) -> Option<Sample> {
+        let i = last_by(&self.ticks, t, |s| s.t)?;
+        let tick = &self.ticks[i];
+        let state = last(&self.present, t);
+        let shown = last(&self.npcs, t);
+        let gone = state.is_some_and(|(since, here)| !here || tick.t < *since) || shown.is_some_and(|(_, npc)| *npc < 0);
+        if gone || t - tick.t > SEEN {
+            return None;
+        }
+        let fine = last_by(&self.moves, t, |s| s.t).filter(|m| {
+            let m = &self.moves[*m];
+            m.plane == tick.plane && state.is_none_or(|(since, _)| m.t >= *since)
+        });
+        let mut s = fine.map_or_else(|| self.between(&self.ticks, i, t), |m| self.between(&self.moves, m, t));
+        s.npc = shown.map_or(tick.npc, |(_, npc)| *npc);
+        (s.graphic, s.slot, s.fine) = (tick.graphic, tick.slot, fine.is_some());
+        Some(s)
+    }
+
+    /// Place `i` of `list`, moved towards the next by how far `t` is to it.
+    fn between(&self, list: &[Sample], i: usize, t: f64) -> Sample {
+        let mut s = list[i];
+        let Some(next) = list.get(i + 1) else { return s };
+        let gap = next.t - s.t;
+        let changes = self.present.get(self.present.partition_point(|p| p.0 <= s.t));
+        let same = changes.is_none_or(|p| p.0 > next.t);
+        if same && gap > 0. && gap <= MAX_GAP && s.plane == next.plane && (next.x - s.x).hypot(next.y - s.y) <= MAX_STEP {
+            let f = ((t - s.t) / gap).clamp(0., 1.);
+            s.x += (next.x - s.x) * f;
+            s.y += (next.y - s.y) * f;
+            let turn = ((next.orientation.wrapping_sub(s.orientation).wrapping_add(1024)) & 2047) - 1024;
+            s.orientation = (s.orientation.wrapping_add((f64::from(turn) * f).round() as i32)) & 2047;
+        }
+        s
+    }
+}
+
+/// Something shown for a while that isn't scenery: a spell on the ground, or a shot flying to someone.
+pub struct Effect {
+    pub id: i32,
+    pub start: f64,
+    pub end: f64,
+    /// where its animation was, and for how long it had run, when it was first seen
+    pub frame: i32,
+    pub ran: f64,
+    pub from: End,
+    pub height: f64,
+    pub flight: Option<Flight>,
+}
+
+pub struct Flight {
+    pub to: End,
+    pub height: f64,
+    /// how steeply it leaves, and how far from its start it appears (128 to a tile)
+    pub slope: f64,
+    pub lead: f64,
+}
+
+/// An end of a shot: whoever it is, or a place.
+#[derive(Clone, Debug, PartialEq)]
+pub struct End {
+    pub actor: Option<String>,
+    pub x: f64,
+    pub y: f64,
+    pub plane: i32,
+}
+
+/// Where an effect is and how it's turned, in the game's angles (2048 to a turn).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Place {
+    pub x: f64,
+    pub y: f64,
+    pub height: f64,
+    pub yaw: i32,
+    pub pitch: i32,
+}
+
+/// The game's angles from radians.
+pub fn angle(radians: f64) -> i32 {
+    (radians * 1024. / PI).round() as i32
+}
+
+impl Effect {
+    /// Where it is at `t`, or `None` if it isn't shown on `plane` then. `size` gives a creature's.
+    pub fn at(&self, scene: &Scene, plane: i32, t: f64, mut size: impl FnMut(i32) -> i32) -> Option<Place> {
+        if !(t >= self.start && t < self.end) {
+            return None;
+        }
+        let mut place = |e: &End, t: f64| {
+            let actor = e.actor.as_ref().and_then(|a| scene.actor(a));
+            actor.and_then(|a| Some((a, a.sample(t)?))).map_or((e.x, e.y, e.plane), |(a, s)| {
+                let npc = if s.npc >= 0 { s.npc } else { a.npc };
+                let off = if npc < 0 || s.fine { 0. } else { f64::from(size(npc) - 1) * 0.5 };
+                (s.x + off, s.y + off, s.plane)
+            })
+        };
+        let Some(flight) = &self.flight else {
+            let shown = self.from.plane == plane;
+            return shown.then_some(Place { x: self.from.x, y: self.from.y, height: self.height, yaw: 0, pitch: 0 });
+        };
+        let ((ax, ay, ap), (bx, by, bp)) = (place(&self.from, self.start), place(&flight.to, t));
+        if ap != plane || bp != plane {
+            return None;
+        }
+        let (dx, dy) = (bx - ax, by - ay);
+        let tiles = dx.hypot(dy);
+        let u = (t - self.start) / (self.end - self.start);
+        let skip = if tiles > 0. { (flight.lead / (tiles * 128.)).min(1.) } else { 0. };
+        let f = skip + u * (1. - skip);
+        let run = tiles * (1. - skip) * 128.;
+        // a curve that leaves at the slope and lands at the end's height
+        let rise = run * (flight.slope * PI / 128.).tan();
+        let curve = flight.height - self.height - rise;
+        let height = self.height + u * (rise + u * curve);
+        let pitch = if run > 0. { angle((rise + 2. * u * curve).atan2(run)) } else { 0 };
+        let yaw = (1024 + angle(dx.atan2(dy))) & 2047;
+        (height.abs() <= 1e6).then_some(Place { x: ax + f * dx, y: ay + f * dy, height, yaw, pitch })
+    }
+}
+
+/// A boat: a deck with things on it, that moves over the world.
+pub struct Boat {
+    pub start: f64,
+    pub end: f64,
+    pub size: (i32, i32),
+    pub deck: Deck,
+    pub looks: Vec<(f64, Vec<Object>)>,
+    /// place, plane and heading
+    pub poses: Vec<(f64, [f64; 2], i32, f64)>,
+}
+
+#[derive(Default)]
+pub struct Deck {
+    pub tiles: Vec<(i32, i32, i32, Box<[i32]>)>,
+    /// each plane's corners, as columns from the west
+    pub heights: [HashMap<(i32, i32), i32>; 4],
+}
+
+impl super::ground::Tiles for Deck {
+    fn tile(&mut self, plane: i32, x: i32, y: i32, entry: Option<Box<[i32]>>) {
+        self.tiles.extend(entry.map(|e| (plane, x, y, e)));
+    }
+
+    fn corner(&mut self, plane: i32, x: i32, y: i32, height: i32) {
+        self.heights[plane as usize].insert((x, y), -height);
+    }
+
+    fn bridge(&mut self, _: i32, _: i32) {}
+}
+
+/// Where a boat is, to put what's on it in the world.
+#[derive(Clone, Copy)]
+pub struct Afloat {
+    pub x: f64,
+    pub y: f64,
+    pub plane: i32,
+    pub heading: f64,
+}
+
+impl Boat {
+    pub fn at(&self, t: f64) -> Option<Afloat> {
+        let first = self.poses.first().filter(|_| t >= self.start && t < self.end)?;
+        let place = |p: &(f64, [f64; 2], i32, f64)| Afloat { x: p.1[0], y: p.1[1], plane: p.2, heading: p.3 };
+        let Some(i) = last_by(&self.poses, t, |p| p.0) else {
+            return (first.0 - t <= MAX_GAP).then(|| place(first));
+        };
+        let a = &self.poses[i];
+        let mut at = place(a);
+        if let Some(b) = self.poses.get(i + 1).filter(|b| b.2 == a.2 && b.0 - a.0 <= MAX_GAP && b.0 > a.0) {
+            let f = (t - a.0) / (b.0 - a.0);
+            at.x += (b.1[0] - at.x) * f;
+            at.y += (b.1[1] - at.y) * f;
+            let turn = (b.3 - a.3 + PI).rem_euclid(TAU) - PI;
+            at.heading += turn * f;
+        }
+        Some(at)
+    }
+
+    /// A point on the deck, in the world.
+    pub fn place(&self, at: Afloat, x: f64, y: f64) -> (f64, f64) {
+        let (x, y) = (x - f64::from(self.size.0) / 2., y - f64::from(self.size.1) / 2.);
+        let (sin, cos) = at.heading.sin_cos();
+        (at.x + cos * x - sin * y, at.y + sin * x + cos * y)
+    }
+
+    /// A height on the deck, from the boat's keel.
+    pub fn height(&self, x: f64, y: f64, plane: i32) -> f32 {
+        let corners = &self.deck.heights[plane as usize];
+        let (x, y) = (x.clamp(0., f64::from(self.size.0)), y.clamp(0., f64::from(self.size.1)));
+        let (ix, iy) = ((x as i32).min(self.size.0 - 1), (y as i32).min(self.size.1 - 1));
+        let h = |dx, dy| corners.get(&(ix + dx, iy + dy)).copied().unwrap_or(0) as f32;
+        let (fx, fy) = ((x - f64::from(ix)) as f32, (y - f64::from(iy)) as f32);
+        super::ground::blend(fx, fy, &[h(0, 0), h(1, 0), h(1, 1), h(0, 1)])
+    }
+
+    /// How high the deck is under a point of the world, from the keel, if the point is on it.
+    pub fn deck_height(&self, at: Afloat, t: f64, x: f64, y: f64) -> Option<f32> {
+        let deck = self.deck.tiles.iter().map(|t| t.0).filter(|p| *p > 0).min()?;
+        let things = &self.looks[last_by(&self.looks, t, |l| l.0)?].1;
+        let (dx, dy) = (x - at.x, y - at.y);
+        let (sin, cos) = at.heading.sin_cos();
+        let x = f64::from(self.size.0) / 2. + cos * dx + sin * dy;
+        let y = f64::from(self.size.1) / 2. - sin * dx + cos * dy;
+        let within = |v: f64, axis: fn(&Object) -> i32| {
+            let (low, high) = (things.iter().map(axis).min(), things.iter().map(axis).max());
+            low.zip(high).is_some_and(|(low, high)| v >= f64::from(low) && v < f64::from(high + 1))
+        };
+        (within(x, |o| o.x) && within(y, |o| o.y)).then(|| self.height(x, y, deck))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    pub fn sample(t: f64, x: f64) -> Sample {
+        Sample {
+            t,
+            x,
+            y: 0.,
+            plane: 0,
+            orientation: 0,
+            animation: -1,
+            frame: -1,
+            pose: -1,
+            npc: -1,
+            slot: -1,
+            graphic: None,
+            frame_start: t,
+            pose_start: t,
+            fine: false,
+        }
+    }
+
+    fn walker() -> Actor {
+        Actor { ticks: vec![sample(0., 1.), sample(0.6, 2.), sample(1.2, 20.)], npc: -1, ..Actor::default() }
+    }
+
+    #[test]
+    fn people_move_smoothly_but_not_when_they_jump_or_leave() {
+        let mut a = walker();
+        let x = |a: &Actor, t| a.sample(t).map(|s| s.x);
+        assert_eq!((x(&a, -0.1), x(&a, 0.3), x(&a, 0.9), x(&a, 1.3)), (None, Some(1.5), Some(2.), Some(20.)));
+        assert_eq!((x(&a, 3.2), x(&a, 3.3)), (Some(20.), None), "gone when not seen for two seconds");
+        a.present = vec![(0.5, false)];
+        assert_eq!((x(&a, 0.3), x(&a, 0.55)), (Some(1.), None), "stays put until they leave");
+        a.present.push((0.6, true));
+        assert_eq!(x(&a, 0.6), Some(2.));
+    }
+
+    #[test]
+    fn turning_goes_the_short_way() {
+        let mut a = walker();
+        a.ticks[0].orientation = 2000;
+        a.ticks[1].orientation = 48;
+        assert_eq!(a.sample(0.3).unwrap().orientation, 0);
+    }
+
+    #[test]
+    fn the_sky_ignores_black_while_loading() {
+        let r = Recording { sky: vec![(0., 0), (0.3, 5), (2., 0), (2.1, 6), (4., 0), (9., 7)], ..Recording::default() };
+        assert_eq!([0.1, 1., 2.05, 3., 5.].map(|t| r.sky_at(t)), [5, 5, 5, 6, 0]);
+        assert_eq!(Recording::default().sky_at(1.), SKY);
+    }
+
+    #[test]
+    fn a_shot_flies_from_one_height_to_another() {
+        let end = |x| End { actor: None, x, y: 0.5, plane: 0 };
+        let flight = Some(Flight { to: end(4.5), height: 20., slope: 0., lead: 128. });
+        let shot = Effect { id: 1, start: 1., end: 2., frame: 0, ran: 0., from: end(0.5), height: 100., flight };
+        let scene = Scene::new(0., "");
+        let at = |t| shot.at(&scene, 0, t, |_| 1);
+        assert_eq!((at(0.9), at(2.)), (None, None));
+        let p = at(1.).unwrap();
+        assert_eq!((p.x, p.y, p.height, p.yaw), (1.5, 0.5, 100., 1536), "a tile from its start, facing east");
+        let p = at(1.999_999).unwrap();
+        assert!((p.x - 4.5).abs() < 0.01 && (p.height - 20.).abs() < 0.01);
+        assert!(shot.at(&scene, 1, 1.5, |_| 1).is_none());
+    }
+}

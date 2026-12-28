@@ -14,9 +14,21 @@ fn all(app: &App) -> Rect {
 }
 
 /// The video itself: a click plays or pauses (or closes the open menu or list), a double click goes
-/// full screen, and a right click opens its menu.
+/// full screen, and a right click opens its menu. In a recording, dragging turns the camera and the wheel
+/// zooms.
 pub fn video(ui: &mut Ui, app: &mut App) {
-    let resp = ui.interact(all(app), Id::unique("video"), Sense::CLICK);
+    let recording = app.recording() && app.ready();
+    let sense = if recording { Sense::CLICK | Sense::DRAG } else { Sense::CLICK };
+    let resp = ui.interact(all(app), Id::unique("video"), sense);
+    if recording {
+        let turn = if resp.dragged_by(egui::PointerButton::Primary) { resp.drag_delta() } else { egui::Vec2::ZERO };
+        let wheel = |e: &egui::Event| if let egui::Event::MouseWheel { delta, .. } = e { delta.y / 3.0 } else { 0.0 };
+        let steps: f32 = if resp.hovered() { ui.input(|i| i.events.iter().map(wheel).sum()) } else { 0.0 };
+        app.engine.look(|v| {
+            v.camera.drag(f64::from(turn.x), f64::from(turn.y));
+            v.camera.zoom(f64::from(steps));
+        });
+    }
     if resp.double_clicked() && app.list.idx.is_some() {
         app.fullscreen(!app.win.full);
     } else if resp.clicked() {
@@ -75,7 +87,60 @@ pub fn error(ui: &mut Ui, app: &App) {
     let (w, h) = app.win.size;
     let r = rect((w - 520.0).max(32.0) / 2.0, h - 130.0, (w - 32.0).min(520.0), 48.0);
     fill(ui.painter(), r, 10.0, rgba(0x141414f0));
-    left(ui.painter(), "This file's format isn't supported.", rect(r.min.x + 16.0, r.min.y, r.width() - 32.0, r.height()), text(14.0), INK);
+    // a recording says what's wrong with it
+    let why = app.engine.error().filter(|_| app.recording());
+    let why = why.as_deref().unwrap_or("This file's format isn't supported.");
+    left(ui.painter(), why, rect(r.min.x + 16.0, r.min.y, r.width() - 32.0, r.height()), text(14.0), INK);
+}
+
+/// About the game files a recording needs that aren't on this computer: asks to download them, or says
+/// that some are missing.
+pub fn game_files(ui: &mut Ui, app: &mut App) {
+    let s = app.engine.supply();
+    if !app.recording() || !app.ready() || !s.missing || app.open == Open::Clip && s.allowed.is_some() {
+        return;
+    }
+    let (title, about, buttons): (&str, String, &[&str]) = match s.allowed {
+        None => (
+            "Download the game's files?",
+            format!(
+                "This recording needs models and textures from Old School RuneScape that aren't on this computer. RadPlayer can download \
+                 the ones it needs from {}, about 5 MB, and keep them for other recordings. The site sees your internet address.",
+                crate::e4d::SITE
+            ),
+            &["Download", "Not now"],
+        ),
+        Some(false) => ("Some of the game's files are missing", "The recording isn't drawn fully.".into(), &["Download"]),
+        Some(true) if s.failed => (
+            "Some of the game's files couldn't be downloaded",
+            "The recording isn't drawn fully. Check the internet connection, then try again.".into(),
+            &["Try again"],
+        ),
+        Some(true) if s.loading => ("Downloading the game's files", String::new(), &[]),
+        Some(true) => return,
+    };
+    let ctx = ui.ctx().clone();
+    let w = 440f32.min(app.win.size.0 - 32.0);
+    let iw = w - 32.0;
+    let ah = if about.is_empty() { 0.0 } else { para_height(&ctx, &about, iw, text(13.0), 8, 1.4) + 6.0 };
+    let h = 14.0 + 20.0 + ah + if buttons.is_empty() { 0.0 } else { 48.0 } + 14.0;
+    let r = rect((app.win.size.0 - w) / 2.0, 56.0, w, h);
+    let p = ui.painter().clone();
+    fill(&p, r, 14.0, rgba(0x141414f0));
+    block(ui, r, "game files");
+    left(&p, title, rect(r.min.x + 16.0, r.min.y + 14.0, iw, 20.0), bold(14.5), INK);
+    if !about.is_empty() {
+        para(&p, &about, egui::pos2(r.min.x + 16.0, r.min.y + 40.0), iw, text(13.0), SOFT, 8, 1.4);
+    }
+    let mut x = r.min.x + 16.0;
+    for (i, b) in buttons.iter().enumerate() {
+        let bw = width(&ctx, b, bold(13.5)) + 32.0;
+        let look = if i == 0 { LIGHT } else { (rgba(0x272727ff), rgba(0x3a3a3aff), INK) };
+        if pill_at(ui, rect(x, r.max.y - 50.0, bw, 36.0), b, bold(13.5), look, false).clicked() {
+            app.game_downloads(i == 0);
+        }
+        x += bw + 10.0;
+    }
 }
 
 /// The notice in the bottom left, with its buttons.

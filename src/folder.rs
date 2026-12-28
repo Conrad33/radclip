@@ -6,7 +6,7 @@ use std::path::Path;
 /// The file types RadPlayer lists and opens. The installer's file types (`installer/radplayer.iss`,
 /// checked by `cargo xtask installer`) and the open dialog's (`exchange.rs`) are these too.
 pub const VIDEO_EXTS: &[&str] =
-    &["mp4", "m4v", "mkv", "webm", "mov", "ogv", "avi", "ts", "m2ts", "mts", "flv", "3gp", "mpg", "mpeg", "vob", "wmv", "asf"];
+    &["mp4", "m4v", "mkv", "webm", "mov", "ogv", "avi", "ts", "m2ts", "mts", "flv", "3gp", "mpg", "mpeg", "vob", "wmv", "asf", "e4d"];
 pub const AUDIO_EXTS: &[&str] =
     &["mp3", "m4a", "aac", "flac", "wav", "ogg", "oga", "opus", "wma", "mka", "aiff", "aif", "wv", "ape", "dts"];
 

@@ -166,11 +166,12 @@ fn calibrate_auto() {
                             src_height: src_h,
                             max_video_kbps: None,
                             audio_kbps: 0.0,
+                            shot: None,
                         };
                         // the size whose bitrate is `kbps`, as `start_video_kbps` works it out
                         let target = (kbps * 1000.0 / 8.0 * dur / 0.97) as u64;
                         let file = work.join("clip.mp4");
-                        st.export_video(&quiet, &o, dur, target, &file, &work)
+                        st.export_video(&quiet, &o, dur, target, &file, &work, None)
                             .unwrap_or_else(|e| panic!("{name} {fmt:?} {h}p {f} fps {kbps}: {e}"));
                         let real = std::fs::metadata(&file).map_or(0.0, |m| m.len() as f64 * 8.0 / 1000.0 / dur);
                         let s = vmaf(&o, dur, (src_w, src_fps), &file, &work)
@@ -217,9 +218,10 @@ fn gifs(
                 src_height: src_h,
                 max_video_kbps: None,
                 audio_kbps: 0.0,
+                shot: None,
             };
             let file = work.join("clip.gif");
-            st.export_gif(quiet, &o, dur, 0, &file).unwrap_or_else(|e| panic!("{name} GIF {h}p {f} fps: {e}"));
+            st.export_gif(quiet, &o, dur, 0, &file, None).unwrap_or_else(|e| panic!("{name} GIF {h}p {f} fps: {e}"));
             let real = std::fs::metadata(&file).map_or(0.0, |m| m.len() as f64 * 8.0 / 1000.0 / dur);
             let scored = lossless(&file, work);
             let s = vmaf(&o, dur, (src_w, src_fps), &scored, work).unwrap_or_else(|e| panic!("{name} GIF {h}p {f} fps: {e}"));
@@ -425,6 +427,7 @@ mod tests {
             src_height: 1080,
             max_video_kbps: None,
             audio_kbps: 0.0,
+            shot: None,
         }
     }
 

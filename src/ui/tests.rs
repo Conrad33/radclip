@@ -481,3 +481,135 @@ fn diagnostics_opens_from_about_and_copies_its_details() {
     h.run_steps(2);
     assert!(!h.state().about.diag && h.state().about.open);
 }
+
+/// A recording of a game with the player by a tree, open. Tests have none of the game's files.
+fn recording(name: &str) -> (Harness<'static, App>, std::path::PathBuf) {
+    let dir = std::env::temp_dir().join(format!("radplayer-e4d-{name}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("one.e4d");
+    std::fs::write(&file, crate::e4d::read::tests::file(4, &[crate::e4d::read::tests::object()])).unwrap();
+    let mut h = stage();
+    h.state_mut().open_path(&file.to_string_lossy());
+    until(&mut h, "the recording", |a| a.ready() && a.starting.is_none());
+    (h, dir)
+}
+
+fn wheel_at(h: &mut Harness<'_, App>, at: egui::Pos2, lines: f32) {
+    h.event(egui::Event::PointerMoved(at));
+    h.run_steps(2);
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Line,
+        delta: egui::vec2(0.0, lines),
+        phase: egui::TouchPhase::Move,
+        modifiers: egui::Modifiers::NONE,
+        source: egui::MouseWheelSource::Wheel,
+    });
+    h.run_steps(2);
+}
+
+#[test]
+fn a_recording_plays_seeks_and_steps() {
+    let (mut h, dir) = recording("plays");
+    assert!(h.state().playing && (h.state().dur() - 4.0).abs() < 0.01, "{}", h.state().dur());
+    until(&mut h, "playback", |a| a.shown_t() > 0.3);
+    h.state_mut().set_playing(false);
+    h.state_mut().seek_to(2.0);
+    until(&mut h, "the seek", |a| !a.engine.seeking());
+    assert!((h.state().shown_t() - 2.0).abs() < 0.02, "{}", h.state().shown_t());
+    let t = h.state().shown_t();
+    h.state_mut().step(1);
+    until(&mut h, "a step", |a| a.shown_t() > t + 0.01);
+    assert!((h.state().shown_t() - t - 1.0 / 60.0).abs() < 0.002);
+    h.state_mut().step(-1);
+    until(&mut h, "a step back", |a| (a.shown_t() - t).abs() < 0.002);
+    h.state_mut().step(-1);
+    until(&mut h, "another", |a| (a.shown_t() - t + 1.0 / 60.0).abs() < 0.002);
+    drop(h);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn dragging_and_the_wheel_move_a_recordings_camera() {
+    let (mut h, dir) = recording("camera");
+    h.state_mut().set_playing(false);
+    let start = h.state().engine.view().camera;
+    let at = egui::pos2(300.0, 400.0);
+    let button = |pos, button, pressed| egui::Event::PointerButton { pos, button, pressed, modifiers: egui::Modifiers::NONE };
+    h.event(egui::Event::PointerMoved(at));
+    h.event(button(at, egui::PointerButton::Primary, true));
+    h.run_steps(1);
+    h.event(egui::Event::PointerMoved(at + egui::vec2(60.0, 10.0)));
+    h.run_steps(2);
+    h.event(button(at + egui::vec2(60.0, 10.0), egui::PointerButton::Primary, false));
+    h.run_steps(2);
+    let turned = h.state().engine.view().camera;
+    assert!(turned.yaw != start.yaw && turned.pitch > start.pitch);
+    assert!(!h.state().playing, "a drag isn't a click");
+    wheel_at(&mut h, at, 3.0);
+    assert!(h.state().engine.view().camera.distance < start.distance);
+    h.event(button(at, egui::PointerButton::Secondary, true));
+    h.event(button(at, egui::PointerButton::Secondary, false));
+    h.run_steps(2);
+    h.get_by_label("Reset camera").click();
+    h.run_steps(2);
+    assert_eq!(h.state().engine.view().camera, start);
+    drop(h);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_video_has_no_camera() {
+    let mut h = opened("alpha.mp4");
+    let before = h.state().engine.view();
+    wheel_at(&mut h, egui::pos2(300.0, 300.0), 3.0);
+    assert_eq!(h.state().engine.view(), before);
+    assert!(h.query_by_label("Download").is_none());
+}
+
+#[test]
+fn a_recording_asks_before_downloading_the_games_files() {
+    let (mut h, dir) = recording("asks");
+    until(&mut h, "what's missing", |a| a.engine.supply().missing);
+    assert_eq!(h.state().engine.supply().allowed, None);
+    h.get_by_label("Not now").click();
+    h.run_steps(2);
+    assert_eq!(h.state().engine.supply().allowed, Some(false));
+    assert!(!h.state().set.get("gameDownloads", false), "only a yes is kept");
+    // it can still be downloaded later
+    h.get_by_label("Download").click();
+    h.run_steps(2);
+    assert!(h.state().set.get("gameDownloads", false));
+    // downloads fail in tests
+    until(&mut h, "the failure", |a| a.ready() && a.engine.supply().failed);
+    h.get_by_label("Try again");
+    drop(h);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_clip_of_a_recording_is_not_made_without_the_games_files() {
+    let (mut h, dir) = recording("clip");
+    h.get_by_label("Clip").click();
+    until(&mut h, "the encoders", |a| a.enc.is_some());
+    if !h.state().no_ffmpeg() {
+        h.get_by_label("Export").click();
+        until(&mut h, "the export", |a| !a.clip.busy && !a.clip.err.is_empty());
+        assert!(h.state().clip.err.contains("game's files"), "{}", h.state().clip.err);
+    }
+    drop(h);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_damaged_recording_says_so() {
+    let dir = std::env::temp_dir().join(format!("radplayer-e4d-bad-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("bad.e4d");
+    std::fs::write(&file, [0x1f, 0x8b, 8, 0, 1, 2, 3]).unwrap();
+    let mut h = stage();
+    h.state_mut().open_path(&file.to_string_lossy());
+    until(&mut h, "the error", |a| a.error);
+    assert!(h.state().engine.error().is_some_and(|e| e.starts_with("The recording can't be read")));
+    drop(h);
+    std::fs::remove_dir_all(dir).unwrap();
+}

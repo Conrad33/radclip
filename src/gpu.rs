@@ -70,6 +70,31 @@ impl Gpu {
         // SAFETY: a plain COM call.
         unsafe { self.dev.GetDeviceRemovedReason().is_err() }
     }
+
+    /// A BGRA texture's pixels.
+    pub fn read(&self, tex: &ID3D11Texture2D, w: u32, h: u32) -> Result<Vec<u8>> {
+        let d = D3D11_TEXTURE2D_DESC {
+            Usage: D3D11_USAGE_STAGING,
+            BindFlags: 0,
+            CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
+            ..desc(w, h, DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_BIND_FLAG(0))
+        };
+        let mut t = None;
+        let mut out = Vec::with_capacity((w * h * 4) as usize);
+        // SAFETY: the staging texture is the size that's read, row by row at its own pitch.
+        unsafe {
+            self.dev.CreateTexture2D(&raw const d, None, Some(&raw mut t))?;
+            let t = t.ok_or_else(windows::core::Error::empty)?;
+            self.ctx.CopyResource(&t, tex);
+            let mut m = D3D11_MAPPED_SUBRESOURCE::default();
+            self.ctx.Map(&t, 0, D3D11_MAP_READ, 0, Some(&raw mut m))?;
+            for y in 0..h {
+                out.extend_from_slice(std::slice::from_raw_parts(m.pData.cast::<u8>().add((y * m.RowPitch) as usize), (w * 4) as usize));
+            }
+            self.ctx.Unmap(&t, 0);
+        }
+        Ok(out)
+    }
 }
 
 /// How a frame's samples become colours.
@@ -122,7 +147,8 @@ pub struct Frame {
     pub pts: f64,
     pub dur: f64,
     planes: Planes,
-    interleaved: bool,
+    /// how many textures it's in: 1 for BGRA, 2 with the colours of YUV together, 3 with them apart
+    layout: i32,
     /// the picture inside the texture: left, top, width, height
     pub crop: (u32, u32, u32, u32),
     /// chroma sites need moving a quarter sample (4:2:0 and 4:2:2)
@@ -203,7 +229,7 @@ impl Uploader {
             };
             self.gpu.ctx.CopySubresourceRegion(&tex, 0, 0, 0, 0, src, index, None);
             let planes = Planes { tex: Some(tex), srv, shape, pool: Some(self.pool.clone()) };
-            Ok(Self::frame(planes, true, d.Width / 2, if deep { 65535.0 / 65472.0 } else { 1.0 }, pts, dur, look))
+            Ok(Self::frame(planes, 2, d.Width / 2, if deep { 65535.0 / 65472.0 } else { 1.0 }, pts, dur, look))
         }
     }
 
@@ -223,11 +249,35 @@ impl Uploader {
         let shape = Shape { w: data[0].w, h: data[0].h, deep };
         let chroma_w = if data[1].w < data[0].w { data[1].w } else { 0 };
         let bits = if deep { 65535.0 / ((1u32 << depth) - 1) as f32 } else { 1.0 };
-        Ok(Self::frame(Planes { tex: None, srv, shape, pool: None }, false, chroma_w, bits, pts, dur, look))
+        Ok(Self::frame(Planes { tex: None, srv, shape, pool: None }, 3, chroma_w, bits, pts, dur, look))
     }
 
-    fn frame(planes: Planes, interleaved: bool, chroma_w: u32, bits: f32, pts: f64, dur: f64, l: Look) -> Frame {
-        Frame { pts, dur, planes, interleaved, crop: l.crop, chroma_w, bits, colour: l.colour, turns: l.turns, shown: l.shown }
+    /// A frame that `draw` fills in, given a BGRA texture of the size.
+    pub fn drawn(&self, size: (u32, u32), pts: f64, dur: f64, draw: impl FnOnce(&ID3D11Texture2D) -> Result<()>) -> Result<Frame> {
+        let shape = Shape { w: size.0, h: size.1, deep: false };
+        let spare = {
+            let mut p = self.pool.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            p.iter().position(|x| x.0 == shape).map(|i| p.swap_remove(i))
+        };
+        let (tex, srv) = if let Some((_, t, s)) = spare {
+            (t, s)
+        } else {
+            let mut t = None;
+            let d = desc(size.0, size.1, DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_BIND_SHADER_RESOURCE);
+            // SAFETY: the descriptor and the out pointer are live locals.
+            unsafe { self.gpu.dev.CreateTexture2D(&raw const d, None, Some(&raw mut t))? };
+            let t = t.ok_or_else(windows::core::Error::empty)?;
+            let s = [Some(self.view(&t, DXGI_FORMAT_B8G8R8A8_UNORM)?), None, None];
+            (t, s)
+        };
+        draw(&tex)?;
+        let planes = Planes { tex: Some(tex), srv, shape, pool: Some(self.pool.clone()) };
+        let colour = Colour { full_range: true, matrix: 709, transfer: 0, wide: false, peak: 1. };
+        Ok(Self::frame(planes, 1, 0, 1., pts, dur, Look { crop: (0, 0, size.0, size.1), colour, turns: 0, shown: size }))
+    }
+
+    fn frame(planes: Planes, layout: i32, chroma_w: u32, bits: f32, pts: f64, dur: f64, l: Look) -> Frame {
+        Frame { pts, dur, planes, layout, crop: l.crop, chroma_w, bits, colour: l.colour, turns: l.turns, shown: l.shown }
     }
 
     fn view(&self, t: &ID3D11Texture2D, format: DXGI_FORMAT) -> Result<ID3D11ShaderResourceView> {
@@ -282,6 +332,11 @@ pub fn yuv_rows(c: &Colour) -> [[f32; 4]; 3] {
 }
 
 impl Frame {
+    /// The BGRA texture of a frame made by `drawn`.
+    pub fn texture(&self) -> Option<&ID3D11Texture2D> {
+        self.planes.tex.as_ref().filter(|_| self.layout == 1)
+    }
+
     fn constants(&self) -> Constants {
         let (tw, th) = (self.planes.shape.w as f32, self.planes.shape.h as f32);
         let (x, y, w, h) = self.crop;
@@ -292,7 +347,7 @@ impl Frame {
             rot,
             chroma: [if self.chroma_w > 0 { 0.25 / self.chroma_w as f32 } else { 0.0 }, 0.0],
             bits: self.bits,
-            planes: if self.interleaved { 2 } else { 3 },
+            planes: self.layout,
             transfer: self.colour.transfer,
             wide: i32::from(self.colour.wide),
             peak: self.colour.peak,
@@ -563,31 +618,7 @@ impl Renderer {
         c.target = [f.shown.0 as f32 / w as f32 / f.shown.0 as f32, f.shown.1 as f32 / h as f32 / f.shown.1 as f32, 0.0, 0.0];
         let ps = usize::from(w < f.shown.0);
         self.pass(&s.rtv, true, (0.0, 0.0, w as f32, h as f32), ps, &c, &f.planes.srv);
-        self.read(&s.tex, w, h)
-    }
-
-    pub fn read(&self, tex: &ID3D11Texture2D, w: u32, h: u32) -> Result<Vec<u8>> {
-        let d = D3D11_TEXTURE2D_DESC {
-            Usage: D3D11_USAGE_STAGING,
-            BindFlags: 0,
-            CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
-            ..desc(w, h, DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_BIND_FLAG(0))
-        };
-        let mut t = None;
-        let mut out = Vec::with_capacity((w * h * 4) as usize);
-        // SAFETY: the staging texture is the size that's read, row by row at its own pitch.
-        unsafe {
-            self.gpu.dev.CreateTexture2D(&raw const d, None, Some(&raw mut t))?;
-            let t = t.ok_or_else(windows::core::Error::empty)?;
-            self.gpu.ctx.CopyResource(&t, tex);
-            let mut m = D3D11_MAPPED_SUBRESOURCE::default();
-            self.gpu.ctx.Map(&t, 0, D3D11_MAP_READ, 0, Some(&raw mut m))?;
-            for y in 0..h {
-                out.extend_from_slice(std::slice::from_raw_parts(m.pData.cast::<u8>().add((y * m.RowPitch) as usize), (w * 4) as usize));
-            }
-            self.gpu.ctx.Unmap(&t, 0);
-        }
-        Ok(out)
+        self.gpu.read(&s.tex, w, h)
     }
 }
 

@@ -1,0 +1,280 @@
+//! A recording as frames, for the engine to play and for clips.
+
+use super::assets::Assets;
+use super::cache::Cache;
+use super::draw::Painter;
+use super::film::Film;
+use super::online::{Files, Shared};
+use super::read;
+use super::scene::{Camera, Stage};
+use crate::gpu::{Frame, Gpu, Uploader};
+use std::io::Write;
+use std::path::Path;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+pub const FPS: f64 = 60.;
+/// The size clips are made from.
+pub const SIZE: (u32, u32) = (1920, 1080);
+
+pub fn is_recording(path: &str) -> bool {
+    Path::new(path).extension().is_some_and(|e| e.eq_ignore_ascii_case("e4d"))
+}
+
+/// How a recording is looked at, and the size of the picture in pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct View {
+    pub camera: Camera,
+    pub size: (u32, u32),
+}
+
+impl Default for View {
+    fn default() -> Self {
+        Self { camera: Camera::default(), size: (1280, 720) }
+    }
+}
+
+pub struct Player {
+    stage: Stage,
+    painter: Option<Painter>,
+    supply: Shared,
+    /// the view the frames are drawn from
+    pub view: View,
+    /// the number of the next frame to draw
+    pub next: i64,
+    /// something was left out since the frame on screen was last drawn again
+    partial: bool,
+    /// how much of the game's data had arrived then
+    arrived: u64,
+    /// where looking ahead for what to download is, and whether this time through found something
+    ahead: Option<f64>,
+    ahead_later: bool,
+}
+
+impl Player {
+    /// Opens a recording. `go_on` is asked now and then while it's read.
+    pub fn open(path: &str, supply: Shared, go_on: impl FnMut() -> bool) -> Result<Self, String> {
+        let file = std::fs::File::open(path).map_err(|e| format!("The recording couldn't be opened: {e}"))?;
+        let rec = read::recording(file, go_on).map_err(|e| format!("The recording can't be read: {}.", e.0))?;
+        {
+            let mut s = supply.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            (s.missing, s.failed, s.loading) = (false, false, false);
+        }
+        let cache = Cache::new(Files::new(rec.revision, supply.clone()));
+        let stage = Stage::new(Arc::new(rec), Assets::new(cache));
+        Ok(Self {
+            stage,
+            painter: None,
+            supply,
+            view: View::default(),
+            next: 0,
+            partial: false,
+            arrived: 0,
+            ahead: Some(0.),
+            ahead_later: false,
+        })
+    }
+
+    pub fn duration(&self) -> f64 {
+        self.stage.rec.duration
+    }
+
+    /// The number of the frame at a time.
+    pub fn index(&self, t: f64) -> i64 {
+        ((t * FPS + 1e-3).floor() as i64).clamp(0, self.last())
+    }
+
+    pub fn last(&self) -> i64 {
+        ((self.duration() * FPS).ceil() as i64 - 1).max(0)
+    }
+
+    /// Whether what's on screen would look better drawn again, as more has arrived.
+    pub fn better(&self) -> bool {
+        self.partial && self.stage.assets.cache.arrived() != self.arrived
+    }
+
+    /// While game files are being downloaded, asks for those needed later on too. True if there's more
+    /// to do at once.
+    pub fn look_ahead(&mut self) -> bool {
+        let s = self.supply.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+        let Some(t) = self.ahead.filter(|_| s.missing && s.allowed == Some(true)) else { return false };
+        let later;
+        (self.ahead, later) = self.stage.look_ahead(t);
+        self.ahead_later |= later;
+        if self.ahead.is_none() && self.ahead_later {
+            // models ask for more once they're here
+            (self.ahead, self.ahead_later) = (Some(0.), false);
+            return false;
+        }
+        self.ahead.is_some()
+    }
+
+    /// The frame on screen is about to be drawn again.
+    pub fn again(&mut self) {
+        (self.partial, self.arrived) = (false, self.stage.assets.cache.arrived());
+    }
+
+    /// Draws a frame, waiting up to `wait` for things that aren't here yet.
+    pub fn draw(&mut self, up: &Uploader, i: i64, wait: Duration) -> Result<Frame, String> {
+        self.stage.assets.cache.wait = Instant::now() + wait;
+        let (frame, partial) = self.frame(up, i as f64 / FPS, 1. / FPS, self.view.size)?;
+        self.partial |= partial;
+        self.supply.lock().unwrap_or_else(std::sync::PoisonError::into_inner).loading = partial;
+        Ok(frame)
+    }
+
+    /// Draws a frame with everything in it, however long it takes, while `go_on` says to.
+    fn whole(&mut self, up: &Uploader, t: f64, size: (u32, u32), go_on: &dyn Fn() -> bool) -> Result<Frame, String> {
+        while go_on() {
+            self.stage.assets.cache.wait = Instant::now() + Duration::from_millis(200);
+            let (frame, partial) = self.frame(up, t, 0., size)?;
+            if !partial {
+                return Ok(frame);
+            }
+        }
+        Err("cancelled".into())
+    }
+
+    fn frame(&mut self, up: &Uploader, t: f64, dur: f64, size: (u32, u32)) -> Result<(Frame, bool), String> {
+        let gone = |e: windows::core::Error| format!("The graphics card couldn't draw the recording: {e}");
+        if self.painter.as_ref().is_none_or(|p| !p.is_on(&up.gpu)) {
+            self.painter = Some(Painter::new(up.gpu.clone()).map_err(gone)?);
+        }
+        let Some(painter) = &mut self.painter else { return Err(String::new()) };
+        let picture = self.stage.at(t);
+        let mut partial = false;
+        let frame = up.drawn(size, t, dur, |to| {
+            partial = painter.draw(&picture, &self.view.camera, &mut self.stage.assets, to, size)?;
+            Ok(())
+        });
+        Ok((frame.map_err(gone)?, partial))
+    }
+}
+
+/// What a clip of a recording needs to know that a clip of a video doesn't.
+#[derive(Clone, Copy, Debug)]
+pub struct Shot {
+    pub camera: Camera,
+    /// whether game files may be downloaded
+    pub allowed: Option<bool>,
+}
+
+/// Draws a recording's frames off screen, for a clip.
+pub struct Filmed {
+    player: Player,
+    up: Uploader,
+    supply: Shared,
+}
+
+impl Filmed {
+    pub fn new(path: &str, shot: Shot, go_on: impl FnMut() -> bool) -> Result<Self, String> {
+        let supply = Shared::default();
+        supply.lock().unwrap_or_else(std::sync::PoisonError::into_inner).allowed = shot.allowed;
+        let mut player = Player::open(path, supply.clone(), go_on)?;
+        player.view.camera = shot.camera;
+        let gpu = Gpu::new().map_err(|e| format!("The graphics card couldn't draw the recording: {e}"))?;
+        Ok(Self { player, up: Uploader::new(gpu), supply })
+    }
+
+    /// Sends `n` pictures to a video, the time of each given by `at`.
+    pub fn send(
+        &mut self,
+        to: impl Write,
+        size: (u32, u32),
+        fps: f64,
+        n: usize,
+        at: impl Fn(usize) -> f64,
+        go_on: &dyn Fn() -> bool,
+    ) -> Result<(), String> {
+        // ffmpeg stopping early closes the pipe, and says why itself
+        let Ok(mut film) = Film::new(to, size, fps) else { return Ok(()) };
+        for i in 0..n {
+            if film.frame(&self.at(at(i), size, go_on)?).is_err() {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    /// The picture at a time, as BGRA. Fails if something in it couldn't be had, so a clip is never
+    /// missing something without anyone knowing.
+    pub fn at(&mut self, t: f64, size: (u32, u32), go_on: &dyn Fn() -> bool) -> Result<Vec<u8>, String> {
+        let frame = self.player.whole(&self.up, t.min(self.player.duration()), size, go_on)?;
+        let s = self.supply.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+        if s.missing && s.allowed != Some(true) {
+            return Err("Some of the game's files aren't on this computer. Download them first.".into());
+        }
+        if s.failed {
+            return Err("Some of the game's files couldn't be downloaded. Check the internet connection, then try again.".into());
+        }
+        self.up.gpu.read(frame.texture().ok_or("no picture")?, size.0, size.1).map_err(|e| e.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::clip::{ClipOpts, ClipState, Format};
+    use crate::engine::Engine;
+
+    /// Plays a real recording as the app does, then makes clips of it: how long things take, and
+    /// that ffmpeg reads back as many frames as there should be.
+    #[test]
+    #[ignore = "needs a recording, RuneLite's game files and ffmpeg.exe"]
+    fn a_real_recording_plays_and_clips() {
+        let env = std::env::var("RADCLIP_E4D").unwrap();
+        let path = env.split(';').next().unwrap();
+        let e = Engine::new(|| {});
+        e.set_gpu(Gpu::new().unwrap());
+        let t = Instant::now();
+        e.open(path, 0.);
+        e.play(true, None);
+        while e.now().frame.is_none() {
+            assert!(t.elapsed() < Duration::from_secs(20), "{:?}", e.error());
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        println!("first frame after {:?}", t.elapsed());
+        while e.supply().loading {
+            std::thread::sleep(Duration::from_millis(5));
+            e.now();
+        }
+        println!("all there after {:?}, {:?}", t.elapsed(), e.supply());
+        let (t, mut seen) = (Instant::now(), std::collections::BTreeSet::new());
+        while t.elapsed() < Duration::from_secs(4) {
+            seen.extend(e.now().frame.map(|f| (f.pts * FPS).round() as i64));
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        println!("{} frames in 4 s", seen.len());
+        drop(e);
+        let shot = Some(Shot { camera: Camera::default(), allowed: None });
+        for (format, height, fps, frames) in
+            [(Format::H264, None, None, 120), (Format::Av1, Some(720), Some(30.), 60), (Format::Gif, Some(240), Some(15.), 30)]
+        {
+            let o = ClipOpts {
+                path: path.into(),
+                start: 3.,
+                end: 5.,
+                max_mb: 0.,
+                format,
+                height,
+                fps,
+                audio: vec![],
+                src_height: SIZE.1,
+                max_video_kbps: None,
+                audio_kbps: 128.,
+                shot,
+            };
+            let t = Instant::now();
+            let done = ClipState::default().export(&(Arc::new(|_| ()) as crate::clip::OnProgress), o).unwrap();
+            let took = t.elapsed();
+            // FFmpeg's libraries here don't read GIFs: each of its pictures starts with its delay
+            let got = if format == Format::Gif {
+                std::fs::read(&done.path).unwrap().windows(3).filter(|w| *w == [0x21, 0xf9, 4]).count()
+            } else {
+                crate::frames::frame_times(&done.path).unwrap().len()
+            };
+            println!("{format:?} {height:?}: {} bytes in {took:?}, {got} frames, {}", done.size, done.path);
+            assert_eq!(got, frames);
+        }
+    }
+}

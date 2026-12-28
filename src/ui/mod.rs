@@ -299,6 +299,7 @@ fn draw(ui: &mut egui::Ui, app: &mut App) {
     } else if app.starting.is_none() {
         notes::flash(ui, app);
         notes::error(ui, app);
+        notes::game_files(ui, app);
         if shown > 0.0 {
             bar::draw(ui, app, shown);
         }

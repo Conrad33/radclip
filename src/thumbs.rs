@@ -113,6 +113,9 @@ fn prune_list() {
 /// Thumbnail and length for one file in the Up next list, cached on disk by path, size and date.
 /// Only one keyframe is decoded, so this takes a fraction of a second even for long files.
 pub fn list_thumb(path: &str) -> Result<ListThumb, String> {
+    if crate::e4d::is_recording(path) {
+        return Err("a recording has no picture".into());
+    }
     static PRUNED: OnceLock<()> = OnceLock::new();
     PRUNED.get_or_init(|| {
         std::thread::spawn(prune_list);

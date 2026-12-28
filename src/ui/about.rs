@@ -11,6 +11,10 @@ use crate::logic::clip::{self as lc, DiagLine};
 use crate::report::Consent;
 use egui::{Id, Rect, Role, Sense, Ui, pos2, vec2};
 
+/// For recordings of Old School RuneScape: the notice the game's owner asks for, in its words.
+const CREDIT: &str = "Created using intellectual property belonging to Jagex Limited under the terms of Jagex's Fan Content Policy. \
+    This content is not endorsed by or affiliated with Jagex.";
+
 pub fn draw(ui: &mut Ui, app: &mut App) -> Chrome {
     let (w, h) = app.win.size;
     let all = rect(0.0, 0.0, w, h);
@@ -68,7 +72,8 @@ fn about(ui: &mut Ui, app: &mut App, pw: f32, iw: f32) {
     let cw = width(&ctx, check, bold(14.0)) + 36.0;
     let sh = if s2.is_empty() { 0.0 } else { para_height(&ctx, &s2, iw - cw - 12.0, text(12.5), 3, 1.35) + 2.0 };
     let st = (20.0 + sh).max(36.0);
-    let ph = 40.0 + 56.0 + 16.0 + 20.0 + 16.0 + 20.0 + 16.0 + st + if notes.is_some() { nh + 16.0 } else { 0.0 } + 16.0 + 20.0;
+    let ch = para_height(&ctx, CREDIT, iw, text(11.0), 6, 1.35);
+    let ph = 40.0 + 56.0 + 16.0 + 20.0 + 16.0 + 20.0 + 16.0 + st + if notes.is_some() { nh + 16.0 } else { 0.0 } + 16.0 + 20.0 + 12.0 + ch;
     let r = rect((w - pw) / 2.0, (h - ph) / 2.0, pw, ph);
     frame(ui, app, r);
     let p = ui.painter().clone();
@@ -166,6 +171,7 @@ fn about(ui: &mut Ui, app: &mut App, pw: f32, iw: f32) {
         }
         lx = b.max.x;
     }
+    para(&p, CREDIT, pos2(x, y + 32.0), iw, text(11.0), rgba(0x8a8a8aff), 6, 1.35);
 }
 
 fn diag(ui: &mut Ui, app: &mut App, pw: f32, iw: f32) {

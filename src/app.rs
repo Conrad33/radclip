@@ -13,7 +13,7 @@ use crate::report::Consent;
 use crate::settings::Settings;
 use crate::thumbs::{CacheInfo, Thumbs};
 use crate::update::UpdateInfo;
-use crate::{clip, folder, frames, probe, recover, report, shell, thumbs, update};
+use crate::{clip, e4d, folder, frames, probe, recover, report, shell, thumbs, update};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
@@ -408,6 +408,7 @@ impl App {
         };
         a.engine.audio().set_rate(a.prefs.rate);
         a.apply_volume();
+        a.engine.allow_download(a.set.get("gameDownloads", false).then_some(true));
         let found: Option<UpdateInfo> = a.set.get("updFound", None);
         a.about.upd = found.filter(|u| lf::ver_newer(&u.version, a.build.version));
         let due = now_ms() - a.set.get("updChecked", 0.0) > 20.0 * 3600e3;
@@ -590,8 +591,35 @@ impl App {
         self.spawn(move || Msg::Target(p.parent().ok_or_else(String::new).and_then(|d| read_folder(d, Some(&p))), Opened::Again));
     }
 
+    /// Whether what's open is a recording of a game, which is drawn here and can be looked around in.
+    pub fn recording(&self) -> bool {
+        self.cur().is_some_and(|f| e4d::is_recording(&f.path))
+    }
+
+    /// What a clip of the open recording needs to know.
+    fn shot(&self) -> Option<e4d::Shot> {
+        self.recording().then(|| e4d::Shot { camera: self.engine.view().camera, allowed: self.engine.supply().allowed })
+    }
+
+    /// The answer to whether a recording's missing game files can be downloaded. Only a yes is kept
+    /// for the next time.
+    pub fn game_downloads(&mut self, yes: bool) {
+        if yes {
+            self.keep("gameDownloads", true);
+        }
+        self.engine.allow_download(Some(yes));
+        if yes && self.recording() {
+            self.reopen();
+        }
+        self.dirty = true;
+    }
+
     pub fn load(&mut self, i: usize, play: bool) {
         let Some(f) = self.list.files.get(i).cloned() else { return };
+        let recording = e4d::is_recording(&f.path);
+        if recording && self.cur().is_none_or(|c| c.path != f.path) {
+            self.engine.look(|v| v.camera = e4d::Camera::default());
+        }
         self.list.idx = Some(i);
         pl::visit(&mut self.list.hist, &f.path);
         self.list.seen.insert(f.path.clone());
@@ -610,7 +638,8 @@ impl App {
         self.reqs.push(Req::Title(f.name.clone()));
         let p = f.path.clone();
         self.spawn(move || {
-            let t = frames::frame_times(&p).ok().filter(|t| t.len() > 1);
+            // a recording has no frames of its own
+            let t = if recording { None } else { frames::frame_times(&p).ok().filter(|t| t.len() > 1) };
             Msg::Times(p, t)
         });
         if self.open == Open::Info {
@@ -669,7 +698,7 @@ impl App {
         let Some(p) = self.cur().map(|f| f.path.clone()) else { return };
         self.info.probing = true;
         self.spawn(move || {
-            let r = probe::probe(&p);
+            let r = if e4d::is_recording(&p) { Ok(probe::Probe::default()) } else { probe::probe(&p) };
             Msg::Probe(p, r)
         });
     }
@@ -1106,10 +1135,10 @@ impl App {
             return;
         }
         let Some(at) = self.cur().map(|f| f.path.clone()) else { return };
-        let (src, dur) = (self.source(), self.dur());
+        let (src, dur, shot) = (self.source(), self.dur(), self.shot());
         self.clip.gif_testing = true;
         self.spawn(move || {
-            let r = clip::gif_probe(&at, (0.0, dur), (src.w, src.h));
+            let r = clip::gif_probe(&at, (0.0, dur), (src.w, src.h), shot);
             Msg::GifTest(at, r)
         });
     }
@@ -1127,7 +1156,8 @@ impl App {
         }
         let Some(path) = self.cur().map(|f| f.path.clone()) else { return };
         let p = self.plan();
-        let opts = lc::export_opts(&path, (self.clip.s, self.clip.e), &self.source(), &p);
+        let shot = self.shot();
+        let opts = clip::ClipOpts { shot, ..lc::export_opts(&path, (self.clip.s, self.clip.e), &self.source(), &p) };
         if self.playing {
             self.set_playing(false);
         }

@@ -9,6 +9,7 @@ mod av;
 #[rustfmt::skip]
 mod avsys;
 mod clip;
+mod e4d;
 mod encoders;
 mod engine;
 mod exchange;

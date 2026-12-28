@@ -377,6 +377,9 @@ impl Host {
         if hidden || size.0 == 0 || size.1 == 0 {
             return ms(wait).max(5);
         }
+        if self.app.recording() {
+            self.app.engine.look(|v| v.size = size);
+        }
         let new = match (&self.shown, &now.frame) {
             (Some(a), Some(b)) => !Arc::ptr_eq(a, b),
             (a, b) => a.is_some() != b.is_some(),
@@ -1295,7 +1298,7 @@ mod tests {
         u.frame(&mut app, &r.gpu.ctx, r.target().unwrap(), size, scale, r.blur_view()).unwrap();
         // SAFETY: a plain COM call.
         let back: ID3D11Texture2D = unsafe { r.swap.GetBuffer(0).unwrap() };
-        let gpu = r.read(&back, size.0, size.1).unwrap();
+        let gpu = r.gpu.read(&back, size.0, size.1).unwrap();
         let mut cpu = r.capture(&f, size.0, size.1).unwrap();
         Ui::prepare().soft_frame(&mut app, &mut cpu, size, scale);
         let diff: Vec<u8> = gpu.iter().zip(&cpu).map(|(a, b)| a.abs_diff(*b)).collect();
@@ -1353,7 +1356,7 @@ mod tests {
         u.frame(&mut app, &r.gpu.ctx, r.target().unwrap(), (640, 360), 1.0, r.blur_view()).unwrap();
         // SAFETY: a plain COM call.
         let back: ID3D11Texture2D = unsafe { r.swap.GetBuffer(0).unwrap() };
-        let px = r.read(&back, 640, 360).unwrap();
+        let px = r.gpu.read(&back, 640, 360).unwrap();
         // the video still shows where there's nothing over it
         check(&px, 640, &[(20, 340, [253, 0, 0])]);
         // and the heading leaves white pixels across the middle
@@ -1398,7 +1401,7 @@ mod tests {
         }
         // SAFETY: a plain COM call.
         let back: windows::Win32::Graphics::Direct3D11::ID3D11Texture2D = unsafe { r.swap.GetBuffer(0).unwrap() };
-        let data = r.read(&back, w, h).unwrap();
+        let data = r.gpu.read(&back, w, h).unwrap();
         let path = format!("{}/docs/{name}", env!("CARGO_MANIFEST_DIR"));
         std::fs::write(&path, png(&Pixels { w, h, data }).unwrap()).unwrap();
         println!("wrote {path}");
@@ -1479,7 +1482,7 @@ mod tests {
         }
         // SAFETY: a plain COM call.
         let back: windows::Win32::Graphics::Direct3D11::ID3D11Texture2D = unsafe { r.swap.GetBuffer(0).unwrap() };
-        let data = r.read(&back, w, h).unwrap();
+        let data = r.gpu.read(&back, w, h).unwrap();
         let path = dir.join(format!("{name}.png"));
         std::fs::write(&path, png(&Pixels { w, h, data }).unwrap()).unwrap();
         println!("wrote {}", path.display());
@@ -1585,6 +1588,18 @@ mod tests {
 
         app.show_diag(true);
         shoot(&mut app, &mut u, "diagnostics", &|a| still(a) && a.list.thumb_jobs == 0 && a.enc.is_some() && a.about.cache.is_some());
+
+        // a recording of a game whose files aren't here: tests never have them
+        app.show_about(false);
+        let recordings = std::env::temp_dir().join("radplayer-screens-e4d");
+        std::fs::create_dir_all(&recordings).unwrap();
+        let file = recordings.join("recording.e4d");
+        std::fs::write(&file, crate::e4d::read::tests::file(4, &[crate::e4d::read::tests::object()])).unwrap();
+        app.open_path(&file.to_string_lossy());
+        until(&mut app, "the recording", |a| a.ready() && a.starting.is_none());
+        app.set_playing(false);
+        app.seek_to(1.0);
+        shoot(&mut app, &mut u, "game-files", &|a| !a.engine.seeking() && a.engine.supply().missing);
     }
 
     /// The window's own loop, on a hidden window: when egui asks to draw again later, it has to,

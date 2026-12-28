@@ -1,0 +1,24 @@
+//! Recordings from RuneLite's 3D Recorder plugin (.e4d): where everyone and everything was, drawn here
+//! with the game's own models. Nothing in here runs until one is opened.
+
+mod anim;
+mod assets;
+mod bytes;
+mod bzip2;
+mod cache;
+mod defs;
+mod draw;
+mod film;
+mod ground;
+mod json;
+mod model;
+mod online;
+mod play;
+pub mod read;
+mod recording;
+mod rows;
+mod scene;
+
+pub use online::{SITE, Shared as SharedSupply, Supply};
+pub use play::{FPS, Filmed, Player, SIZE, Shot, View, is_recording};
+pub use scene::Camera;
