@@ -242,8 +242,12 @@ macro_rules! here {
 pub(super) use here;
 
 type Key = (u8, u32);
-/// How many groups to ask a source for together.
-const AT_ONCE: usize = 64;
+/// How many groups to ask a source for together: as each time takes a new connection, many if they're
+/// needed now, and fewer ahead of time, so that what's needed next doesn't wait long.
+const AT_ONCE: usize = 256;
+const AHEAD_AT_ONCE: usize = 64;
+/// The archives whose tables are always needed, after `CONFIG`'s.
+const ALWAYS: [u8; 5] = [FRAMES, BASES, MODELS, SPRITES, TEXTURES];
 
 #[derive(Default)]
 struct State {
@@ -277,8 +281,8 @@ impl Shared {
         while !st.closed {
             st.urgent = !st.queue.is_empty();
             let st_now = &mut *st;
-            let from = if st_now.urgent { &mut st_now.queue } else { &mut st_now.ahead };
-            let many = from.len().min(AT_ONCE);
+            let (from, most) = if st_now.urgent { (&mut st_now.queue, AT_ONCE) } else { (&mut st_now.ahead, AHEAD_AT_ONCE) };
+            let many = from.len().min(most);
             let keys: Vec<Key> = from.drain(..many).collect();
             if keys.is_empty() {
                 st = self.cv.wait(st).unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -286,7 +290,8 @@ impl Shared {
             }
             drop(st);
             let mut new: Vec<Want> = vec![];
-            for (archive, _) in &keys {
+            let first = if keys.iter().any(|k| k.0 == CONFIG) { &ALWAYS[..] } else { &[] };
+            for archive in keys.iter().map(|k| &k.0).chain(first) {
                 if !tables.contains_key(archive) && !new.iter().any(|w| w.group == u32::from(*archive)) {
                     new.push(Want { archive: INDEX, group: u32::from(*archive), check: None });
                 }

@@ -82,7 +82,7 @@ pub fn timeline(path: &str, duration: f64, src_w: u32, src_h: u32, go_on: &dyn F
 /// The sheet of a recording. One that lacks some of the game's files is made again the next time.
 fn recorded_timeline(path: &str, mut out: Thumbs, go_on: &dyn Fn() -> bool) -> Result<Thumbs, String> {
     let at: Vec<f64> = (0..out.count).map(|i| (f64::from(i) + 0.5) * out.interval).collect();
-    let (sheet, whole) = crate::e4d::Filmed::small(path, go_on)?.sheet(&at, (out.w, out.h), out.cols, go_on)?;
+    let (sheet, whole) = crate::e4d::Filmed::small(path, false, go_on)?.sheet(&at, (out.w, out.h), out.cols, go_on)?;
     if !whole {
         out.sheet = Path::new(&out.sheet).with_extension("part.jpg").to_string_lossy().into_owned();
     }
@@ -104,6 +104,8 @@ pub struct ListThumb {
     pub thumb: Option<String>,
     /// Length in seconds, if ffmpeg could read it.
     pub dur: Option<f64>,
+    /// some of the game's files a recording's picture needs aren't on this computer
+    pub lacks: bool,
 }
 
 /// Where Up next thumbnails are kept between runs.
@@ -133,8 +135,9 @@ fn prune_list() {
 }
 
 /// Thumbnail and length for one file in the Up next list, cached on disk by path, size and date.
-/// Only one keyframe is decoded, so this takes a fraction of a second even for long files.
-pub fn list_thumb(path: &str) -> Result<ListThumb, String> {
+/// Only one keyframe is decoded, so this takes a fraction of a second even for long files. `download` is for
+/// a recording: whether what its picture needs may be downloaded.
+pub fn list_thumb(path: &str, download: bool) -> Result<ListThumb, String> {
     static PRUNED: OnceLock<()> = OnceLock::new();
     PRUNED.get_or_init(|| {
         std::thread::spawn(prune_list);
@@ -145,7 +148,7 @@ pub fn list_thumb(path: &str) -> Result<ListThumb, String> {
     let base = dir.join(cache_key(path, &meta));
     let jpg = base.with_extension("jpg");
     let durf = base.with_extension("dur");
-    let found = |dur: Option<f64>| ListThumb { thumb: jpg.exists().then(|| jpg.to_string_lossy().into_owned()), dur };
+    let found = |dur: Option<f64>| ListThumb { thumb: jpg.exists().then(|| jpg.to_string_lossy().into_owned()), dur, lacks: false };
     let part = base.with_extension("jpg.part");
     let grab = |at: f64| {
         let ok = process::run(
@@ -174,17 +177,18 @@ pub fn list_thumb(path: &str) -> Result<ListThumb, String> {
         return Ok(found(s.trim().parse().ok().filter(|d: &f64| *d > 0.0)));
     }
     if crate::e4d::is_recording(path) {
-        let mut film = crate::e4d::Filmed::small(path, || true)?;
+        let mut film = crate::e4d::Filmed::small(path, download, || true)?;
         let dur = film.duration();
         let (w, h, ..) = sheet_layout(dur, crate::e4d::SIZE.0, crate::e4d::SIZE.1);
-        // made again the next time if some of the game's files aren't here
-        if let Ok((p, whole)) = film.sheet(&[(dur * 0.1).min(30.0)], (w, h), 1, &|| true)
-            && save(&p, &jpg).is_ok()
-            && whole
-        {
+        // made again later if some of the game's files aren't here
+        let whole = match film.sheet(&[(dur * 0.1).min(30.0)], (w, h), 1, &|| true) {
+            Ok((p, whole)) => save(&p, &jpg).is_ok() && whole,
+            Err(_) => false,
+        };
+        if whole {
             let _ = std::fs::write(&durf, format!("{dur:.3}"));
         }
-        return Ok(found(Some(dur)));
+        return Ok(ListThumb { lacks: !whole, ..found(Some(dur)) });
     }
     // 1. the length, from the file's header
     let probe = crate::probe::probe(path).ok();
@@ -284,7 +288,7 @@ mod tests {
 
             let d = crate::probe::probe(&f).ok().and_then(|p| p.duration).unwrap_or_else(|| panic!("{f}: no length"));
             assert!((1.9..2.2).contains(&d), "{f}: length {d}");
-            let t = list_thumb(&f).unwrap();
+            let t = list_thumb(&f, false).unwrap();
             assert!(t.dur.is_some(), "{f}: no length");
             let jpg = t.thumb.unwrap_or_else(|| panic!("{f}: no thumbnail"));
             assert!(std::fs::metadata(&jpg).unwrap().len() > 0, "{f}: empty thumbnail");
@@ -304,11 +308,11 @@ mod tests {
             for ext in ["jpg", "dur"] {
                 let _ = std::fs::remove_file(list_dir().join(&key).with_extension(ext));
             }
-            let jpg = list_thumb(&f).unwrap().thumb.unwrap_or_else(|| panic!("{name}: no thumbnail"));
+            let jpg = list_thumb(&f, false).unwrap().thumb.unwrap_or_else(|| panic!("{name}: no thumbnail"));
             assert!(std::fs::metadata(&jpg).unwrap().len() > 0, "{name}: empty thumbnail");
             // cached with its length and no picture, as earlier versions left it: tried again
             std::fs::remove_file(&jpg).unwrap();
-            assert!(list_thumb(&f).unwrap().thumb.is_some(), "{name}: no thumbnail after a cached failure");
+            assert!(list_thumb(&f, false).unwrap().thumb.is_some(), "{name}: no thumbnail after a cached failure");
         }
     }
 
@@ -323,7 +327,7 @@ mod tests {
         // previews only use what's been downloaded
         crate::e4d::download(path);
         let start = std::time::Instant::now();
-        let t = list_thumb(path).unwrap();
+        let t = list_thumb(path, false).unwrap();
         println!("{:?} {:?} in {:?}", t.thumb, t.dur, start.elapsed());
         let start = std::time::Instant::now();
         let s = timeline(path, t.dur.unwrap(), crate::e4d::SIZE.0, crate::e4d::SIZE.1, &|| true).unwrap();

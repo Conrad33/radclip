@@ -579,6 +579,84 @@ fn recording_when(name: &str, rows: &[serde_json::Value], allowed: Option<bool>)
     (h, dir)
 }
 
+#[test]
+fn recordings_nearby_are_got_ready() {
+    use crate::e4d::read::tests::{file, object};
+    let dir = std::env::temp_dir().join(format!("radplayer-e4d-nearby-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for n in ["1", "2", "3", "4", "5"] {
+        // the open one needs none of the game's files
+        let rows = if n == "3" { vec![] } else { vec![object()] };
+        std::fs::write(dir.join(format!("{n}.e4d")), file(4, &rows)).unwrap();
+    }
+    std::fs::copy(media("alpha.mp4"), dir.join("6.mp4")).unwrap();
+    let mut h = stage();
+    h.state().engine.allow_download(Some(false));
+    h.state_mut().open_path(&dir.join("3.e4d").to_string_lossy());
+    until(&mut h, "the list", |a| a.ready() && a.starting.is_none() && a.list.files.len() == 6 && a.list.idx.is_some());
+    let app = h.state_mut();
+    app.run_ahead();
+    assert!(app.list.getting.is_none(), "not without a yes");
+    let at = |app: &App, by: isize| app.list.files[app.list.idx.unwrap().checked_add_signed(by).unwrap()].path.clone();
+    let (after, before) = (at(app, 1), at(app, -1));
+    let far = app.list.files.iter().map(|f| &f.path).filter(|p| **p != after && **p != before && !p.ends_with("3.e4d"));
+    let mut far: Vec<String> = far.cloned().collect();
+    assert_eq!(app.get_next().as_ref(), Some(&after));
+    app.list.got.insert(after);
+    assert_eq!(app.get_next().as_ref(), Some(&before));
+    app.list.got.insert(before);
+    app.list.visible.clear();
+    assert_eq!(app.get_next(), None, "the rest only once they're on screen");
+    app.list.visible.clone_from(&far);
+    far.retain(|p| crate::e4d::is_recording(p));
+    assert!(app.get_next().is_some_and(|p| far[0] == p));
+    // the site can't be reached: it's left alone for a while
+    app.list.got.clear();
+    app.engine.allow_download(Some(true));
+    until(&mut h, "the failure", |a| a.list.rest.is_some());
+    until(&mut h, "it to stop", |a| a.list.getting.is_none() && a.list.thumb_jobs == 0);
+    h.run_steps(5);
+    assert!(h.state().list.getting.is_none() && h.state().list.got.is_empty());
+    drop(h);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Opens a real recording with no game files here, and then the others, as downloaded ahead of time.
+#[test]
+#[ignore = "needs recordings, and downloads from the archive"]
+fn real_recordings_nearby_open_at_once() {
+    let path = std::env::var("RADCLIP_E4D").unwrap();
+    assert!(std::env::var_os("RADCLIP_GAME").is_some(), "an empty folder for the game's files");
+    let mut h = stage();
+    h.state().engine.allow_download(Some(true));
+    let long = |h: &mut Harness<'_, App>, done: &dyn Fn(&App) -> bool| {
+        let t = Instant::now();
+        while !done(h.state()) {
+            assert!(t.elapsed() < Duration::from_mins(4));
+            h.step();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        t.elapsed()
+    };
+    let shown = |a: &App| a.ready() && a.starting.is_none() && a.engine.supply().found && !a.engine.supply().loading;
+    h.state_mut().open_path(&path);
+    println!("the first picture: {:?}", long(&mut h, &shown));
+    h.state_mut().set_playing(false);
+    h.state_mut().show(Open::Side);
+    println!("the others: {:?}", long(&mut h, &|a| a.get_next().is_none() && a.list.getting.is_none() && a.list.thumb_jobs == 0));
+    let a = h.state();
+    println!(
+        "of {} on screen, {} have a whole picture",
+        a.list.visible.len(),
+        a.list.thumbs.values().filter(|t| t.known && !t.lacks).count()
+    );
+    for p in h.state().list.got.clone() {
+        h.state_mut().open_path(&p);
+        println!("the next recording: {:?}", long(&mut h, &|a| shown(a) && a.cur().is_some_and(|f| f.path == p)));
+        h.state_mut().set_playing(false);
+    }
+}
+
 /// Clicks a row of the settings menu, which stays open.
 fn setting(h: &mut Harness<'_, App>, name: &str) {
     h.state_mut().show(Open::Settings);

@@ -89,7 +89,7 @@ impl Player {
         let rec = read::recording(file, go_on).map_err(|e| format!("The recording can't be read: {}.", e.0))?;
         {
             let mut s = supply.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            *s = Supply { allowed: s.allowed, offline: s.offline, ..Supply::default() };
+            *s = Supply { allowed: s.allowed, offline: s.offline, quiet: s.quiet, ..Supply::default() };
         }
         let cache = Cache::new(Files::new(rec.revision, rec.made, supply.clone()));
         let mixer = Mixer::new(&rec);
@@ -344,6 +344,35 @@ pub struct Shot {
     pub allowed: Option<bool>,
 }
 
+/// Gets everything a recording needs onto this computer, for when it's opened, until `go_on` says to stop.
+/// It works half the time, so what's playing isn't slowed down.
+pub fn fetch(path: &str, go_on: &dyn Fn() -> bool) -> Result<(), String> {
+    let supply = Arc::new(Mutex::new(Supply { allowed: Some(true), quiet: true, ..Supply::default() }));
+    let mut p = Player::open(path, supply, go_on)?;
+    (p.stage.show, p.stage.size) = (View::default().show, SIZE);
+    loop {
+        p.stage.assets.cache.wait = Instant::now();
+        let (mut at, mut later) = (Some(0.), p.mixer.all(&mut p.stage.assets));
+        while let Some(t) = at {
+            if !go_on() {
+                return Err("cancelled".into());
+            }
+            if p.supply().failed {
+                return Err("Download failed".into());
+            }
+            let (since, l) = (Instant::now(), &mut later);
+            let missing;
+            (at, missing) = p.stage.look_ahead(t);
+            *l |= missing;
+            std::thread::sleep(since.elapsed());
+        }
+        if !later {
+            return if p.supply().failed { Err("Download failed".into()) } else { Ok(()) };
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
 /// Draws a recording's frames off screen, for a clip.
 pub struct Filmed {
     player: Player,
@@ -357,10 +386,11 @@ impl Filmed {
         Self::with(supply, path, shot, go_on)
     }
 
-    /// For small pictures of a recording, as the game's own camera saw it. Nothing is downloaded for them.
-    pub fn small(path: &str, go_on: impl FnMut() -> bool) -> Result<Self, String> {
+    /// For small pictures of a recording, as the game's own camera saw it. What's missing is only
+    /// downloaded for them if `download` says so.
+    pub fn small(path: &str, download: bool, go_on: impl FnMut() -> bool) -> Result<Self, String> {
         let allowed = Some(true);
-        let supply = Arc::new(Mutex::new(Supply { allowed, offline: true, ..Supply::default() }));
+        let supply = Arc::new(Mutex::new(Supply { allowed, offline: !download, quiet: true, ..Supply::default() }));
         Self::with(supply, path, Shot { camera: Camera::default(), recorded: true, show: View::default().show, allowed }, go_on)
     }
 

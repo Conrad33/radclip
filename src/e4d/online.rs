@@ -45,6 +45,8 @@ pub struct Supply {
     pub found: bool,
     /// only what's on this computer is used, downloads from before included
     pub offline: bool,
+    /// it's for later: few requests at once, and nothing more once the folder is nearly full
+    pub quiet: bool,
 }
 
 pub type Shared = Arc<Mutex<Supply>>;
@@ -61,9 +63,12 @@ pub struct Files {
 impl Files {
     /// For a recording of a build of the game, made at a time (in seconds since 1970).
     pub fn new(revision: i32, made: Option<i64>, supply: Shared) -> Self {
-        let offline = supply.lock().unwrap_or_else(std::sync::PoisonError::into_inner).offline;
-        let (folder, download) = place();
-        Self { online: Online { offline, ..Online::new(folder, (revision, made), download) }, supply }
+        let (offline, quiet) = {
+            let s = supply.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            (s.offline, s.quiet)
+        };
+        let (folder, download) = place(if quiet { 4 } else { 8 });
+        Self { online: Online { offline, quiet, ..Online::new(folder, (revision, made), download) }, supply }
     }
 
     fn supply(&self) -> std::sync::MutexGuard<'_, Supply> {
@@ -71,17 +76,17 @@ impl Files {
     }
 }
 
-/// Where the game's data is kept, and what downloads it.
+/// Where the game's data is kept, and what downloads it, `many` at once.
 #[cfg(not(test))]
-fn place() -> (PathBuf, Download) {
-    (crate::settings::dir().join("game"), Box::new(curl))
+fn place(many: usize) -> (PathBuf, Download) {
+    (crate::settings::dir().join("game"), Box::new(move |all, done| curl(all, done, many)))
 }
 
 /// Tests don't use this PC's files or the network, but those that try a real recording do download.
 #[cfg(test)]
-fn place() -> (PathBuf, Download) {
+fn place(many: usize) -> (PathBuf, Download) {
     if std::env::var_os("RADCLIP_E4D").is_some() {
-        return tests::place();
+        return tests::place(many);
     }
     (std::env::temp_dir().join(format!("radplayer-no-game-{}", std::process::id())), Box::new(|_, _| ()))
 }
@@ -118,22 +123,35 @@ pub struct Online {
     /// downloads in a row that got nothing, and when the last was
     failed: (u32, Option<Instant>),
     offline: bool,
+    quiet: bool,
+    /// how much to keep on disk, and whether that was seen to
+    keep: u64,
+    tidied: bool,
+    /// several can download the same at once, each to files of its own until they're whole
+    number: usize,
     /// the time, in seconds since 1970
     now: i64,
 }
 
 impl Online {
     fn new(folder: PathBuf, of: (i32, Option<i64>), download: Download) -> Self {
+        static COUNT: AtomicUsize = AtomicUsize::new(0);
         let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
-        Self { folder, of, download, traffic: Arc::default(), game: None, failed: (0, None), offline: false, now }
+        let number = COUNT.fetch_add(1, Ordering::Relaxed);
+        let (traffic, failed) = (Arc::default(), (0, None));
+        Self { folder, of, download, traffic, game: None, failed, offline: false, quiet: false, keep: KEEP, tidied: false, number, now }
     }
 
     /// Gets files that are on disk already, or downloads them. `good` says whether one is right.
     fn get(&mut self, all: &[(String, String)], good: impl Fn(usize, Vec<u8>) -> Res<Vec<u8>>) -> Vec<Res<Vec<u8>>> {
         let path = |name: &str| self.folder.join(name);
         let read = |i: usize, p: &Path| {
-            let small = std::fs::metadata(p).is_ok_and(|m| m.len() <= MAX_GROUP as u64);
-            let data = if small { std::fs::read(p).ok() } else { None };
+            let meta = std::fs::metadata(p).ok().filter(|m| m.len() <= MAX_GROUP as u64);
+            let data = meta.as_ref().and_then(|_| std::fs::read(p).ok());
+            // what's used is kept longest
+            if meta.and_then(|m| m.modified().ok()?.elapsed().ok()).is_some_and(|t| t > Duration::from_hours(24)) {
+                let _ = std::fs::File::options().write(true).open(p).and_then(|f| f.set_modified(SystemTime::now()));
+            }
             data.ok_or(Bad("couldn't be downloaded")).and_then(|d| good(i, d))
         };
         let mut out: Vec<Res<Vec<u8>>> = all.iter().enumerate().map(|(i, (_, name))| read(i, &path(name))).collect();
@@ -142,10 +160,17 @@ impl Online {
         if rest.is_empty() || resting || self.offline || std::fs::create_dir_all(&self.folder).is_err() {
             return out;
         }
-        if self.game.is_none() {
-            tidy(&self.folder, KEEP);
+        if !std::mem::replace(&mut self.tidied, true) {
+            // what's for later doesn't take the place of what's used now
+            if self.quiet && size(&self.folder) > self.keep / 10 * 9 {
+                self.offline = true;
+                return out;
+            }
+            if !self.quiet {
+                tidy(&self.folder, self.keep);
+            }
         }
-        let part = |i: usize| path(&format!("{}.{}.part", all[i].1, std::process::id()));
+        let part = |i: usize| path(&format!("{}.{}-{}.part", all[i].1, std::process::id(), self.number));
         let list: Vec<_> = rest.iter().map(|i| (format!("https://{SITE}{}", all[*i].0), part(*i))).collect();
         // what's on disk already is here
         self.traffic.done.store(all.len() - rest.len(), Ordering::Relaxed);
@@ -323,7 +348,12 @@ fn look_again(c: &Copy, (revision, made): (i32, Option<i64>), looked: i64, now: 
     looked > now || now - looked >= wait
 }
 
-/// Removes the oldest files until what's left is no more than `most`, and any half-downloaded a day ago.
+/// How much there is in a folder.
+fn size(folder: &Path) -> u64 {
+    std::fs::read_dir(folder).map_or(0, |d| d.filter_map(|e| Some(e.ok()?.metadata().ok()?.len())).sum())
+}
+
+/// Removes the files used longest ago until what's left is no more than `most`, and any half-downloaded a day ago.
 fn tidy(folder: &Path, most: u64) {
     let Ok(dir) = std::fs::read_dir(folder) else { return };
     let mut all: Vec<_> = dir
@@ -348,11 +378,11 @@ fn tidy(folder: &Path, most: u64) {
     }
 }
 
-/// Downloads with Windows' curl, a few at once, trying again after a while if the site is busy.
-fn curl(all: &[(String, PathBuf)], done: &AtomicUsize) {
+/// Downloads with Windows' curl, `many` at once, trying again after a while if the site is busy.
+fn curl(all: &[(String, PathBuf)], done: &AtomicUsize, many: usize) {
     let mut c = update::curl();
     c.args(["--proto", "=https", "--proto-redir", "=https", "--connect-timeout", "10", "--max-time", "60"]);
-    c.args(["--max-filesize", &MAX_GROUP.to_string(), "--parallel", "--parallel-max", "8", "--compressed", "--config", "-"]);
+    c.args(["--max-filesize", &MAX_GROUP.to_string(), "--parallel", "--parallel-max", &many.to_string(), "--compressed", "--config", "-"]);
     // a line for each as it ends
     c.args(["--write-out", "%{stderr}ended\\n"]);
     c.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped());
@@ -381,15 +411,15 @@ pub mod tests {
     use std::collections::HashMap;
 
     /// Where the tests that try real recordings keep what they download.
-    pub fn place() -> (PathBuf, Download) {
+    pub fn place(many: usize) -> (PathBuf, Download) {
         let folder = std::env::var_os("RADCLIP_GAME").map(PathBuf::from);
-        (folder.unwrap_or_else(|| std::env::temp_dir().join("radplayer-test-game")), Box::new(curl))
+        (folder.unwrap_or_else(|| std::env::temp_dir().join("radplayer-test-game")), Box::new(move |all, done| curl(all, done, many)))
     }
 
     /// The game's real files, for the ignored tests.
     pub fn real(revision: i32, made: Option<i64>) -> Files {
         let supply = Arc::new(Mutex::new(Supply { allowed: Some(true), ..Supply::default() }));
-        let (folder, download) = place();
+        let (folder, download) = place(8);
         Files { online: Online::new(folder, (revision, made), download), supply }
     }
 
@@ -417,21 +447,32 @@ pub mod tests {
         all_here(&mut Stage::new(Arc::new(rec), assets));
     }
 
-    /// What a recording takes the first time, from the real site into an empty folder.
+    /// What recordings take, opened one after another, from the real site into a folder that starts empty.
     #[test]
     #[ignore = "needs a recording, and downloads from the archive"]
     fn a_first_recording() {
         use super::super::{assets::Assets, cache::Cache, read};
         let env = std::env::var("RADCLIP_E4D").unwrap();
-        for path in env.split(';') {
+        let folder = std::env::temp_dir().join(format!("radplayer-online-real-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        let ever = Arc::new(Mutex::new(HashMap::<String, usize>::new()));
+        for (i, path) in env.split(';').enumerate() {
             let rec = read::recording(std::fs::File::open(path).unwrap(), || true).unwrap();
-            let folder = std::env::temp_dir().join(format!("radplayer-online-real-{}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&folder);
+            let ever = ever.clone();
             let count = Arc::new(Mutex::new((0, 0, 0)));
             let tally = count.clone();
             let download = move |all: &[(String, PathBuf)], done: &AtomicUsize| {
                 let before = done.load(Ordering::Relaxed);
-                curl(all, done);
+                let t = Instant::now();
+                curl(all, done, 8);
+                let mut kinds: std::collections::BTreeMap<String, (usize, u64)> = std::collections::BTreeMap::new();
+                for (url, to) in all {
+                    *ever.lock().unwrap().entry(url.clone()).or_default() += 1;
+                    let name = to.file_name().unwrap().to_string_lossy();
+                    let k = kinds.entry(name.split('-').next().unwrap().into()).or_default();
+                    *k = (k.0 + 1, k.1 + std::fs::metadata(to).map_or(0, |m| m.len()));
+                }
+                println!("  {i}: {} in {:?}: {kinds:?}", all.len(), t.elapsed());
                 assert_eq!(done.load(Ordering::Relaxed) - before, all.len(), "each is counted");
                 all.iter().filter(|a| !a.1.exists()).for_each(|a| println!("failed: {}", a.0));
                 let mut n = tally.lock().unwrap();
@@ -447,7 +488,7 @@ pub mod tests {
             let mut stage = Stage::new(Arc::new(rec), Assets::new(Cache::new(Files { online, supply: supply.clone() })));
             let show = |what| {
                 let n = *count.lock().unwrap();
-                println!("{what}: {:?}, {} requests in {} batches, {} bytes, {:?}", t.elapsed(), n.0, n.1, n.2, supply.lock().unwrap());
+                println!("{i} {what}: {:?}, {} requests in {} batches, {} bytes, {:?}", t.elapsed(), n.0, n.1, n.2, supply.lock().unwrap());
             };
             while stage.look_ahead(0.).1 {
                 std::thread::sleep(Duration::from_millis(5));
@@ -457,9 +498,10 @@ pub mod tests {
             show("all of it");
             let list = List::kept(&std::fs::read(folder.join(LIST)).unwrap()).unwrap();
             println!("of {of:?}: {:?}", choose(&list.copies, of.0, of.1));
-            drop(stage);
-            std::fs::remove_dir_all(folder).unwrap();
         }
+        let again: Vec<_> = ever.lock().unwrap().iter().filter(|e| *e.1 > 1).map(|e| (e.0.clone(), *e.1)).collect();
+        println!("asked for more than once: {again:?}");
+        std::fs::remove_dir_all(folder).unwrap();
     }
 
     fn listed(id: u64, build: i64, at: &str, whole: bool) -> Json {
@@ -679,6 +721,28 @@ pub mod tests {
         assert!(f.fetch(&[TABLE])[0].is_ok());
         let none = Want { archive: 7, group: 6, check: Some(Check { version: 1, crc: 1 }) };
         assert!(f.fetch(&[none])[0].is_err() && supply.lock().unwrap().failed);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn whats_for_later_leaves_what_is_used_now() {
+        let (pages, _) = pages();
+        let (folder, asked, make) = site("quiet", pages);
+        assert!(make().fetch(&[TABLE])[0].is_ok());
+        let table = std::fs::read_dir(&folder).unwrap().map(|e| e.unwrap().path());
+        let table = table.into_iter().find(|p| p.file_name().unwrap().to_string_lossy().starts_with("255-7-")).unwrap();
+        let old = SystemTime::now() - Duration::from_hours(100);
+        let age = |p: &Path| std::fs::metadata(p).unwrap().modified().unwrap().elapsed().unwrap();
+        std::fs::File::options().write(true).open(&table).unwrap().set_modified(old).unwrap();
+        assert!(make().fetch(&[TABLE])[0].is_ok());
+        assert!(age(&table) < Duration::from_hours(1), "what's used counts as new");
+        // nearly full: what's here is used, and nothing is downloaded or removed for it
+        let before = asked.lock().unwrap().len();
+        std::fs::remove_file(&table).unwrap();
+        std::fs::write(folder.join("9-9-0-0.dat"), [0; 1000]).unwrap();
+        assert!(Online { quiet: true, keep: 1000, ..make() }.fetch(&[TABLE])[0].is_err());
+        assert!(asked.lock().unwrap().len() == before && folder.join("9-9-0-0.dat").exists());
+        assert!(Online { quiet: true, keep: 1 << 20, ..make() }.fetch(&[TABLE])[0].is_ok());
         std::fs::remove_dir_all(folder).unwrap();
     }
 

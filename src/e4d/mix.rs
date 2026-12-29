@@ -85,6 +85,11 @@ impl Mixer {
         (out, later)
     }
 
+    /// Asks for everything that's heard, and says whether some of it isn't here yet.
+    pub fn all(&self, assets: &mut Assets) -> bool {
+        self.cues.iter().filter(|c| matches!(assets.sound(c.id), Got::Later)).count() > 0
+    }
+
     /// Asks for what's heard soon after sample number `from`.
     pub fn ask(&self, assets: &mut Assets, from: i64) {
         for c in self.between(from, from + samples(EARLY)) {

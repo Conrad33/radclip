@@ -147,6 +147,10 @@ pub struct Thumb {
     pub known: bool,
     pub wanted: bool,
     pub bad: bool,
+    /// some of the game's files weren't here for a recording's picture, and how often it was tried with
+    /// downloading them
+    pub lacks: bool,
+    pub tries: u8,
 }
 
 /// Pictures that arrived and need putting on the graphics card.
@@ -176,6 +180,8 @@ pub enum Msg {
     /// a font for the subtitles
     SubFont(&'static str, Option<&'static [u8]>),
     Thumb(String, thumbs::ListThumb, Option<Pixels>),
+    /// a recording's files were downloaded ahead of time
+    Fetched(String, Result<(), String>),
     /// the timeline previews, or None if they couldn't be made
     Sheet(String, Option<(Thumbs, Pixels)>),
     Encoders(Box<Encoders>),
@@ -237,6 +243,12 @@ pub struct List {
     pub visible: Vec<String>,
     pub thumb_jobs: usize,
     pub thumb_tick: u64,
+    /// recordings that have all of the game's files they need, or can't be read
+    pub got: HashSet<String>,
+    /// the recording whose files are being downloaded ahead of time, until this is false
+    pub getting: Option<(String, Arc<AtomicBool>)>,
+    /// nothing is downloaded ahead of time until then, after that failed
+    pub rest: Option<Instant>,
     pub search_on: bool,
     pub search: String,
     /// the search box takes the keyboard at the next drawing
@@ -367,6 +379,8 @@ pub struct App {
 }
 
 const NEVER: Duration = Duration::from_hours(1);
+/// How long not to download anything ahead of time after that failed.
+const REST: Duration = Duration::from_mins(5);
 
 impl App {
     pub fn new(engine: Engine, wake: Arc<dyn Fn() + Send + Sync>) -> App {
@@ -1622,6 +1636,7 @@ impl App {
             self.check_update(false);
         }
         self.run_thumbs();
+        self.run_ahead();
         let soon = [
             self.win.idle_at,
             self.win.osd.as_ref().map(|o| o.1),
@@ -1631,6 +1646,7 @@ impl App {
             self.save_at,
             self.sheet_at,
             self.upd_at,
+            self.list.rest,
             self.hold.as_ref().map(|h| h.next),
             (self.step_q != 0 || self.scrub_next.is_some()).then(|| now + Duration::from_millis(5)),
             self.starting.map(|_| now + Duration::from_millis(50)),
@@ -1680,11 +1696,23 @@ impl App {
             Msg::Thumb(p, t, px) => {
                 self.list.thumb_jobs -= 1;
                 let x = self.list.thumbs.entry(p.clone()).or_default();
-                (x.path, x.dur, x.loading, x.known) = (t.thumb, t.dur, false, true);
+                (x.path, x.dur, x.loading, x.known, x.lacks) = (t.thumb, t.dur, false, true, t.lacks);
+                if x.lacks && x.tries > 0 {
+                    self.list.rest = Some(Instant::now() + REST);
+                }
                 // an image that couldn't be read isn't tried again
                 x.bad = px.is_none() && x.wanted;
                 if let Some(px) = px {
                     self.fresh.push((Fresh::Thumb(p), px));
+                }
+            }
+            Msg::Fetched(p, r) => {
+                let stopped = self.list.getting.take().is_some_and(|(_, go)| !go.load(Ordering::Relaxed));
+                match r {
+                    Err(_) if stopped => {}
+                    Err(e) if e == "Download failed" => self.list.rest = Some(Instant::now() + REST),
+                    // one that can't be read isn't tried again
+                    _ => drop(self.list.got.insert(p)),
                 }
             }
             Msg::Sheet(p, Some((t, px))) if here(self, &p) => {
