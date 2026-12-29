@@ -288,15 +288,23 @@ impl Scene {
     }
 
     /// Where the camera looks: at the player who recorded, or the nearest there is to that.
-    pub fn centre(&self, t: f64) -> Option<Sample> {
+    pub fn centre(&self, t: f64, still: bool) -> Option<Sample> {
         let player = self.actor("player");
-        let near = |p: &Actor| p.sample(t).or_else(|| p.moves.first().copied()).or_else(|| p.ticks.first().copied());
-        player.and_then(near).or_else(|| self.actors.iter().find_map(|a| a.sample(t)))
+        let near = |p: &Actor| p.sample(t, still).or_else(|| p.moves.first().copied()).or_else(|| p.ticks.first().copied());
+        player.and_then(near).or_else(|| self.actors.iter().find_map(|a| a.sample(t, still)))
+    }
+
+    /// When who's there is first known, a moment after the start. Until then it's shown as it is then.
+    pub fn opening(&self) -> f64 {
+        let first = self.actor("player").and_then(|p| p.ticks.first()).map(|s| s.t);
+        first.filter(|t| *t > self.start && *t - self.start < 1.).unwrap_or(self.start)
     }
 }
 
 impl Actor {
-    pub fn sample(&self, t: f64) -> Option<Sample> {
+    /// Where they are at `t`: on the way from tile to tile as the game draws them, or if `still`, on the
+    /// tile they had in that tick. The game draws them up to a few tiles behind it.
+    pub fn sample(&self, t: f64, still: bool) -> Option<Sample> {
         let i = last_by(&self.ticks, t, |s| s.t)?;
         let tick = &self.ticks[i];
         let state = last(&self.present, t);
@@ -306,10 +314,17 @@ impl Actor {
             return None;
         }
         let fine = last_by(&self.moves, t, |s| s.t).filter(|m| {
+            if still {
+                return false;
+            }
             let m = &self.moves[*m];
             m.plane == tick.plane && state.is_none_or(|(since, _)| m.t >= *since)
         });
-        let mut s = fine.map_or_else(|| self.between(&self.ticks, i, t), |m| self.between(&self.moves, m, t));
+        let mut s = match fine {
+            Some(m) => self.between(&self.moves, m, t),
+            None if still => *tick,
+            None => self.between(&self.ticks, i, t),
+        };
         s.npc = shown.map_or(tick.npc, |(_, npc)| *npc);
         (s.graphic, s.slot, s.fine) = (tick.graphic, tick.slot, fine.is_some());
         (s.height, s.health) = (tick.height, tick.health);
@@ -409,14 +424,15 @@ pub fn angle(radians: f64) -> i32 {
 }
 
 impl Effect {
-    /// Where it is at `t`, or `None` if it isn't shown on `plane` then. `size` gives a creature's.
-    pub fn at(&self, scene: &Scene, plane: i32, t: f64, mut size: impl FnMut(i32) -> i32) -> Option<Place> {
+    /// Where it is at `t`, or `None` if it isn't shown on `plane` then. `still` is as in `Actor::sample`,
+    /// and `size` gives a creature's.
+    pub fn at(&self, scene: &Scene, plane: i32, t: f64, still: bool, mut size: impl FnMut(i32) -> i32) -> Option<Place> {
         if !(t >= self.start && t < self.end) {
             return None;
         }
         let mut place = |e: &End, t: f64| {
             let actor = e.actor.as_ref().and_then(|a| scene.actor(a));
-            actor.and_then(|a| Some((a, a.sample(t)?))).map_or((e.x, e.y, e.plane), |(a, s)| {
+            actor.and_then(|a| Some((a, a.sample(t, still)?))).map_or((e.x, e.y, e.plane), |(a, s)| {
                 let npc = if s.npc >= 0 { s.npc } else { a.npc };
                 let off = if npc < 0 || s.fine { 0. } else { f64::from(size(npc) - 1) * 0.5 };
                 (s.x + off, s.y + off, s.plane)
@@ -569,7 +585,7 @@ mod tests {
     #[test]
     fn people_move_smoothly_but_not_when_they_jump_or_leave() {
         let mut a = walker();
-        let x = |a: &Actor, t| a.sample(t).map(|s| s.x);
+        let x = |a: &Actor, t| a.sample(t, false).map(|s| s.x);
         assert_eq!((x(&a, -0.1), x(&a, 0.3), x(&a, 0.9), x(&a, 1.3)), (None, Some(1.5), Some(2.), Some(20.)));
         assert_eq!((x(&a, 3.2), x(&a, 3.3)), (Some(20.), None), "gone when not seen for two seconds");
         a.present = vec![(0.5, false)];
@@ -583,7 +599,7 @@ mod tests {
         let mut a = walker();
         a.ticks[0].orientation = 2000;
         a.ticks[1].orientation = 48;
-        assert_eq!(a.sample(0.3).unwrap().orientation, 0);
+        assert_eq!(a.sample(0.3, false).unwrap().orientation, 0);
     }
 
     #[test]
@@ -599,12 +615,12 @@ mod tests {
         let flight = Some(Flight { to: end(4.5), height: 20., slope: 0., lead: 128. });
         let shot = Effect { id: 1, start: 1., end: 2., frame: 0, ran: 0., from: end(0.5), height: 100., flight };
         let scene = Scene::new(0., "");
-        let at = |t| shot.at(&scene, 0, t, |_| 1);
+        let at = |t| shot.at(&scene, 0, t, false, |_| 1);
         assert_eq!((at(0.9), at(2.)), (None, None));
         let p = at(1.).unwrap();
         assert_eq!((p.x, p.y, p.height, p.yaw), (1.5, 0.5, 100., 1536), "a tile from its start, facing east");
         let p = at(1.999_999).unwrap();
         assert!((p.x - 4.5).abs() < 0.01 && (p.height - 20.).abs() < 0.01);
-        assert!(shot.at(&scene, 1, 1.5, |_| 1).is_none());
+        assert!(shot.at(&scene, 1, 1.5, false, |_| 1).is_none());
     }
 }

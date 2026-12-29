@@ -316,11 +316,14 @@ impl Painter {
         Ok(())
     }
 
-    /// Draws into `to`, a texture of the same size in BGRA. Returns whether something isn't here yet.
+    /// Draws into `to`, a texture of the same size in BGRA, unless something isn't here yet: then it returns
+    /// false.
     pub fn draw(&mut self, p: &Picture, eye: &Eye, assets: &mut Assets, to: &ID3D11Texture2D, size: (u32, u32)) -> Result<bool> {
         self.pictures += 1;
         self.resize(size)?;
-        let later = self.load_textures(p.textures(), assets) || p.partial;
+        if self.load_textures(p.textures(), assets) || p.partial {
+            return Ok(false);
+        }
 
         let mut moving = vec![];
         let mut run = |add: &mut dyn FnMut(&mut Vec<Vertex>)| {
@@ -409,7 +412,7 @@ impl Painter {
         }
         let now = self.pictures;
         self.meshes.retain(|_, m| now - m.used < FORGET);
-        Ok(later)
+        Ok(true)
     }
 
     /// Copies what moves to the graphics card.

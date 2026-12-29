@@ -52,6 +52,8 @@ enum Cmd {
         at: f64,
     },
     Seek(f64),
+    /// a recording's game tick, with everyone on the tile they had in it
+    Tick(f64),
     /// the frame before this time
     Back(f64),
     Quit,
@@ -197,6 +199,11 @@ impl Engine {
         self.sh.supply.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
     }
 
+    #[cfg(test)]
+    pub fn set_supply(&self, change: impl FnOnce(&mut Supply)) {
+        change(&mut self.sh.supply.lock().unwrap());
+    }
+
     /// Whether recordings may download what's missing. One that's open has to be opened again.
     pub fn allow_download(&self, yes: Option<bool>) {
         self.sh.supply.lock().unwrap_or_else(std::sync::PoisonError::into_inner).allowed = yes;
@@ -247,6 +254,11 @@ impl Engine {
         let all = self.sh.ticks.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let i = if dir > 0 { all.partition_point(|t| *t <= at) } else { all.partition_point(|t| *t < at).checked_sub(1)? };
         all.get(i).map(|t| *t as f64 / e4d::FPS)
+    }
+
+    /// Goes to a game tick `tick` gave.
+    pub fn seek_tick(&self, t: f64) {
+        self.send(Cmd::Tick(t));
     }
 
     /// Moves one frame. False when it has to wait for the decoder, or there's nowhere to go.
@@ -450,11 +462,13 @@ struct Worker {
     up: Option<Uploader>,
     f: Option<File>,
     recording: Option<e4d::Player>,
+    /// its frame on screen isn't the one that should be, as something in that isn't here yet
+    redo: bool,
 }
 
 impl Worker {
     fn new(sh: Arc<Shared>) -> Self {
-        Worker { sh, up: None, f: None, recording: None }
+        Worker { sh, up: None, f: None, recording: None, redo: false }
     }
 
     fn run(mut self) {
@@ -479,6 +493,7 @@ impl Worker {
                     }
                 }
                 Some(Cmd::Seek(t)) => self.seek(Goal::At(t), t),
+                Some(Cmd::Tick(t)) => self.seek_recording(Goal::At(t), true),
                 Some(Cmd::Back(t)) => self.seek(Goal::Before(t), t - EPS),
                 None => {
                     if !self.work() {
@@ -705,7 +720,7 @@ impl Worker {
 
     fn seek(&mut self, goal: Goal, t: f64) {
         if self.recording.is_some() {
-            return self.seek_recording(goal);
+            return self.seek_recording(goal, false);
         }
         let Some(f) = &mut self.f else {
             self.sh.lock().seeking = false;
@@ -1054,11 +1069,11 @@ impl Worker {
                 st.media = Some(media);
             }
         }
-        self.seek_recording(Goal::At(at));
+        self.seek_recording(Goal::At(at), false);
         Ok(())
     }
 
-    fn seek_recording(&mut self, goal: Goal) {
+    fn seek_recording(&mut self, goal: Goal, still: bool) {
         let Some(p) = &mut self.recording else { return };
         let i = match goal {
             Goal::At(t) => p.index(t),
@@ -1066,16 +1081,68 @@ impl Worker {
         };
         let t = i as f64 / e4d::FPS;
         self.sh.audio.seek(t, p.tracks());
-        p.heard = (t * f64::from(RATE)).round() as i64;
-        self.redraw(i, ARRIVE);
-        self.sound_ahead();
+        p.go(t);
+        p.still = still.then_some(i);
+        self.redo = true;
+        let mut there = self.redraw(i, ARRIVE);
+        // what was on screen stays there for a while
+        while self.redo && !there {
+            let Some(p) = &mut self.recording else { break };
+            if p.wait() {
+                self.blank(i);
+                break;
+            }
+            let stuck = p.stuck();
+            let st = self.sh.lock();
+            if st.cmd.is_some() {
+                return;
+            }
+            if stuck {
+                drop(self.sh.cv.wait_timeout(st, Duration::from_millis(10)));
+            } else {
+                drop(st);
+                there = self.redraw(i, ARRIVE_NEXT);
+            }
+        }
+        if there {
+            self.sound_ahead();
+        }
         let mut st = self.sh.lock();
         if st.cmd.is_none() {
             st.seeking = false;
-            self.sh.audio.hold(false);
+            // it doesn't play until there's something to see
+            self.sh.audio.hold(self.redo);
         }
         drop(st);
         (self.sh.wake)();
+    }
+
+    /// Shows black in place of what isn't here yet.
+    fn blank(&mut self, i: i64) {
+        let Some(up) = self.uploader() else { return };
+        let Some(p) = &mut self.recording else { return };
+        let drawn = p.blank(&up, i);
+        self.show(&up, i, drawn);
+    }
+
+    /// Puts a frame in place of all there are.
+    fn show(&mut self, up: &Uploader, i: i64, drawn: Result<Frame, String>) {
+        if let Some(p) = &mut self.recording {
+            p.next = i + 1;
+        }
+        let mut st = self.sh.lock();
+        if matches!(st.cmd, Some(Cmd::Open { .. })) {
+            return;
+        }
+        match drawn {
+            Ok(f) => (st.frames, st.cur, st.eof, st.starved) = (VecDeque::from([Arc::new(f)]), 0, false, false),
+            // a lost device is replaced; anything else won't get better
+            Err(e) if !up.gpu.lost() => {
+                (st.error, st.media) = (Some(e), None);
+                self.recording = None;
+            }
+            Err(_) => {}
+        }
     }
 
     /// Mixes a recording's sound a little ahead of what's heard.
@@ -1093,50 +1160,51 @@ impl Worker {
         }
     }
 
-    /// Draws frame `i` in place of all there are.
-    fn redraw(&mut self, i: i64, wait: Duration) {
-        let Some(up) = self.uploader() else { return };
+    /// Draws frame `i` in place of all there are, if everything in it is here.
+    fn redraw(&mut self, i: i64, wait: Duration) -> bool {
+        let Some(up) = self.uploader() else { return false };
         let view = *self.sh.view.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let Some(p) = &mut self.recording else { return };
+        let Some(p) = &mut self.recording else { return false };
         p.view = view;
-        p.again();
-        let drawn = p.draw(&up, i, wait);
-        p.next = i + 1;
+        let drawn = p.draw(&up, i, wait).transpose();
         *self.sh.orbit.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = p.orbit;
-        let mut st = self.sh.lock();
-        if matches!(st.cmd, Some(Cmd::Open { .. })) {
-            return;
-        }
-        match drawn {
-            Ok(f) => (st.frames, st.cur, st.eof, st.starved) = (VecDeque::from([Arc::new(f)]), 0, false, false),
-            // a lost device is replaced; anything else won't get better
-            Err(e) if !up.gpu.lost() => {
-                (st.error, st.media) = (Some(e), None);
-                self.recording = None;
-            }
-            Err(_) => {}
-        }
+        self.redo = drawn.is_none();
+        let Some(drawn) = drawn else { return false };
+        p.waited();
+        self.show(&up, i, drawn);
+        true
     }
 
     /// Draws a recording's next frame, or the one on screen again if it should look different.
     fn draw_recording(&mut self) -> bool {
-        self.sound_ahead();
+        if !self.redo {
+            self.sound_ahead();
+        }
         let Some(p) = &mut self.recording else { return false };
         let view = *self.sh.view.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let (now, running) = self.sh.audio.now();
-        let (shown, ahead) = {
+        let (shown, ahead, playing) = {
             let st = self.sh.lock();
             if st.cmd.is_some() {
                 return true;
             }
-            (st.frames.get(st.cur).map(|f| f.pts), st.ahead())
+            (st.frames.get(st.cur).map(|f| f.pts), st.ahead(), st.playing)
         };
-        if shown.is_none() || view != p.view || !running && p.better() {
+        if shown.is_none() || view != p.view || self.redo {
+            if shown.is_some() && view == p.view && p.stuck() {
+                return self.waiting();
+            }
             if self.sh.gpu.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_ref().is_some_and(Gpu::lost) {
                 return false;
             }
             let i = p.index(shown.filter(|_| !running).unwrap_or(now));
-            self.redraw(i, if shown.is_some() { ARRIVE_NEXT } else { ARRIVE });
+            if !self.redraw(i, if shown.is_some() { ARRIVE_NEXT } else { ARRIVE }) {
+                return self.waiting();
+            }
+            self.sound_ahead();
+            if self.sh.lock().cmd.is_none() {
+                self.sh.audio.hold(false);
+            }
             (self.sh.wake)();
             return true;
         }
@@ -1157,9 +1225,16 @@ impl Worker {
             }
             return more;
         }
+        // waiting for the next frame only shows once there's none left to play
+        let dry = playing && ahead == 0;
+        if p.stuck() {
+            return if dry { self.waiting() } else { p.look_ahead() };
+        }
         let Some(up) = self.uploader() else { return false };
         let Some(p) = &mut self.recording else { return false };
         let Ok(f) = p.draw(&up, p.next, ARRIVE_NEXT) else { return false };
+        let Some(f) = f else { return dry && self.waiting() };
+        p.waited();
         p.next += 1;
         *self.sh.orbit.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = p.orbit;
         let mut st = self.sh.lock();
@@ -1178,6 +1253,15 @@ impl Worker {
 }
 
 impl Worker {
+    /// Something to show isn't here yet. False, as there's nothing to do until it is.
+    fn waiting(&mut self) -> bool {
+        let had = self.sh.supply.lock().unwrap_or_else(std::sync::PoisonError::into_inner).bar;
+        if self.recording.as_mut().is_some_and(e4d::Player::wait) && !had {
+            (self.sh.wake)();
+        }
+        false
+    }
+
     /// Puts an audio file's still on the graphics device again.
     fn restill(&mut self) {
         let Some(up) = self.uploader() else { return };

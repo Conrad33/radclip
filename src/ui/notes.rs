@@ -118,7 +118,14 @@ pub fn error(ui: &mut Ui, app: &App) {
 /// that some are missing.
 pub fn game_files(ui: &mut Ui, app: &mut App) {
     let s = app.engine.supply();
-    if !app.recording() || !app.ready() || !s.missing || app.open == Open::Clip && s.allowed.is_some() {
+    if !app.recording() || !app.ready() || !s.missing {
+        return;
+    }
+    if s.bar {
+        progress(ui, app, s.part);
+        return;
+    }
+    if app.open == Open::Clip && s.allowed.is_some() {
         return;
     }
     let (title, about, buttons): (&str, String, &[&str]) = match s.allowed {
@@ -129,14 +136,13 @@ pub fn game_files(ui: &mut Ui, app: &mut App) {
         ),
         Some(false) => ("Missing game files", String::new(), &["Download"]),
         Some(true) if s.failed => ("Download failed", String::new(), &["Try again"]),
-        Some(true) if s.loading => ("Downloading game files", String::new(), &[]),
         Some(true) => return,
     };
     let ctx = ui.ctx().clone();
     let w = 440f32.min(app.win.size.0 - 32.0);
     let iw = w - 32.0;
     let ah = if about.is_empty() { 0.0 } else { para_height(&ctx, &about, iw, text(13.0), 8, 1.4) + 6.0 };
-    let h = 14.0 + 20.0 + ah + if buttons.is_empty() { 0.0 } else { 48.0 } + 14.0;
+    let h = 14.0 + 20.0 + ah + 48.0 + 14.0;
     let r = rect((app.win.size.0 - w) / 2.0, 56.0, w, h);
     let p = ui.painter().clone();
     fill(&p, r, 14.0, rgba(0x141414f0));
@@ -154,6 +160,45 @@ pub fn game_files(ui: &mut Ui, app: &mut App) {
         }
         x += bw + 10.0;
     }
+}
+
+/// How much of what's to be shown has been downloaded (0 to 1), or only that something is until that's known.
+fn progress(ui: &Ui, app: &App, part: Option<f32>) {
+    const NAME: &str = "Downloading game files";
+    const RED: Color = Color::from_rgb(0x8c, 0x11, 0x11);
+    const TEXT: f32 = 14.0;
+    let size = vec2(304.0, 34.0);
+    let c = all(app).center();
+    let p = ui.painter();
+    let top = c.y - (TEXT + 12.0 + size.y) / 2.0;
+    p.text(egui::pos2(c.x, top), egui::Align2::CENTER_TOP, NAME, bold(TEXT), Color::WHITE);
+    let r = Rect::from_min_size(egui::pos2((c.x - size.x / 2.0).round(), (top + TEXT + 12.0).round()), size);
+    fill(p, r, 0.0, RED);
+    fill(p, r.shrink(1.0), 0.0, Color::BLACK);
+    let inside = r.shrink(2.0);
+    let (from, to) = part.map_or_else(
+        || {
+            // a piece that goes across
+            let at = (ui.input(|i| i.time) / 1.4).fract() as f32 * 1.3 - 0.3;
+            (at.max(0.0), (at + 0.3).min(1.0))
+        },
+        |n| (0.0, n),
+    );
+    if to > from {
+        let across = |v: f32| inside.min.x + v * inside.width();
+        fill(p, Rect::from_x_y_ranges(across(from)..=across(to), inside.y_range()), 0.0, RED);
+    }
+    if let Some(n) = part {
+        // all of it is only there at the end
+        p.text(r.center(), egui::Align2::CENTER_CENTER, format!("{}%", (n * 100.0) as i32), bold(TEXT), Color::WHITE);
+    }
+    let bar = ui.interact(r, egui::Id::unique("game files bar"), egui::Sense::hover());
+    bar.widget_info(|| {
+        let mut w = egui::WidgetInfo::labeled(egui::Role::ProgressIndicator, true, NAME);
+        w.value = part.map(f64::from);
+        w
+    });
+    ui.ctx().request_repaint_after(std::time::Duration::from_millis(if part.is_some() { 100 } else { 16 }));
 }
 
 /// The notice in the bottom left, with its buttons.

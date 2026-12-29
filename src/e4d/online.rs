@@ -5,12 +5,13 @@
 //! what each table's checksum is, and the table each group's.
 
 use super::bytes::{Bad, Bytes, Res, check};
-use super::cache::{Check, Groups, INDEX, MAPS, MAX_GROUP, Want, checked, unpack};
+use super::cache::{Check, Groups, INDEX, MAPS, MAX_GROUP, Traffic, Want, checked, unpack};
 use super::json::{Json, array, text, time};
 use crate::{process, update};
-use std::io::Write;
+use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -33,8 +34,11 @@ pub struct Supply {
     pub missing: bool,
     /// something couldn't be downloaded
     pub failed: bool,
-    /// what's shown is still waiting for something
+    /// what's to be shown is still waiting for something
     pub loading: bool,
+    /// it has been a while, for a download: how much of it is here is shown, once that's known (0 to 1)
+    pub bar: bool,
+    pub part: Option<f32>,
     /// what's needed later in the recording is still being downloaded
     pub ahead: bool,
     /// some of it is on this computer
@@ -45,8 +49,8 @@ pub struct Supply {
 
 pub type Shared = Arc<Mutex<Supply>>;
 
-/// Downloads each address to a file. The files say what worked.
-type Download = Box<dyn Fn(&[(String, PathBuf)]) + Send>;
+/// Downloads each address to a file, counting them as they come. The files say what worked.
+type Download = Box<dyn Fn(&[(String, PathBuf)], &AtomicUsize) + Send>;
 
 /// The archive's data for a recording, once it may be downloaded.
 pub struct Files {
@@ -79,7 +83,7 @@ fn place() -> (PathBuf, Download) {
     if std::env::var_os("RADCLIP_E4D").is_some() {
         return tests::place();
     }
-    (std::env::temp_dir().join(format!("radplayer-no-game-{}", std::process::id())), Box::new(|_| ()))
+    (std::env::temp_dir().join(format!("radplayer-no-game-{}", std::process::id())), Box::new(|_, _| ()))
 }
 
 impl Groups for Files {
@@ -97,6 +101,10 @@ impl Groups for Files {
         drop(s);
         out
     }
+
+    fn traffic(&self) -> Arc<Traffic> {
+        self.online.traffic.clone()
+    }
 }
 
 pub struct Online {
@@ -104,6 +112,7 @@ pub struct Online {
     /// the recording's build of the game, and when it was made
     of: (i32, Option<i64>),
     download: Download,
+    traffic: Arc<Traffic>,
     /// the archive's number for the game's data as it was for the recording, with each table's check
     game: Option<(u64, Vec<Check>)>,
     /// downloads in a row that got nothing, and when the last was
@@ -116,7 +125,7 @@ pub struct Online {
 impl Online {
     fn new(folder: PathBuf, of: (i32, Option<i64>), download: Download) -> Self {
         let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
-        Self { folder, of, download, game: None, failed: (0, None), offline: false, now }
+        Self { folder, of, download, traffic: Arc::default(), game: None, failed: (0, None), offline: false, now }
     }
 
     /// Gets files that are on disk already, or downloads them. `good` says whether one is right.
@@ -137,7 +146,12 @@ impl Online {
             tidy(&self.folder, KEEP);
         }
         let part = |i: usize| path(&format!("{}.{}.part", all[i].1, std::process::id()));
-        (self.download)(&rest.iter().map(|i| (format!("https://{SITE}{}", all[*i].0), part(*i))).collect::<Vec<_>>());
+        let list: Vec<_> = rest.iter().map(|i| (format!("https://{SITE}{}", all[*i].0), part(*i))).collect();
+        // what's on disk already is here
+        self.traffic.done.store(all.len() - rest.len(), Ordering::Relaxed);
+        self.traffic.busy.store(true, Ordering::Relaxed);
+        (self.download)(&list, &self.traffic.done);
+        self.traffic.busy.store(false, Ordering::Relaxed);
         let mut any = false;
         for i in rest {
             let from = part(i);
@@ -335,16 +349,24 @@ fn tidy(folder: &Path, most: u64) {
 }
 
 /// Downloads with Windows' curl, a few at once, trying again after a while if the site is busy.
-fn curl(all: &[(String, PathBuf)]) {
+fn curl(all: &[(String, PathBuf)], done: &AtomicUsize) {
     let mut c = update::curl();
     c.args(["--proto", "=https", "--proto-redir", "=https", "--connect-timeout", "10", "--max-time", "60"]);
     c.args(["--max-filesize", &MAX_GROUP.to_string(), "--parallel", "--parallel-max", "8", "--compressed", "--config", "-"]);
-    c.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null());
+    // a line for each as it ends
+    c.args(["--write-out", "%{stderr}ended\\n"]);
+    c.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped());
     let Ok(mut child) = c.spawn() else { return };
     process::track(&child);
     if let Some(mut input) = child.stdin.take() {
         for (url, to) in all {
             let _ = writeln!(input, "url = \"{url}\"\noutput = \"{}\"", to.to_string_lossy().replace('\\', "/"));
+        }
+    }
+    if let Some(out) = child.stderr.take() {
+        let ended = BufReader::new(out).lines().map_while(Result::ok).filter(|l| l.ends_with("ended"));
+        for _ in ended {
+            done.fetch_add(1, Ordering::Relaxed);
         }
     }
     let _ = child.wait();
@@ -360,7 +382,8 @@ pub mod tests {
 
     /// Where the tests that try real recordings keep what they download.
     pub fn place() -> (PathBuf, Download) {
-        (std::env::temp_dir().join("radplayer-test-game"), Box::new(curl))
+        let folder = std::env::var_os("RADCLIP_GAME").map(PathBuf::from);
+        (folder.unwrap_or_else(|| std::env::temp_dir().join("radplayer-test-game")), Box::new(curl))
     }
 
     /// The game's real files, for the ignored tests.
@@ -406,8 +429,10 @@ pub mod tests {
             let _ = std::fs::remove_dir_all(&folder);
             let count = Arc::new(Mutex::new((0, 0, 0)));
             let tally = count.clone();
-            let download = move |all: &[(String, PathBuf)]| {
-                curl(all);
+            let download = move |all: &[(String, PathBuf)], done: &AtomicUsize| {
+                let before = done.load(Ordering::Relaxed);
+                curl(all, done);
+                assert_eq!(done.load(Ordering::Relaxed) - before, all.len(), "each is counted");
                 all.iter().filter(|a| !a.1.exists()).for_each(|a| println!("failed: {}", a.0));
                 let mut n = tally.lock().unwrap();
                 n.0 += all.len();
@@ -516,7 +541,7 @@ pub mod tests {
         let (dir, log, pages) = (folder.clone(), asked.clone(), Arc::new(pages));
         let make = move || {
             let (log, pages) = (log.clone(), pages.clone());
-            let download = move |all: &[(String, PathBuf)]| {
+            let download = move |all: &[(String, PathBuf)], _: &AtomicUsize| {
                 for (url, to) in all {
                     log.lock().unwrap().push(url.clone());
                     if let Some(p) = pages.get(url.trim_start_matches("https://archive.openrs2.org")) {

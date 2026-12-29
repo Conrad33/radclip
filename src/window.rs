@@ -1615,6 +1615,11 @@ mod tests {
         app.seek_to(1.0);
         shoot(&mut app, &mut u, "game-files", &|a| !a.engine.seeking() && a.engine.supply().missing);
 
+        // the download, partway
+        app.engine.set_supply(|s| (s.bar, s.part) = (true, Some(0.4)));
+        shoot(&mut app, &mut u, "game-files-downloading", &|a| !a.engine.seeking());
+        app.engine.set_supply(|s| (s.bar, s.part) = (false, None));
+
         // one with everything that can be switched off
         app.game_downloads(false);
         let row = |kind: &str, p| serde_json::json!({"type": kind, "elapsed_s": 0.1, "payload": p});

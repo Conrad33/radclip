@@ -8,7 +8,8 @@ use super::film::Film;
 use super::mix::{Mixer, TRACKS};
 use super::online::{Files, Shared, Supply};
 use super::read;
-use super::scene::Stage;
+use super::recording::Scene;
+use super::scene::{Eye, Picture, Stage};
 use super::screen::Show;
 use crate::audio::RATE;
 use crate::gpu::{Frame, Gpu, Uploader};
@@ -22,6 +23,10 @@ use std::time::{Duration, Instant};
 /// What an export says when it needs game files nobody has said yes to downloading.
 pub const NEEDS_FILES: &str = "Export needs the game files.";
 pub const FPS: f64 = 60.;
+/// How long what's on screen stays while something downloads, before that's shown instead.
+const LONG: Duration = Duration::from_millis(600);
+/// How many seconds have to be here once something had to be downloaded.
+const SOON: f64 = 3.;
 /// The size clips are made from.
 pub const SIZE: (u32, u32) = (1920, 1080);
 
@@ -54,12 +59,14 @@ pub struct Player {
     pub view: View,
     /// the number of the next frame to draw
     pub next: i64,
+    /// the frame that shows everyone on the tile they had in that tick, if one does
+    pub still: Option<i64>,
     /// the game's own camera in the last frame drawn, as one that turns around the player
     pub orbit: Option<Camera>,
-    /// something was left out since the frame on screen was last drawn again
-    partial: bool,
-    /// how much of the game's data had arrived then
-    arrived: u64,
+    /// how things were when a frame last couldn't be drawn as something isn't here, if that's still so
+    short: Option<(u64, Option<bool>)>,
+    /// since when it can't be, whether that's for a download, and how much was here (0 to 1)
+    waiting: Option<(Instant, bool, Option<f32>)>,
     /// where looking ahead for what to download is, and whether this time through found something
     ahead: Option<f64>,
     ahead_later: bool,
@@ -86,9 +93,10 @@ impl Player {
             supply,
             view: View::default(),
             next: 0,
+            still: None,
             orbit: None,
-            partial: false,
-            arrived: 0,
+            short: None,
+            waiting: None,
             ahead: Some(0.),
             ahead_later: false,
             mixer,
@@ -113,11 +121,13 @@ impl Player {
         Show { screen, clicks, roofs: rec.has_roofs() }
     }
 
-    /// The frames the game's ticks are first seen in, with the first and last frame.
+    /// The frames the game's ticks are first seen in. The first frame shows how it was at the start, so
+    /// that isn't another.
     pub fn ticks(&self) -> Vec<i64> {
-        let own = self.stage.rec.ticks();
-        let ticks = own.iter().map(|t| ((t * FPS - 1e-3).ceil() as i64).clamp(0, self.last()));
-        let mut all: Vec<i64> = ticks.chain([0, self.last()]).collect();
+        let opening = self.stage.rec.scenes.first().map_or(0., Scene::opening);
+        let own = self.stage.rec.ticks().into_iter().filter(|t| *t > opening);
+        let ticks = own.map(|t| (t * FPS - 1e-3).ceil() as i64).filter(|i| *i <= self.last());
+        let mut all: Vec<i64> = [0].into_iter().chain(ticks).collect();
         all.sort_unstable();
         all.dedup();
         all
@@ -130,7 +140,7 @@ impl Player {
 
     /// The next `n` samples of each track. What hasn't arrived isn't waited for.
     pub fn sound(&mut self, n: usize) -> Vec<Vec<Sample>> {
-        self.stage.assets.cache.wait = Instant::now();
+        (self.stage.assets.cache.wait, self.stage.assets.cache.ahead) = (Instant::now(), true);
         let mut out = vec![self.mixer.mix(&mut self.stage.assets, self.heard, n).0];
         if self.tracks() > 1 {
             out.push(self.stage.rec.voice.mix(self.heard, n));
@@ -149,20 +159,63 @@ impl Player {
         ((self.duration() * FPS).ceil() as i64 - 1).max(0)
     }
 
-    /// Whether what's on screen would look better drawn again, as more has arrived.
-    pub fn better(&self) -> bool {
-        self.partial && self.stage.assets.cache.arrived() != self.arrived
+    fn supply(&self) -> std::sync::MutexGuard<'_, Supply> {
+        self.supply.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// What decides whether a frame can be drawn: how much has arrived, and the answer to downloading.
+    fn state(&self) -> (u64, Option<bool>) {
+        (self.stage.assets.cache.arrived(), self.supply().allowed)
+    }
+
+    /// Whether the last frame couldn't be drawn, and nothing has come since that could change it.
+    pub fn stuck(&self) -> bool {
+        self.short.is_some_and(|s| s == self.state())
+    }
+
+    /// Nobody has said yet whether what's missing can be downloaded.
+    fn unanswered(&self) -> bool {
+        let s = self.supply();
+        s.missing && s.allowed.is_none()
+    }
+
+    /// Says how waiting for a frame goes. True once it's no use to go on showing what was there before:
+    /// it's a download that takes a while, or there's a question to answer first.
+    pub fn wait(&mut self) -> bool {
+        if self.unanswered() {
+            return true;
+        }
+        let cache = &self.stage.assets.cache;
+        let (since, download, part) = self.waiting.get_or_insert((Instant::now(), false, None));
+        *download |= cache.downloading();
+        // more turns out to be needed as things come, but it never goes back
+        let now = cache.progress().map(|(here, all)| here as f32 / all as f32);
+        *part = now.map(|n| part.map_or(n, |p| p.max(n)));
+        let (bar, part) = (*download && since.elapsed() > LONG, *part);
+        let mut s = self.supply();
+        (s.loading, s.bar, s.part) = (true, bar, part);
+        drop(s);
+        bar
+    }
+
+    /// Nothing on screen has to wait.
+    pub fn waited(&mut self) {
+        if self.waiting.take().is_some() {
+            let mut s = self.supply();
+            (s.loading, s.bar, s.part) = (false, false, None);
+        }
     }
 
     /// While game files are being downloaded, asks for those needed later on too. True if there's more
     /// to do at once.
     pub fn look_ahead(&mut self) -> bool {
-        let mut s = self.supply.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut s = self.supply();
         let ahead = self.ahead.filter(|_| s.missing && s.allowed == Some(true));
         s.ahead = ahead.is_some();
         drop(s);
         let Some(t) = ahead else { return false };
         let later;
+        self.stage.assets.cache.ahead = true;
         (self.ahead, later) = self.stage.look_ahead(t);
         self.ahead_later |= later;
         if self.ahead.is_none() && self.ahead_later {
@@ -173,49 +226,99 @@ impl Player {
         self.ahead.is_some()
     }
 
-    /// The frame on screen is about to be drawn again.
-    pub fn again(&mut self) {
-        (self.partial, self.arrived) = (false, self.stage.assets.cache.arrived());
+    /// It's going to be shown from another time: what's needed from there on comes first.
+    pub fn go(&mut self, t: f64) {
+        self.heard = (t * f64::from(RATE)).round() as i64;
+        if self.ahead.is_some() {
+            // and then from the start
+            (self.ahead, self.ahead_later) = (Some(t), true);
+        }
+        self.waited();
+        self.short = None;
+        self.stage.assets.cache.settled();
     }
 
-    /// Draws a frame, waiting up to `wait` for things that aren't here yet.
-    pub fn draw(&mut self, up: &Uploader, i: i64, wait: Duration) -> Result<Frame, String> {
-        self.stage.assets.cache.wait = Instant::now() + wait;
-        let (frame, partial) = self.frame(up, i as f64 / FPS, 1. / FPS, self.view.size)?;
-        self.partial |= partial;
-        self.supply.lock().unwrap_or_else(std::sync::PoisonError::into_inner).loading = partial;
-        Ok(frame)
+    /// Draws a frame, waiting up to `wait` for things that aren't here yet. None if some still aren't: a
+    /// scene without them isn't shown.
+    pub fn draw(&mut self, up: &Uploader, i: i64, wait: Duration) -> Result<Option<Frame>, String> {
+        let state = self.state();
+        (self.stage.assets.cache.wait, self.stage.assets.cache.ahead) = (Instant::now() + wait, false);
+        self.mixer.ask(&mut self.stage.assets, self.heard);
+        self.stage.still = self.still == Some(i);
+        // rounded, a frame can be just before its tick
+        let t = i as f64 / FPS + if self.stage.still { 1e-4 } else { 0. };
+        let mut frame = self.frame(up, t, 1. / FPS, self.view.size)?.filter(|_| !self.unanswered());
+        if frame.is_some() && self.waiting.is_some_and(|w| w.1) && !self.soon(t) {
+            frame = None;
+        }
+        self.short = frame.is_none().then_some(state);
+        if frame.is_some() {
+            self.stage.assets.cache.settled();
+        }
+        Ok(frame.map(|mut f| {
+            f.pts = i as f64 / FPS;
+            f
+        }))
+    }
+
+    /// Whether what's needed a little after `t` is here too, so playing doesn't stop again at once.
+    fn soon(&mut self, t: f64) -> bool {
+        let mut at = Some(t);
+        let mut here = true;
+        while let Some(next) = at.filter(|a| *a < t + SOON) {
+            let later;
+            (at, later) = self.stage.look_ahead(next);
+            here &= !later;
+        }
+        here
+    }
+
+    /// A black frame.
+    pub fn blank(&mut self, up: &Uploader, i: i64) -> Result<Frame, String> {
+        let size = self.view.size;
+        let eye = Eye::new(0., 0., 1., 1.);
+        let painter = painter(&mut self.painter, up).map_err(gone)?;
+        let assets = &mut self.stage.assets;
+        let draw = |to: &_| painter.draw(&Picture::default(), &eye, assets, to, size).map(|_| ());
+        up.drawn(size, i as f64 / FPS, 1. / FPS, draw).map_err(gone)
     }
 
     /// Draws a frame with everything in it, however long it takes, while `go_on` says to.
     fn whole(&mut self, up: &Uploader, t: f64, size: (u32, u32), go_on: &dyn Fn() -> bool) -> Result<Frame, String> {
         while go_on() {
             self.stage.assets.cache.wait = Instant::now() + Duration::from_millis(200);
-            let (frame, partial) = self.frame(up, t, 0., size)?;
-            if !partial {
+            if let Some(frame) = self.frame(up, t, 0., size)? {
                 return Ok(frame);
             }
         }
         Err("cancelled".into())
     }
 
-    fn frame(&mut self, up: &Uploader, t: f64, dur: f64, size: (u32, u32)) -> Result<(Frame, bool), String> {
-        let gone = |e: windows::core::Error| format!("The graphics card couldn't draw the recording: {e}");
-        if self.painter.as_ref().is_none_or(|p| !p.is_on(&up.gpu)) {
-            self.painter = Some(Painter::new(up.gpu.clone()).map_err(gone)?);
-        }
-        let Some(painter) = &mut self.painter else { return Err(String::new()) };
+    /// None if something in it isn't here yet.
+    fn frame(&mut self, up: &Uploader, t: f64, dur: f64, size: (u32, u32)) -> Result<Option<Frame>, String> {
+        let painter = painter(&mut self.painter, up).map_err(gone)?;
         (self.stage.show, self.stage.size) = (self.view.show, size);
         let mut picture = self.stage.at(t);
         self.orbit = picture.orbit();
         let eye = self.stage.eye(&mut picture, t, &self.view.camera, self.view.recorded);
-        let mut partial = false;
+        let mut whole = false;
         let frame = up.drawn(size, t, dur, |to| {
-            partial = painter.draw(&picture, &eye, &mut self.stage.assets, to, size)?;
+            whole = painter.draw(&picture, &eye, &mut self.stage.assets, to, size)?;
             Ok(())
         });
-        Ok((frame.map_err(gone)?, partial))
+        let frame = frame.map_err(gone)?;
+        Ok(whole.then_some(frame))
     }
+}
+
+fn gone(e: windows::core::Error) -> String {
+    format!("The graphics card couldn't draw the recording: {e}")
+}
+
+/// What draws on the device `up` is on.
+fn painter<'a>(has: &'a mut Option<Painter>, up: &Uploader) -> windows::core::Result<&'a mut Painter> {
+    let old = has.take().filter(|p| p.is_on(&up.gpu));
+    Ok(has.insert(old.map_or_else(|| Painter::new(up.gpu.clone()), Ok)?))
 }
 
 /// What a clip of a recording needs to know that a clip of a video doesn't.
@@ -351,6 +454,54 @@ mod tests {
     use crate::clip::{ClipOpts, ClipState, Format};
     use crate::engine::Engine;
 
+    /// The recorded ticks are uneven, and the game draws people behind the tile they're on.
+    #[test]
+    fn each_tick_is_one_stop_with_everyone_on_their_tile() {
+        let tile = |i: usize| 3200 + i as i32;
+        let times = [0.0046, 0.1861, 0.8295, 1.3805, 1.5, 3.41, 3.9999];
+        let poses = |t: f64, i| {
+            let p = serde_json::json!(["npc:cat", tile(i), 3205, 0, 0, 512, -1, 808, -1, null, -1]);
+            serde_json::json!({"type": "osrs.poses", "elapsed_s": t, "payload": {"poses": [p]}})
+        };
+        let mut rows: Vec<_> = times.iter().enumerate().map(|(i, t)| poses(*t, i)).collect();
+        rows.extend(times.iter().enumerate().map(|(i, t)| {
+            let o = serde_json::json!({"world_x": tile(i), "world_y": 3200, "orientation": 0});
+            serde_json::json!({"type": "player.position", "elapsed_s": t, "payload": {"plane": 0, "osrs": o}})
+        }));
+        rows.push(serde_json::json!({"type": "osrs.motion", "elapsed_s": 0.5, "payload": {"samples": [["npc:cat", 3200.7, 3205.5, 0, 512, -1, -1, 808]]}}));
+        let file = std::env::temp_dir().join(format!("radplayer-ticks-{}.e4d", std::process::id()));
+        std::fs::write(&file, read::tests::file(0, &rows)).unwrap();
+        let p = Player::open(&file.to_string_lossy(), Shared::default(), || true).unwrap();
+        std::fs::remove_file(file).unwrap();
+        // the test file has a tick at 0 of its own
+        let all = p.ticks();
+        assert_eq!(all, [0, 1, 12, 50, 83, 90, 205]);
+        let scene = &p.stage.rec.clone().scenes[0];
+        for (i, frame) in all.iter().enumerate().skip(1) {
+            let t = *frame as f64 / FPS + 1e-4;
+            let at = |who: &str| scene.actor(who).unwrap().sample(t, true).unwrap().x;
+            assert_eq!((at("player"), at("npc:cat")), (f64::from(tile(i - 1)) + 0.5, f64::from(tile(i - 1)) + 0.5));
+        }
+        assert!((scene.actor("npc:cat").unwrap().sample(0.8296, false).unwrap().x - 3200.7).abs() < 0.01, "but not while it plays");
+    }
+
+    #[test]
+    fn the_start_shows_who_is_there_first() {
+        let pose = serde_json::json!(["npc:cat", 3201, 3205, 0, 0, 512, -1, 808, -1, null, -1]);
+        let o = serde_json::json!({"world_x": 3200, "world_y": 3200, "orientation": 0});
+        let mut rows = vec![serde_json::json!({"type": "mccr.header", "game": "osrs", "format": "mccr/0.1", "osrs": {}})];
+        for t in [0.0046, 0.6] {
+            rows.push(serde_json::json!({"type": "osrs.poses", "elapsed_s": t, "payload": {"poses": [pose]}}));
+            rows.push(serde_json::json!({"type": "player.position", "elapsed_s": t, "payload": {"plane": 0, "osrs": o}}));
+        }
+        let text: Vec<String> = rows.iter().map(ToString::to_string).collect();
+        let rec = read::recording(text.join("\n").as_bytes(), || true).unwrap();
+        let scene = &rec.scenes[0];
+        assert!(scene.actor("npc:cat").unwrap().sample(0., false).is_none());
+        assert!((scene.opening() - 0.0046).abs() < 1e-9);
+        assert!(scene.actor("npc:cat").unwrap().sample(scene.opening(), false).is_some());
+    }
+
     #[test]
     fn small_pictures_are_put_side_by_side() {
         let p = |c: u8| vec![c; 2 * 2 * 4];
@@ -358,6 +509,45 @@ mod tests {
         assert_eq!((s.w, s.h), (4, 4));
         let at = |x: usize, y: usize| s.data[(y * 4 + x) * 4];
         assert_eq!([at(1, 1), at(2, 0), at(0, 2), at(1, 3), at(3, 3)], [1, 2, 3, 3, 0]);
+    }
+
+    /// The first time a recording is opened: nothing of it shows until all of what's needed is there.
+    /// `RADCLIP_GAME` is a new folder for the game's files.
+    #[test]
+    #[ignore = "needs a recording and an empty folder, and downloads from the archive"]
+    fn a_first_download_shows_how_far_it_is() {
+        let path = std::env::var("RADCLIP_E4D").unwrap();
+        let gpu = Gpu::new().unwrap();
+        let e = Engine::new(|| {});
+        e.set_gpu(gpu.clone());
+        e.allow_download(Some(true));
+        let start = Instant::now();
+        e.open(&path, 0.);
+        e.play(true, None);
+        let (mut last, mut shown) = (Supply::default(), false);
+        let mut busy = Instant::now();
+        while !shown || busy.elapsed() < Duration::from_secs(1) {
+            assert!(start.elapsed() < Duration::from_secs(120), "{:?}", e.supply());
+            std::thread::sleep(Duration::from_millis(5));
+            let (n, s) = (e.now(), e.supply());
+            assert!(!last.bar || !s.bar || s.part >= last.part, "{:?} then {:?}", last.part, s.part);
+            if s.bar != last.bar || s.part != last.part {
+                println!("{:?} at {:.2}: {} {:?}", start.elapsed(), n.t, s.bar, s.part);
+            }
+            if let Some(f) = n.frame.filter(|_| !shown) {
+                let black = gpu.read(f.texture().unwrap(), 1280, 720).unwrap().chunks(4).all(|p| p[..3] == [0; 3]);
+                shown = !black;
+                assert!(black || !s.bar && f.pts == 0., "the first is the first frame, whole");
+                if shown {
+                    println!("shown after {:?}", start.elapsed());
+                }
+            }
+            if s.ahead || s.loading {
+                busy = Instant::now();
+            }
+            last = s;
+        }
+        println!("everything after {:?}, playing at {:.2}", start.elapsed(), e.now().t);
     }
 
     /// Plays a real recording as the app does, then makes clips of it: how long things take, and

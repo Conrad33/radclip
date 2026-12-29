@@ -101,6 +101,8 @@ pub struct Picture {
     pub signs: Vec<Sign>,
     /// the game's interface, over that
     pub screen: Option<Shown>,
+    /// how the game's window lies in the picture, shown or not, where that was recorded
+    pub fit: Option<Fit>,
     /// something isn't here yet
     pub partial: bool,
     /// the game's own camera
@@ -153,6 +155,8 @@ impl Shown {
 pub struct Stage {
     /// the size of the pictures
     pub size: (u32, u32),
+    /// shows everyone on the tile they had in the tick, instead of on the way to it
+    pub still: bool,
     pub rec: Arc<Recording>,
     pub assets: Assets,
     /// the scene `squares`, `floors` and `placed` are of
@@ -208,6 +212,7 @@ struct Present<'a> {
 struct Moment<'a> {
     terrain: &'a Terrain,
     t: f64,
+    still: bool,
     centre: Sample,
     scene: &'a Scene,
     boats: Vec<Moored<'a>>,
@@ -215,9 +220,12 @@ struct Moment<'a> {
 
 impl<'a> Moment<'a> {
     /// A moment in a scene, without its boats.
-    fn new(rec: &'a Recording, scene: usize, t: f64) -> Option<Self> {
+    fn new(rec: &'a Recording, scene: usize, t: f64, still: bool) -> Option<Self> {
         let scene = rec.scenes.get(scene)?;
-        Some(Self { terrain: &scene.terrain, t, centre: scene.centre(t)?, scene, boats: vec![] })
+        let t = t.max(scene.opening());
+        // boats don't move by tiles, and those on them go along
+        let still = still && scene.boats.is_empty();
+        Some(Self { terrain: &scene.terrain, t, still, centre: scene.centre(t, still)?, scene, boats: vec![] })
     }
 
     /// How high someone stands.
@@ -235,6 +243,7 @@ impl Stage {
     pub fn new(rec: Arc<Recording>, assets: Assets) -> Self {
         let mut s = Self {
             size: (1280, 720),
+            still: false,
             rec,
             assets,
             scene: usize::MAX,
@@ -279,8 +288,8 @@ impl Stage {
         self.enter(rec.scene_at(t));
         let sky = rec.sky_at(t).to_be_bytes();
         let mut out = Picture { sky: [sky[1], sky[2], sky[3]], tick: (t * 50. + 1e-7).floor(), ..Picture::default() };
-        let Some(mut now) = Moment::new(&rec, self.scene, t) else { return out };
-        let (scene, centre) = (now.scene, now.centre);
+        let Some(mut now) = Moment::new(&rec, self.scene, t, self.still) else { return out };
+        let (scene, centre, t) = (now.scene, now.centre, now.t);
         for (index, boat) in scene.boats.iter().enumerate() {
             let Some(at) = boat.at(t).filter(|p| p.plane == centre.plane && now.near(p.x, p.y, 48.)) else { continue };
             let sea = now.terrain.height(at.x, at.y, at.plane).unwrap_or(0.);
@@ -288,6 +297,10 @@ impl Stage {
             now.boats.push(Moored { index, boat, at, base: f64::from(sea - deck) });
         }
         out.seen = scene.seen(t);
+        if let Some((s, drawn)) = out.seen.as_mut().zip(scene.centre(t, false)).filter(|_| now.still) {
+            // it goes along with the player
+            s.at = [s.at[0] + centre.x - drawn.x, s.at[1] + centre.y - drawn.y, s.at[2]];
+        }
         out.focus = [centre.x * TILE, centre.y * TILE, now.height(centre.x, centre.y)];
 
         self.people(&now, &rec, &mut out);
@@ -306,11 +319,16 @@ impl Stage {
 
     fn interface(&mut self, rec: &Recording, now: &Moment, out: &mut Picture) {
         let has = rec.screen.has();
+        if has == (false, false) {
+            return;
+        }
+        // the world is as large as in the game, whatever is shown of the rest
+        let fit = rec.screen.fit(now.t, self.size);
+        out.fit = Some(fit);
         let (screen, clicks) = (self.show.screen && has.0, self.show.clicks && has.1);
         if !screen && !clicks {
             return;
         }
-        let fit = rec.screen.fit(now.t, self.size);
         let mut drawn = Arc::default();
         if let Some(state) = rec.screen.state(now.t).filter(|_| screen) {
             let key = (state, fit.canvas.w, fit.canvas.h);
@@ -462,16 +480,20 @@ impl Stage {
         let [x, y] = eye.ground();
         let from = [(p.focus[0] + f64::from(x)) / TILE, (p.focus[1] + f64::from(y)) / TILE];
         self.roofs(p, t, from, pitch);
-        let Some(s) = &mut p.screen else { return eye };
-        s.look(yaw);
-        eye.behind(&s.fit, self.size)
+        if let Some(s) = &mut p.screen {
+            s.look(yaw);
+        }
+        match &p.fit {
+            Some(fit) => eye.behind(fit, self.size),
+            None => eye,
+        }
     }
 
     /// Adds what's above the player, unless there's a roof over them or in the camera's way: the game shows
     /// all of it or none.
     fn roofs(&mut self, p: &mut Picture, t: f64, from: [f64; 2], pitch: f64) {
         let rec = self.rec.clone();
-        let Some(now) = Moment::new(&rec, self.scene, t) else { return };
+        let Some(now) = Moment::new(&rec, self.scene, t, self.still) else { return };
         if self.show.roofs && !self.covered(&now, from, pitch, p) {
             self.upstairs(&now, p);
         }
@@ -516,7 +538,7 @@ impl Stage {
         let Some(scene) = rec.scenes.get(self.scene) else { return 0. };
         let mut least = None;
         for i in (0..CYCLES).rev() {
-            let Some(p) = scene.centre(t - f64::from(i) * CYCLE) else { continue };
+            let Some(p) = scene.centre(t - f64::from(i) * CYCLE, false) else { continue };
             let high = self.high(&scene.terrain, p.x.floor() as i32, p.y.floor() as i32, p.plane);
             let ground = scene.terrain.height(p.x, p.y, p.plane).unwrap_or(high);
             let need = least_pitch(f64::from(high - ground));
@@ -538,11 +560,12 @@ impl Stage {
     /// when to go on from, or None at the end, and whether something there isn't here yet.
     pub fn look_ahead(&mut self, t: f64) -> (Option<f64>, bool) {
         self.assets.cache.wait = std::time::Instant::now();
+        self.still = false;
         let mut picture = self.at(t);
         if self.show.roofs {
             // the camera can be moved until then
             let rec = self.rec.clone();
-            if let Some(now) = Moment::new(&rec, self.scene, t) {
+            if let Some(now) = Moment::new(&rec, self.scene, t, false) {
                 self.upstairs(&now, &mut picture);
             }
         }
@@ -603,7 +626,7 @@ impl Stage {
 
     /// Someone who's near, if they are.
     fn standing<'a>(&mut self, a: &Actor, now: &Moment, rec: &'a Recording) -> Option<Present<'a>> {
-        let mut s = a.sample(now.t).filter(|s| s.plane == now.centre.plane && now.near(s.x, s.y, FAR))?;
+        let mut s = a.sample(now.t, now.still).filter(|s| s.plane == now.centre.plane && now.near(s.x, s.y, FAR))?;
         let look = rec.look(&a.name, now.t);
         let npc = look.map(|l| l.npc).filter(|n| *n >= 0).unwrap_or(if s.npc >= 0 { s.npc } else { a.npc });
         let (size, first) = if npc < 0 { (1, false) } else { self.assets.npc(npc).here().map_or((1, false), |d| (d.size, d.first)) };
@@ -699,7 +722,7 @@ impl Stage {
     fn effects(&mut self, now: &Moment, out: &mut Picture) {
         let mut left = MOST;
         for e in &now.scene.effects {
-            let Some(p) = e.at(now.scene, now.centre.plane, now.t, |npc| self.size(npc)) else { continue };
+            let Some(p) = e.at(now.scene, now.centre.plane, now.t, now.still, |npc| self.size(npc)) else { continue };
             if !now.near(p.x, p.y, FAR) || left == 0 {
                 continue;
             }
@@ -1273,6 +1296,36 @@ mod tests {
         // the player is in the middle of a tile, so the east side of the next one is 5 to the right
         assert_eq!((dot(10, 10), dot(15, 10), dot(10, 2)), ([255; 3], [0xee; 3], [255, 0, 0]), "and an item to the north");
         assert_eq!(pieces[1].sprite.dots[0], [0, 0, 200, 255]);
+    }
+
+    #[test]
+    fn whats_on_top_does_not_move_the_world() {
+        use super::super::{cache::Cache, read};
+        let row = |kind: &str, t: f64, p: serde_json::Value| serde_json::json!({"type": kind, "elapsed_s": t, "payload": p});
+        for (canvas, free) in [([765, 503], false), ([1600, 900], true), ([900, 1100], true)] {
+            let rows = [
+                row("osrs.camera", 0.1, serde_json::json!({"camera": [3200.5, 3192.5, 600, 0, 200, 1026, 765, 513]})),
+                row("osrs.widgets", 0.1, serde_json::json!({"canvas": canvas, "resizable": free, "rel": true})),
+                row("osrs.chatbox", 0.1, serde_json::json!({"kind": "game", "text": "Hello"})),
+                row("osrs.click", 0.4, serde_json::json!({"action": "walk", "at": [100, 100], "canvas": canvas})),
+            ];
+            let rec = Arc::new(read::recording(&read::tests::file(1, &rows)[..], || true).unwrap());
+            let mut stage = Stage::new(rec, Assets::new(Cache::new(super::super::cache::tests::Fake::default())));
+            for size in [(1920, 1080), (1000, 1000), (2560, 1080), (640, 900)] {
+                stage.size = size;
+                for recorded in [true, false] {
+                    let mut seen = |screen, clicks| {
+                        (stage.show.screen, stage.show.clicks) = (screen, clicks);
+                        let mut p = stage.at(0.5);
+                        let e = stage.eye(&mut p, 0.5, &Camera::default(), recorded);
+                        assert_eq!(p.screen.is_some(), screen || clicks);
+                        (e.focal, e.shift, e.distance, p.focus)
+                    };
+                    let all = seen(true, true);
+                    assert_eq!([seen(false, false), seen(true, false), seen(false, true)], [all; 3]);
+                }
+            }
+        }
     }
 
     #[test]

@@ -848,7 +848,7 @@ impl App {
                 self.step_q -= dir;
                 self.stepped = true;
                 self.pos = Some(t);
-                self.engine.seek(t);
+                self.engine.seek_tick(t);
                 self.dirty = true;
                 return;
             }

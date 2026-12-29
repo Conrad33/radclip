@@ -8,6 +8,7 @@ use super::bytes::{Bad, Bytes, Res, check};
 use super::bzip2;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::Read;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Instant;
 
@@ -48,6 +49,20 @@ pub trait Groups: Send {
     /// The bytes of each group as the game stores them (a container, still packed, that matches its
     /// check), or why there are none. May take a while: only `Cache`'s own thread calls it.
     fn fetch(&mut self, wants: &[Want]) -> Vec<Res<Vec<u8>>>;
+
+    /// Counts what's downloaded, if anything is.
+    fn traffic(&self) -> Arc<Traffic> {
+        Arc::default()
+    }
+}
+
+/// What's being downloaded.
+#[derive(Debug, Default)]
+pub struct Traffic {
+    /// whether anything is
+    pub busy: AtomicBool,
+    /// how many of the groups being fetched have come
+    pub done: AtomicUsize,
 }
 
 /// The part of `raw` that's a container, without the version the game keeps after it.
@@ -234,7 +249,12 @@ const AT_ONCE: usize = 64;
 struct State {
     groups: HashMap<Key, Option<Arc<Group>>>,
     queue: VecDeque<Key>,
+    /// asked for ahead of time: only fetched once there's nothing in `queue`
+    ahead: VecDeque<Key>,
     asked: HashSet<Key>,
+    /// needed now, since that last started over, and whether that's what is being fetched
+    needed: HashSet<Key>,
+    urgent: bool,
     /// counts what has arrived or failed
     arrived: u64,
     closed: bool,
@@ -255,8 +275,11 @@ impl Shared {
         let mut tables: HashMap<u8, Option<Table>> = HashMap::new();
         let mut st = self.lock();
         while !st.closed {
-            let many = st.queue.len().min(AT_ONCE);
-            let keys: Vec<Key> = st.queue.drain(..many).collect();
+            st.urgent = !st.queue.is_empty();
+            let st_now = &mut *st;
+            let from = if st_now.urgent { &mut st_now.queue } else { &mut st_now.ahead };
+            let many = from.len().min(AT_ONCE);
+            let keys: Vec<Key> = from.drain(..many).collect();
             if keys.is_empty() {
                 st = self.cv.wait(st).unwrap_or_else(std::sync::PoisonError::into_inner);
                 continue;
@@ -285,7 +308,7 @@ impl Shared {
             for k in keys {
                 st.groups.insert(k, got.remove(&k).map(Arc::new));
             }
-            st.arrived += 1;
+            (st.arrived, st.urgent) = (st.arrived + 1, false);
             self.cv.notify_all();
         }
     }
@@ -295,14 +318,18 @@ pub struct Cache {
     shared: Arc<Shared>,
     /// until when to wait for something that isn't here yet
     pub wait: Instant,
+    /// what's asked for isn't needed yet
+    pub ahead: bool,
+    traffic: Arc<Traffic>,
 }
 
 impl Cache {
     pub fn new(mut source: impl Groups + 'static) -> Self {
+        let traffic = source.traffic();
         let shared = Arc::new(Shared { st: Mutex::default(), cv: Condvar::new() });
         let sh = shared.clone();
         std::thread::spawn(move || sh.fetch(&mut source));
-        Self { shared, wait: Instant::now() }
+        Self { shared, wait: Instant::now(), ahead: false, traffic }
     }
 
     pub fn group(&self, archive: u8, group: u32) -> Got<Arc<Group>> {
@@ -312,9 +339,21 @@ impl Cache {
             if let Some(g) = st.groups.get(&key) {
                 return g.clone().map_or(Got::Never, Got::Here);
             }
-            if st.asked.insert(key) {
-                st.queue.push_back(key);
-                self.shared.cv.notify_all();
+            let new = st.asked.insert(key);
+            if self.ahead {
+                if new {
+                    st.ahead.push_back(key);
+                    self.shared.cv.notify_all();
+                }
+            } else if st.needed.insert(key) {
+                let waiting = st.ahead.iter().position(|k| *k == key);
+                if let Some(i) = waiting {
+                    st.ahead.remove(i);
+                }
+                if new || waiting.is_some() {
+                    st.queue.push_back(key);
+                    self.shared.cv.notify_all();
+                }
             }
             let left = self.wait.saturating_duration_since(Instant::now());
             if left.is_zero() {
@@ -332,6 +371,25 @@ impl Cache {
     /// How much has arrived so far: something asked for earlier may be here once this changes.
     pub fn arrived(&self) -> u64 {
         self.shared.lock().arrived
+    }
+
+    pub fn downloading(&self) -> bool {
+        self.traffic.busy.load(Ordering::Relaxed)
+    }
+
+    /// Everything needed is here: what's needed from now on is counted on its own.
+    pub fn settled(&self) {
+        self.shared.lock().needed.clear();
+    }
+
+    /// How many of the groups needed are here, and how many there are. None until the models are known:
+    /// before that it's only lists of what else there is.
+    pub fn progress(&self) -> Option<(usize, usize)> {
+        let st = self.shared.lock();
+        let all = st.needed.len();
+        let here = st.needed.iter().filter(|k| st.groups.contains_key(k)).count();
+        let coming = if st.urgent { self.traffic.done.load(Ordering::Relaxed) } else { 0 };
+        st.needed.iter().any(|k| k.0 == MODELS).then(|| ((here + coming).min(all), all))
     }
 }
 
@@ -448,6 +506,48 @@ pub mod tests {
         cache.wait = later();
         assert!(cache.group(7, 1).here().is_some());
         assert_eq!(cache.arrived(), 1);
+    }
+
+    #[test]
+    fn whats_needed_now_comes_first_and_is_counted() {
+        struct Told(std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<Vec<u32>>);
+        impl Groups for Told {
+            fn fetch(&mut self, wants: &[Want]) -> Vec<Res<Vec<u8>>> {
+                if wants.first().is_some_and(|w| w.archive == INDEX) {
+                    let one: &[&[u8]] = &[b"m"];
+                    let all: Vec<_> = (0..200).map(|g| (g, one)).collect();
+                    return wants.iter().map(|_| Ok(archive(&all).0)).collect();
+                }
+                let _ = self.1.send(wants.iter().map(|w| w.group).collect());
+                let _ = self.0.recv();
+                wants.iter().map(|_| Ok(plain(b"m"))).collect()
+            }
+        }
+        let (go, wait) = std::sync::mpsc::channel();
+        let (tell, told) = std::sync::mpsc::channel();
+        let mut cache = Cache::new(Told(wait, tell));
+        cache.ahead = true;
+        cache.group(MODELS, 0);
+        let first = told.recv().unwrap();
+        assert_eq!((first, cache.progress()), (vec![0], None));
+        for g in 1..100 {
+            cache.group(MODELS, g);
+        }
+        cache.ahead = false;
+        // one that wasn't asked for yet, one that was, and the one that's on its way
+        for g in [150, 90, 0, 90] {
+            cache.group(MODELS, g);
+        }
+        assert_eq!(cache.progress(), Some((0, 3)));
+        go.send(()).unwrap();
+        assert_eq!(told.recv().unwrap(), [150, 90]);
+        assert_eq!(cache.progress(), Some((1, 3)));
+        go.send(()).unwrap();
+        assert_eq!(told.recv().unwrap(), (1..=64).collect::<Vec<_>>());
+        assert_eq!(cache.progress(), Some((3, 3)));
+        cache.settled();
+        assert_eq!(cache.progress(), None);
+        drop(go);
     }
 
     #[test]

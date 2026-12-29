@@ -42,7 +42,7 @@ fn level(rec: &Recording, h: &Heard) -> f32 {
     }
     let share = own as f32 / effects.max(places) as f32;
     let Some(from) = h.from else { return share };
-    let player = rec.scenes[rec.scene_at(h.t)].actor("player").and_then(|a| a.sample(h.t));
+    let player = rec.scenes[rec.scene_at(h.t)].actor("player").and_then(|a| a.sample(h.t, false));
     let Some(p) = player.filter(|p| p.plane == from.plane) else { return 0. };
     // from the middle of the tile, next to which it's as loud as on it
     let away = ((f64::from(from.x) + 0.5 - p.x).abs() + (f64::from(from.y) + 0.5 - p.y).abs() - 1.).max(0.);

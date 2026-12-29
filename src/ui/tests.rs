@@ -488,11 +488,17 @@ fn recording(name: &str) -> (Harness<'static, App>, std::path::PathBuf) {
 }
 
 fn recording_of(name: &str, rows: &[serde_json::Value]) -> (Harness<'static, App>, std::path::PathBuf) {
+    recording_when(name, rows, Some(false))
+}
+
+/// A recording, with an answer to whether the game's files can be downloaded.
+fn recording_when(name: &str, rows: &[serde_json::Value], allowed: Option<bool>) -> (Harness<'static, App>, std::path::PathBuf) {
     let dir = std::env::temp_dir().join(format!("radplayer-e4d-{name}-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("one.e4d");
     std::fs::write(&file, crate::e4d::read::tests::file(4, rows)).unwrap();
     let mut h = stage();
+    h.state().engine.allow_download(allowed);
     h.state_mut().open_path(&file.to_string_lossy());
     until(&mut h, "the recording", |a| a.ready() && a.starting.is_none());
     (h, dir)
@@ -561,10 +567,8 @@ fn a_recording_plays_seeks_and_steps() {
     h.state_mut().seek_to(3.9);
     until(&mut h, "the end", |a| !a.engine.seeking());
     h.state_mut().step(1);
-    until(&mut h, "the last frame", |a| a.engine.now().t > 3.95);
-    h.state_mut().step(1);
     h.run_steps(3);
-    assert!(h.state().shown_t() > 3.95);
+    assert!((h.state().shown_t() - 3.9).abs() < 0.02, "there's no tick after it");
     // a clip's steps stay in it
     h.state_mut().show(Open::Clip);
     h.state_mut().clip.s = 1.2;
@@ -713,10 +717,18 @@ fn a_video_has_no_camera() {
 
 #[test]
 fn a_recording_asks_before_downloading_the_games_files() {
-    let (mut h, dir) = recording("asks");
-    until(&mut h, "what's missing", |a| a.engine.supply().missing);
+    let (mut h, dir) = recording_when("asks", &[crate::e4d::read::tests::object()], None);
+    h.state_mut().seek_to(1.0);
+    until(&mut h, "what's missing", |a| !a.engine.seeking() && a.engine.supply().missing);
     assert_eq!(h.state().engine.supply().allowed, None);
+    // it doesn't play until there's an answer
+    assert!(h.state().playing);
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    h.run_steps(3);
+    assert!((h.state().engine.now().t - 1.0).abs() < 0.001);
     h.get_by_label("Not now").click();
+    h.run_steps(2);
+    until(&mut h, "playback", |a| a.engine.now().t > 1.1);
     h.run_steps(2);
     assert_eq!(h.state().engine.supply().allowed, Some(false));
     assert!(!h.state().set.get("gameDownloads", false), "only a yes is kept");
@@ -732,8 +744,28 @@ fn a_recording_asks_before_downloading_the_games_files() {
 }
 
 #[test]
+fn a_long_download_shows_how_far_it_is() {
+    let (mut h, dir) = recording("downloading");
+    until(&mut h, "what's missing", |a| a.engine.supply().missing);
+    h.state_mut().set_playing(false);
+    h.state().engine.set_supply(|s| s.bar = true);
+    h.run_steps(2);
+    h.get_by_label("Downloading game files");
+    assert!(h.query_by_label("Download").is_none());
+    h.state().engine.set_supply(|s| s.part = Some(0.4));
+    h.run_steps(2);
+    h.get_by_label("Downloading game files");
+    h.state().engine.set_supply(|s| s.bar = false);
+    h.run_steps(2);
+    assert!(h.query_by_label("Downloading game files").is_none());
+    h.get_by_label("Download");
+    drop(h);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn a_clip_of_a_recording_is_not_made_without_the_games_files() {
-    let (mut h, dir) = recording("clip");
+    let (mut h, dir) = recording_when("clip", &[crate::e4d::read::tests::object()], None);
     h.get_by_label("Clip").click();
     until(&mut h, "the encoders", |a| a.enc.is_some());
     if !h.state().no_ffmpeg() {
