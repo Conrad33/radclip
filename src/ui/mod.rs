@@ -13,10 +13,13 @@ mod settings;
 mod side;
 mod soft;
 mod style;
+mod subs;
 #[cfg(test)]
 mod tests;
 mod title;
 mod widgets;
+
+pub use style::FONTS;
 
 use crate::app::{App, Fresh, Open, Sheet};
 use crate::picture::Pixels;
@@ -297,6 +300,7 @@ fn draw(ui: &mut egui::Ui, app: &mut App) {
     if empty {
         notes::empty(ui, app);
     } else if app.starting.is_none() {
+        subs::draw(ui, app, shown);
         notes::flash(ui, app);
         notes::error(ui, app);
         if shown > 0.0 {

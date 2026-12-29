@@ -4,6 +4,9 @@ use egui::text::{LayoutJob, TextFormat, TextWrapping};
 use egui::{Align2, Color32, Context, FontData, FontFamily, FontId, Galley, Painter, Pos2, Rect};
 use std::sync::Arc;
 
+/// The folder of Windows' own fonts.
+pub const FONTS: &str = r"C:\Windows\Fonts";
+
 /// Windows' font for a script Segoe UI lacks, by the first character egui couldn't draw. egui asks
 /// only for characters no font it has can draw, so a font (a CJK one is 20 MB) is read only when a
 /// name needs it, and kept for the other text styles that ask for it.
@@ -25,13 +28,15 @@ fn script_font(req: &egui::epaint::text::FallbackRequest<'_>) -> Option<egui::ep
         r.1
     } else {
         // kept for the life of the app, like every font egui has
-        let b: &'static [u8] = std::fs::read(std::path::Path::new(r"C:\Windows\Fonts").join(file)).ok()?.leak();
+        let b: &'static [u8] = std::fs::read(std::path::Path::new(FONTS).join(file)).ok()?.leak();
         read.push((file, b));
         b
     };
-    let families = [FontFamily::Proportional, FontFamily::Name(BOLD.into()), FontFamily::Name(CODE.into())]
-        .map(|family| InsertFontFamily { family, priority: FontPriority::Lowest })
-        .to_vec();
+    let mut families = vec![FontFamily::Proportional, FontFamily::Name(BOLD.into()), FontFamily::Name(CODE.into())];
+    if !families.contains(req.family) {
+        families.push(req.family.clone());
+    }
+    let families = families.into_iter().map(|family| InsertFontFamily { family, priority: FontPriority::Lowest }).collect();
     Some(FontInsert::new(file, FontData::from_static(bytes), families))
 }
 
@@ -71,7 +76,7 @@ pub fn code(size: f32) -> FontId {
 /// Windows' own fonts: Segoe UI, its semibold for bold, and Consolas for code.
 pub fn setup(ctx: &Context) {
     let mut fonts = egui::FontDefinitions::empty();
-    let dir = std::path::Path::new(r"C:\Windows\Fonts");
+    let dir = std::path::Path::new(FONTS);
     for (name, file, family) in [
         ("segoe", "segoeui.ttf", FontFamily::Proportional),
         (BOLD, "seguisb.ttf", FontFamily::Name(BOLD.into())),
@@ -108,6 +113,26 @@ pub fn setup(ctx: &Context) {
         s.spacing.scroll.bar_width = 4.0;
         s.spacing.scroll.floating = true;
     });
+}
+
+/// One of Windows' other fonts, or the usual one until egui has it. `data` is what's in its file.
+pub fn other(ctx: &Context, file: &'static str, data: Option<&'static [u8]>, size: f32) -> FontId {
+    let family = FontFamily::Name(file.into());
+    if ctx.fonts(|f| f.definitions().families.contains_key(&family)) {
+        return FontId::new(size, family);
+    }
+    if let Some(b) = data {
+        let mut d = ctx.fonts(|f| f.definitions().clone());
+        d.font_data.insert(file.into(), Arc::new(FontData::from_static(b)));
+        // what it can't draw comes from the usual ones
+        let mut all = vec![file.to_owned()];
+        all.extend(d.families.get(&FontFamily::Proportional).into_iter().flatten().cloned());
+        d.families.insert(family, all);
+        // from the next frame
+        ctx.set_fonts(d);
+        ctx.request_repaint();
+    }
+    text(size)
 }
 
 /// Laid out text: `rows` lines at most, cut with an ellipsis, `width` wide; `lead` sets the line

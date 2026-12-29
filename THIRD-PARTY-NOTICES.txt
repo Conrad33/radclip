@@ -22,6 +22,7 @@ Apache 2.0 texts follow the list, and each crate's copyright notice is in its
 source repository.
 
 accesskit 0.25.2                    MIT OR Apache-2.0  https://github.com/AccessKit/accesskit
+adler2 2.0.1                        0BSD OR MIT OR Apache-2.0  https://github.com/oyvindln/adler2
 ahash 0.8.16                        MIT OR Apache-2.0  https://github.com/tkaitchuck/ahash
 aho-corasick 1.1.5                  Unlicense OR MIT  https://github.com/BurntSushi/aho-corasick
 arrayref 0.3.9                      BSD-2-Clause  https://github.com/droundy/arrayref
@@ -90,6 +91,7 @@ lock_api 0.4.14                     MIT OR Apache-2.0  https://github.com/Amanie
 log 0.4.35                          MIT OR Apache-2.0  https://github.com/rust-lang/log
 matroska 0.30.1                     MIT/Apache-2.0  https://github.com/tuffy/matroska
 memchr 2.8.3                        Unlicense OR MIT  https://github.com/BurntSushi/memchr
+miniz_oxide 0.9.1                   MIT OR Zlib OR Apache-2.0  https://github.com/Frommi/miniz_oxide/tree/master/miniz_oxide
 no_std_io2 0.9.4                    Apache-2.0 OR MIT  https://github.com/wcampbell0x2a/no-std-io2
 nohash-hasher 0.2.0                 Apache-2.0 OR MIT  https://github.com/paritytech/nohash-hasher
 num-conv 0.2.2                      MIT OR Apache-2.0  https://github.com/jhpratt/num-conv

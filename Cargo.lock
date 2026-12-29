@@ -1201,6 +1201,7 @@ dependencies = [
  "egui_kittest",
  "embed-resource",
  "kurbo",
+ "miniz_oxide 0.9.1",
  "sentry",
  "serde",
  "serde_json",

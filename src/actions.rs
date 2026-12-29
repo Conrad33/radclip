@@ -4,7 +4,7 @@
 use crate::app::*;
 use crate::clip::Format;
 use crate::logic::keys::Action;
-use crate::logic::{audio as la, clip as lc, format as lf, player as lp, playlist as pl, range as lr};
+use crate::logic::{audio as la, clip as lc, format as lf, player as lp, playlist as pl, range as lr, subs as ls};
 use crate::picture::load_image;
 use crate::{recover, report, shell, thumbs};
 use std::time::{Duration, Instant};
@@ -218,6 +218,21 @@ impl App {
             Action::SeekFrac(f) => self.seek_to(self.dur() * f),
             Action::Info if !repeat => self.flip(Open::Info),
             Action::Clip if !repeat => self.flip(Open::Clip),
+            Action::Subs if !repeat => {
+                let names = ls::labels(&self.sub_tracks());
+                if names.is_empty() {
+                    return self.say("No subtitles");
+                }
+                self.flip_subs();
+                self.say(self.sub_on().map_or_else(|| "Subtitles off".into(), |i| format!("Subtitles: {}", names[i])));
+            }
+            Action::SubSize(d) if self.sub_on().is_some() => {
+                let mut l = self.prefs.sub_look;
+                let sizes = ls::STYLES[ls::SIZE].choices;
+                l[ls::SIZE] = l[ls::SIZE].saturating_add_signed(d as isize).min(sizes.len() - 1);
+                self.set_sub_look(l);
+                self.say(format!("Subtitles {}", sizes[l[ls::SIZE]].0));
+            }
             Action::ClipSet(w) => self.clip_set(w),
             Action::Escape => self.escape(),
             _ => {}
