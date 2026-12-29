@@ -112,6 +112,8 @@ struct Shared {
     has: Mutex<Option<e4d::Show>>,
     /// the frames the game's ticks start at in the open recording
     ticks: Mutex<Vec<i64>>,
+    #[cfg(test)]
+    who: Mutex<e4d::Who>,
     supply: SharedSupply,
 }
 
@@ -151,6 +153,8 @@ impl Engine {
             orbit: Mutex::default(),
             has: Mutex::default(),
             ticks: Mutex::default(),
+            #[cfg(test)]
+            who: Mutex::default(),
             supply: SharedSupply::default(),
         });
         let s2 = sh.clone();
@@ -204,6 +208,20 @@ impl Engine {
     /// Whether what the open recording needs of the game's data is there.
     pub fn supply(&self) -> Supply {
         self.sh.supply.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+    }
+
+    /// Who is in a recording's picture on screen, if a seek or step made it.
+    #[cfg(test)]
+    pub fn who(&self) -> e4d::Who {
+        self.sh.who.lock().unwrap().clone()
+    }
+
+    /// The picture on screen, as BGRA.
+    #[cfg(test)]
+    pub fn pixels(&self) -> Vec<u8> {
+        let gpu = self.sh.gpu.lock().unwrap().clone().unwrap();
+        let f = self.now().frame.unwrap();
+        gpu.read(f.texture().unwrap(), f.crop.2, f.crop.3).unwrap()
     }
 
     #[cfg(test)]
@@ -260,8 +278,15 @@ impl Engine {
             (st.frames.get(st.cur)?.pts * e4d::FPS).round() as i64
         };
         let all = self.sh.ticks.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let i = if dir > 0 { all.partition_point(|t| *t <= at) } else { all.partition_point(|t| *t < at).checked_sub(1)? };
-        all.get(i).map(|t| *t as f64 / e4d::FPS)
+        let next = all.partition_point(|t| *t <= at);
+        let to = if dir > 0 {
+            *all.get(next)?
+        } else {
+            // from partway through a tick too, it's the one before; there's none before the first, so its start
+            let now = next.checked_sub(1)?;
+            now.checked_sub(1).map(|i| all[i]).or_else(|| Some(all[0]).filter(|t| *t < at))?
+        };
+        Some(to as f64 / e4d::FPS)
     }
 
     /// Goes to a game tick `tick` gave.
@@ -1212,6 +1237,10 @@ impl Worker {
         *self.sh.orbit.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = p.orbit;
         self.redo = drawn.is_none();
         let Some(drawn) = drawn else { return false };
+        #[cfg(test)]
+        {
+            *self.sh.who.lock().unwrap() = p.who.clone();
+        }
         p.waited();
         self.show(&up, i, drawn);
         true

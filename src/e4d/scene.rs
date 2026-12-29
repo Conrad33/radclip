@@ -105,6 +105,9 @@ pub struct Picture {
     pub fit: Option<Fit>,
     /// something isn't here yet
     pub partial: bool,
+    /// who is in it, as sampled
+    #[cfg(test)]
+    pub who: Vec<(String, Sample)>,
     /// the game's own camera
     pub seen: Option<Seen>,
     /// where animated textures are, in 50ths of a second
@@ -641,6 +644,8 @@ impl Stage {
         let mut all = vec![];
         for (i, a) in now.scene.actors.iter().enumerate() {
             let Some(Present { s, look, npc, size, first }) = self.standing(a, now, rec) else { continue };
+            #[cfg(test)]
+            out.who.extend(a.sample(now.t, now.still).map(|s| (a.name.clone(), s)));
             let person = Person {
                 at: [s.x * TILE, s.y * TILE, now.height(s.x, s.y)],
                 sample: s,

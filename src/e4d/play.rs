@@ -51,6 +51,10 @@ impl Default for View {
     }
 }
 
+/// Everyone in a picture by name, and where the game's camera is in it.
+#[cfg(test)]
+pub type Who = (Vec<(String, super::recording::Sample)>, Option<[f64; 3]>);
+
 pub struct Player {
     stage: Stage,
     painter: Option<Painter>,
@@ -61,6 +65,9 @@ pub struct Player {
     pub next: i64,
     /// the frame that shows everyone on the tile they had in that tick, if one does
     pub still: Option<i64>,
+    /// who was in the last picture, and where its camera was
+    #[cfg(test)]
+    pub who: Who,
     /// the game's own camera in the last frame drawn, as one that turns around the player
     pub orbit: Option<Camera>,
     /// how things were when a frame last couldn't be drawn as something isn't here, if that's still so
@@ -94,6 +101,8 @@ impl Player {
             view: View::default(),
             next: 0,
             still: None,
+            #[cfg(test)]
+            who: Who::default(),
             orbit: None,
             short: None,
             waiting: None,
@@ -300,6 +309,10 @@ impl Player {
         (self.stage.show, self.stage.size) = (self.view.show, size);
         let mut picture = self.stage.at(t);
         self.orbit = picture.orbit();
+        #[cfg(test)]
+        {
+            self.who = (picture.who.clone(), picture.seen.map(|s| s.at));
+        }
         let eye = self.stage.eye(&mut picture, t, &self.view.camera, self.view.recorded);
         let mut whole = false;
         let frame = up.drawn(size, t, dur, |to| {

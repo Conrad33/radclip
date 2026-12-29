@@ -36,6 +36,8 @@ pub use mix::{TRACKS, wav};
 #[cfg(test)]
 pub use online::tests::download;
 pub use online::{SITE, Shared as SharedSupply, Supply};
+#[cfg(test)]
+pub use play::Who;
 pub use play::{FPS, Filmed, NEEDS_FILES, Player, SIZE, Shot, View, is_recording};
 pub use screen::Show;
 #[cfg(test)]
