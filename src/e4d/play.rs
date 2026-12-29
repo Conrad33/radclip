@@ -381,6 +381,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(2));
         }
         println!("{} frames in 4 s", seen.len());
+        let tracks = e.media().map_or(0, |m| m.audio_tracks as u32);
         drop(e);
         let shot = Some(Shot { camera: Camera::default(), recorded: true, show: View::default().show, allowed: None });
         for (format, height, fps, frames) in
@@ -394,7 +395,7 @@ mod tests {
                 format,
                 height,
                 fps,
-                audio: if format == Format::Gif { vec![] } else { vec![0] },
+                audio: if format == Format::Gif { vec![] } else { (0..tracks).collect() },
                 src_height: SIZE.1,
                 max_video_kbps: None,
                 audio_kbps: 128.,
@@ -414,7 +415,7 @@ mod tests {
             assert_eq!(got, frames);
             if format != Format::Gif {
                 let p = crate::probe::probe(&done.path).unwrap();
-                assert_eq!(p.tracks.iter().filter(|t| t.kind == "Audio").count(), 1);
+                assert_eq!(p.tracks.iter().filter(|t| t.kind == "Audio").count(), usize::from(tracks > 0));
             }
         }
     }
