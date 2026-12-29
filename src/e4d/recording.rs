@@ -94,6 +94,20 @@ pub struct Scene {
     pub drops: Vec<Drop>,
     pub effects: Vec<Effect>,
     pub boats: Vec<Boat>,
+    /// where it was seen from
+    pub cameras: Vec<Seen>,
+}
+
+/// The game's own camera at a moment.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Seen {
+    pub t: f64,
+    /// in tiles, and how high in the game's units
+    pub at: [f64; 3],
+    pub yaw: f64,
+    pub pitch: f64,
+    /// how large something is, as a part of the picture's height
+    pub zoom: f64,
 }
 
 pub struct Drop {
@@ -217,11 +231,42 @@ impl Scene {
     pub fn new(start: f64, place: &str) -> Self {
         let mut terrain = Terrain::default();
         terrain.instance = place.starts_with("osrs:instance");
-        Self { start, terrain, actors: vec![], names: HashMap::new(), objects: vec![], drops: vec![], effects: vec![], boats: vec![] }
+        Self {
+            start,
+            terrain,
+            actors: vec![],
+            names: HashMap::new(),
+            objects: vec![],
+            drops: vec![],
+            effects: vec![],
+            boats: vec![],
+            cameras: vec![],
+        }
     }
 
     pub fn actor(&self, name: &str) -> Option<&Actor> {
         self.names.get(name).map(|i| &self.actors[*i])
+    }
+
+    /// Where the game's camera was.
+    pub fn seen(&self, t: f64) -> Option<Seen> {
+        // one is written when it changes, so it moves only shortly before the next
+        const MOVE: f64 = 0.1;
+        let i = last_by(&self.cameras, t, |c| c.t).unwrap_or(0);
+        // the first comes a little after the start
+        self.cameras.get(i).filter(|c| c.t - t < 1.)?;
+        let mut s = self.cameras[i];
+        let Some(next) = self.cameras.get(i + 1).filter(|n| n.t > s.t) else { return Some(s) };
+        let f = (1. - (next.t - t.max(s.t)) / (next.t - s.t).min(MOVE)).max(0.);
+        let to = |a: f64, b: f64| a + (b - a) * f;
+        // farther than it can turn or go at once
+        let far = (next.at[0] - s.at[0]).hypot(next.at[1] - s.at[1]) > MAX_STEP;
+        if !far {
+            s.at = std::array::from_fn(|i| to(s.at[i], next.at[i]));
+            s.yaw += ((next.yaw - s.yaw + 1024.).rem_euclid(2048.) - 1024.) * f;
+            (s.pitch, s.zoom) = (to(s.pitch, next.pitch), to(s.zoom, next.zoom));
+        }
+        Some(s)
     }
 
     /// Where the camera looks: at the player who recorded, or the nearest there is to that.

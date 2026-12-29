@@ -93,7 +93,13 @@ pub fn video(resp: &Response, app: &mut App) {
             app.set_loop_one(!app.looping_one());
         }
         on_top(ui, app);
-        if app.recording() && entry(ui, "Reset camera", "", None, off) {
+        let recorded = app.recorded_view();
+        if let Some(on) = recorded
+            && entry(ui, "Recorded camera", "", Some(on), off)
+        {
+            app.see_as_recorded(!on);
+        }
+        if app.recording() && entry(ui, "Reset camera", "", None, off || recorded == Some(true)) {
             app.engine.look(|v| v.camera = crate::e4d::Camera::default());
         }
         line(ui);

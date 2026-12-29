@@ -28,12 +28,14 @@ pub fn is_recording(path: &str) -> bool {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct View {
     pub camera: Camera,
+    /// from where it was seen in the game instead, if that's recorded
+    pub recorded: bool,
     pub size: (u32, u32),
 }
 
 impl Default for View {
     fn default() -> Self {
-        Self { camera: Camera::default(), size: (1280, 720) }
+        Self { camera: Camera::default(), recorded: true, size: (1280, 720) }
     }
 }
 
@@ -45,6 +47,8 @@ pub struct Player {
     pub view: View,
     /// the number of the next frame to draw
     pub next: i64,
+    /// the game's own camera in the last frame drawn, as one that turns around the player
+    pub orbit: Option<Camera>,
     /// something was left out since the frame on screen was last drawn again
     partial: bool,
     /// how much of the game's data had arrived then
@@ -75,6 +79,7 @@ impl Player {
             supply,
             view: View::default(),
             next: 0,
+            orbit: None,
             partial: false,
             arrived: 0,
             ahead: Some(0.),
@@ -169,10 +174,12 @@ impl Player {
             self.painter = Some(Painter::new(up.gpu.clone()).map_err(gone)?);
         }
         let Some(painter) = &mut self.painter else { return Err(String::new()) };
-        let picture = self.stage.at(t);
+        let mut picture = self.stage.at(t);
+        self.orbit = picture.orbit();
+        let eye = picture.eye(&self.view.camera, self.view.recorded);
         let mut partial = false;
         let frame = up.drawn(size, t, dur, |to| {
-            partial = painter.draw(&picture, &self.view.camera, &mut self.stage.assets, to, size)?;
+            partial = painter.draw(&picture, &eye, &mut self.stage.assets, to, size)?;
             Ok(())
         });
         Ok((frame.map_err(gone)?, partial))
@@ -183,6 +190,7 @@ impl Player {
 #[derive(Clone, Copy, Debug)]
 pub struct Shot {
     pub camera: Camera,
+    pub recorded: bool,
     /// whether game files may be downloaded
     pub allowed: Option<bool>,
 }
@@ -199,7 +207,7 @@ impl Filmed {
         let supply = Shared::default();
         supply.lock().unwrap_or_else(std::sync::PoisonError::into_inner).allowed = shot.allowed;
         let mut player = Player::open(path, supply.clone(), go_on)?;
-        player.view.camera = shot.camera;
+        (player.view.camera, player.view.recorded) = (shot.camera, shot.recorded);
         let gpu = Gpu::new().map_err(|e| format!("The graphics card couldn't draw the recording: {e}"))?;
         Ok(Self { player, up: Uploader::new(gpu), supply })
     }
@@ -294,7 +302,7 @@ mod tests {
         }
         println!("{} frames in 4 s", seen.len());
         drop(e);
-        let shot = Some(Shot { camera: Camera::default(), allowed: None });
+        let shot = Some(Shot { camera: Camera::default(), recorded: true, allowed: None });
         for (format, height, fps, frames) in
             [(Format::H264, None, None, 120), (Format::Av1, Some(720), Some(30.), 60), (Format::Gif, Some(240), Some(15.), 30)]
         {

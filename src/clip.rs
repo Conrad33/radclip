@@ -816,7 +816,7 @@ mod tests {
 
     #[test]
     fn a_recordings_sound_comes_from_files() {
-        let shot = Some(Shot { camera: e4d::Camera::default(), allowed: None });
+        let shot = Some(Shot { camera: e4d::Camera::default(), recorded: false, allowed: None });
         let o = |audio: Vec<u32>| {
             let sounds = audio.iter().map(|i| format!("sound{i}.wav")).collect();
             joined(&input_args(&ClipOpts { audio, sounds, shot, ..opts() }, 20.0, true))

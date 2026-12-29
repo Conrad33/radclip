@@ -7,7 +7,7 @@ use super::defs::Sequence;
 use super::flat::Sign;
 use super::ground::{self, SCENE, Tile};
 use super::model::{UNSEEN, rgb};
-use super::recording::{Afloat, Boat, Look, Object, Recording, Sample, Scene, last_by};
+use super::recording::{Afloat, Boat, Look, Object, Recording, Sample, Scene, Seen, last_by};
 use super::signs::{self, Person};
 use std::collections::HashMap;
 use std::f64::consts::PI;
@@ -19,6 +19,8 @@ pub const TILE: f64 = 128.;
 /// How far away people, and shots and spells, are shown, in tiles.
 const PEOPLE_FAR: f64 = 32.;
 const EFFECTS_FAR: f64 = 24.;
+/// How much of what's ahead fits in the picture: at a distance of this, something as high as half of it.
+const FOCAL: f32 = 840. / 198.;
 const MOST_PEOPLE: usize = 160;
 const MOST_EFFECTS: usize = 64;
 /// Tiles along a side of the squares the ground and scenery are kept in, and how many of those are shown
@@ -82,6 +84,8 @@ pub struct Picture {
     pub signs: Vec<Sign>,
     /// something isn't here yet
     pub partial: bool,
+    /// the game's own camera
+    pub seen: Option<Seen>,
     /// where animated textures are, in 50ths of a second
     pub tick: f64,
 }
@@ -209,6 +213,7 @@ impl Stage {
             let deck = boat.height(f64::from(boat.size.0) / 2., f64::from(boat.size.1) / 2., 0);
             now.boats.push(Moored { index, boat, at, base: f64::from(sea - deck) });
         }
+        out.seen = scene.seen(t);
         out.focus = [centre.x * TILE, centre.y * TILE, now.height(centre.x, centre.y) + 90.];
 
         self.people(&now, &rec, &mut out);
@@ -519,6 +524,25 @@ impl Stage {
 }
 
 impl Picture {
+    /// Where it's seen from: the game's own camera if `recorded` and there is one, or one that
+    /// turns around the player.
+    pub fn eye(&mut self, camera: &Camera, recorded: bool) -> Eye {
+        let seen = self.seen.filter(|_| recorded);
+        let Some(s) = seen else { return Eye::new(camera) };
+        self.focus = [s.at[0] * TILE, s.at[1] * TILE, s.at[2]];
+        Eye { focal: 2. * s.zoom as f32, ..Eye::new(&Camera { yaw: s.yaw, pitch: s.pitch, distance: 0. }) }
+    }
+
+    /// The camera that turns around the player, from about where the game's own is.
+    pub fn orbit(&self) -> Option<Camera> {
+        let s = self.seen?;
+        let [x, y, z] = [s.at[0] * TILE - self.focus[0], s.at[1] * TILE - self.focus[1], s.at[2] - self.focus[2]];
+        let mut c = Camera { yaw: s.yaw.rem_euclid(2048.), pitch: s.pitch, distance: x.hypot(y).hypot(z) };
+        c.drag(0., 0.);
+        c.zoom(0.);
+        Some(c)
+    }
+
     fn put(&mut self, mesh: Got<Arc<Mesh>>, at: [f64; 3], yaw: i32, pitch: i32) {
         match mesh {
             Got::Here(mesh) => self.things.push(Placed { mesh, at, yaw, pitch }),
@@ -613,6 +637,8 @@ fn build(thing: &Thing, posed: &anim::Posed, still: bool, lift: f32, ground: imp
 /// Where the camera is, to put points on the screen.
 #[derive(Clone, Copy)]
 pub struct Eye {
+    /// how large something is, as a part of half the picture's height
+    pub focal: f32,
     pub sin_yaw: f32,
     pub cos_yaw: f32,
     pub sin_pitch: f32,
@@ -624,6 +650,7 @@ impl Eye {
     pub fn new(c: &Camera) -> Self {
         let ((sin_yaw, cos_yaw), (sin_pitch, cos_pitch)) = ((c.yaw * PI / 1024.).sin_cos(), (c.pitch * PI / 1024.).sin_cos());
         Self {
+            focal: FOCAL,
             sin_yaw: sin_yaw as f32,
             cos_yaw: cos_yaw as f32,
             sin_pitch: sin_pitch as f32,

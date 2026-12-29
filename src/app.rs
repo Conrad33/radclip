@@ -596,9 +596,21 @@ impl App {
         self.cur().is_some_and(|f| e4d::is_recording(&f.path))
     }
 
+    /// Whether the open recording is seen from the game's own camera: `None` if it doesn't have that.
+    pub fn recorded_view(&self) -> Option<bool> {
+        self.engine.orbit().filter(|_| self.recording()).map(|_| self.engine.view().recorded)
+    }
+
+    /// Goes to the game's own camera, or to one that starts from where it is and can be moved.
+    pub fn see_as_recorded(&self, yes: bool) {
+        let from = self.engine.orbit().filter(|_| !yes && self.engine.view().recorded);
+        self.engine.look(|v| (v.camera, v.recorded) = (from.unwrap_or(v.camera), yes));
+    }
+
     /// What a clip of the open recording needs to know.
     fn shot(&self) -> Option<e4d::Shot> {
-        self.recording().then(|| e4d::Shot { camera: self.engine.view().camera, allowed: self.engine.supply().allowed })
+        let v = self.engine.view();
+        self.recording().then(|| e4d::Shot { camera: v.camera, recorded: v.recorded, allowed: self.engine.supply().allowed })
     }
 
     /// The answer to whether a recording's missing game files can be downloaded. Only a yes is kept
@@ -618,7 +630,7 @@ impl App {
         let Some(f) = self.list.files.get(i).cloned() else { return };
         let recording = e4d::is_recording(&f.path);
         if recording && self.cur().is_none_or(|c| c.path != f.path) {
-            self.engine.look(|v| v.camera = e4d::Camera::default());
+            self.engine.look(|v| (v.camera, v.recorded) = (e4d::Camera::default(), true));
         }
         self.list.idx = Some(i);
         pl::visit(&mut self.list.hist, &f.path);

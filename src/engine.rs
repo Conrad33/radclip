@@ -97,6 +97,8 @@ struct Shared {
     want_early: std::sync::atomic::AtomicBool,
     /// how a recording is looked at
     view: Mutex<View>,
+    /// the recorded camera at the frame drawn last
+    orbit: Mutex<Option<e4d::Camera>>,
     supply: SharedSupply,
 }
 
@@ -133,6 +135,7 @@ impl Engine {
             early_media: Mutex::default(),
             want_early: std::sync::atomic::AtomicBool::new(true),
             view: Mutex::default(),
+            orbit: Mutex::default(),
             supply: SharedSupply::default(),
         });
         let s2 = sh.clone();
@@ -166,6 +169,12 @@ impl Engine {
         if *v != was {
             self.sh.cv.notify_all();
         }
+    }
+
+    /// The game's own camera in the open recording, as one that turns around the player, or none if it
+    /// isn't recorded.
+    pub fn orbit(&self) -> Option<e4d::Camera> {
+        *self.sh.orbit.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     pub fn view(&self) -> View {
@@ -1067,6 +1076,7 @@ impl Worker {
         p.again();
         let drawn = p.draw(&up, i, wait);
         p.next = i + 1;
+        *self.sh.orbit.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = p.orbit;
         let mut st = self.sh.lock();
         if matches!(st.cmd, Some(Cmd::Open { .. })) {
             return;
@@ -1125,6 +1135,7 @@ impl Worker {
         let Some(p) = &mut self.recording else { return false };
         let Ok(f) = p.draw(&up, p.next, ARRIVE_NEXT) else { return false };
         p.next += 1;
+        *self.sh.orbit.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = p.orbit;
         let mut st = self.sh.lock();
         // a new device or a new video has no use for it
         if st.frames.is_empty() || matches!(st.cmd, Some(Cmd::Open { .. })) {

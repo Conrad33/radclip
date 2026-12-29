@@ -24,6 +24,7 @@ const MAX_OPEN_DROPS: usize = 256;
 const MAX_SHOTS: usize = 20_000;
 const MAX_SPOTS: usize = 10_000;
 const MAX_SOUNDS: usize = 100_000;
+const MAX_CAMERAS: usize = 1_000_000;
 /// how many hits, lines said and changes of icons there can be
 const MAX_SIGNS: usize = 200_000;
 const MAX_BOATS: usize = 64;
@@ -63,6 +64,7 @@ struct Reader {
     shots: usize,
     spots: usize,
     signs: usize,
+    cameras: usize,
     /// for the scene now: pieces of scenery by what tells them apart, drops that are still there, effects
     /// that haven't ended by their numbers, boats by name, and who was in the last batch
     placed: HashMap<[i32; 7], usize>,
@@ -164,6 +166,7 @@ impl Reader {
                 let boss = Boss { npc: int(p, "npc_id", -1)?, hp: int(p, "hp", 0)?, max: int(p, "max", 0)? };
                 self.out.bosses.push((t, Some(boss).filter(|b| flag(p, "shown") && b.max > 0)));
             }
+            "osrs.camera" => self.camera(t, array(p, "camera"))?,
             "osrs.boat" => self.boat(t, p)?,
             _ => {}
         }
@@ -389,6 +392,20 @@ impl Reader {
             from = Some(From { x, y, plane, range });
         }
         self.out.sounds.push(Heard { t, id, from });
+    }
+
+    /// East, north, up, yaw, pitch, how large a tile a tile away is in pixels, and the view's size.
+    fn camera(&mut self, t: f64, c: &[Json]) -> Res<()> {
+        self.cameras += 1;
+        if self.cameras <= MAX_CAMERAS && c.len() >= 8 {
+            let v = (0..8).map(|i| at(c, i)).collect::<Res<Vec<f64>>>()?;
+            let there = v[0].abs() <= 100_000. && v[1].abs() <= 100_000. && v[2].abs() <= 100_000.;
+            let zoom = v[5] / v[7];
+            if there && (0.05..=100.).contains(&zoom) {
+                self.scene().cameras.push(Seen { t, at: [v[0], v[1], v[2]], yaw: v[3], pitch: v[4], zoom });
+            }
+        }
+        Ok(())
     }
 
     /// Counts something shown over someone. False once there's been too much.
@@ -754,6 +771,23 @@ pub mod tests {
         assert_eq!([0.6, 1.2, 1.5].map(|t| a.says_at(t)), [Some("one <3 <3"), Some("two"), None]);
         assert_eq!((a.icons_at(0.4), a.icons_at(0.6)), (&[][..], &[(440, 2), (9, 1)][..]));
         assert_eq!([0.6, 1.].map(|t| r.boss_at(t).map(|b| b.hp)), [Some(5), None]);
+    }
+
+    #[test]
+    fn the_games_camera_stays_until_it_moves() {
+        let camera = |t: f64, x: f64, yaw: f64| row("osrs.camera", t, json!({"camera": [x, 3200., 500, yaw, 160., 1026, 765, 513]}));
+        let r = read(&[
+            camera(0.1, 3200., 2040.),
+            camera(1.1, 3201., 8.),
+            camera(1.2, 3300., 8.),
+            row("osrs.camera", 1.3, json!({"camera": [1]})),
+        ]);
+        let r = r.unwrap();
+        let s = |t| r.scenes[0].seen(t).unwrap();
+        assert_eq!(s(0.05).at[0], 3200., "the first comes a little late");
+        assert_eq!((s(0.9).at[0], s(0.9).yaw, s(0.9).zoom), (3200., 2040., 2.));
+        assert!((s(1.05).at[0] - 3200.5).abs() < 1e-6 && (s(1.05).yaw - 2048.).abs() < 1e-6, "turns the short way");
+        assert_eq!((s(1.19).at[0], s(1.5).at[0]), (3201., 3300.), "jumps when it's far");
     }
 
     #[test]

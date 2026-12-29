@@ -484,10 +484,14 @@ fn diagnostics_opens_from_about_and_copies_its_details() {
 
 /// A recording of a game with the player by a tree, open. Tests have none of the game's files.
 fn recording(name: &str) -> (Harness<'static, App>, std::path::PathBuf) {
+    recording_of(name, &[crate::e4d::read::tests::object()])
+}
+
+fn recording_of(name: &str, rows: &[serde_json::Value]) -> (Harness<'static, App>, std::path::PathBuf) {
     let dir = std::env::temp_dir().join(format!("radplayer-e4d-{name}-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("one.e4d");
-    std::fs::write(&file, crate::e4d::read::tests::file(4, &[crate::e4d::read::tests::object()])).unwrap();
+    std::fs::write(&file, crate::e4d::read::tests::file(4, rows)).unwrap();
     let mut h = stage();
     h.state_mut().open_path(&file.to_string_lossy());
     until(&mut h, "the recording", |a| a.ready() && a.starting.is_none());
@@ -553,6 +557,43 @@ fn dragging_and_the_wheel_move_a_recordings_camera() {
     h.get_by_label("Reset camera").click();
     h.run_steps(2);
     assert_eq!(h.state().engine.view().camera, start);
+    drop(h);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_recording_starts_from_the_games_own_camera() {
+    let camera = serde_json::json!({"camera": [3200.5, 3192.5, 600, 0, 200, 1026, 765, 513]});
+    let (mut h, dir) = recording_of("own-camera", &[serde_json::json!({"type": "osrs.camera", "elapsed_s": 0.1, "payload": camera})]);
+    h.state_mut().set_playing(false);
+    assert_eq!(h.state().recorded_view(), Some(true));
+    let menu = |h: &mut Harness<'_, App>, name: &str| {
+        let at = egui::pos2(300.0, 400.0);
+        let button = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        h.event(egui::Event::PointerMoved(at));
+        h.event(button(true));
+        h.event(button(false));
+        h.run_steps(2);
+        h.get_by_label(name).click();
+        h.run_steps(2);
+    };
+    // the wheel moves on from where it was
+    wheel_at(&mut h, egui::pos2(300.0, 400.0), 3.0);
+    let v = h.state().engine.view();
+    assert!(!v.recorded && v.camera.yaw < 1e-6 && (v.camera.pitch - 200.0).abs() < 1e-6);
+    let far = 1024f64.hypot(510.0) / 1.14;
+    assert!((v.camera.distance - far).abs() < 1.0, "{} {far}", v.camera.distance);
+    menu(&mut h, "Recorded camera");
+    assert_eq!(h.state().recorded_view(), Some(true));
+    menu(&mut h, "Recorded camera");
+    assert_eq!(h.state().recorded_view(), Some(false));
+    menu(&mut h, "Reset camera");
+    assert_eq!(h.state().engine.view().camera, crate::e4d::Camera::default());
     drop(h);
     std::fs::remove_dir_all(dir).unwrap();
 }

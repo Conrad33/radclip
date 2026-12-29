@@ -3,7 +3,7 @@
 use super::assets::{Assets, SIDE};
 use super::cache::Got;
 use super::flat::{Anchor, Sign, Sprite};
-use super::scene::{Camera, Eye, Mesh, Picture, Placed, Vertex, painter};
+use super::scene::{Eye, Mesh, Picture, Placed, Vertex, painter};
 use crate::gpu::{Gpu, shader};
 use std::collections::{HashMap, HashSet};
 use std::f64::consts::PI;
@@ -12,8 +12,6 @@ use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::core::{Error, PCSTR, Result, s};
 
-/// How much of what's ahead fits in the picture: at a distance of this, something as high as half of it.
-const FOCAL: f32 = 840. / 198.;
 const NEAR: f32 = 48.;
 /// Textures that fit in the array, by number.
 const TEXTURES: u32 = 256;
@@ -323,11 +321,10 @@ impl Painter {
     }
 
     /// Draws into `to`, a texture of the same size in BGRA. Returns whether something isn't here yet.
-    pub fn draw(&mut self, p: &Picture, camera: &Camera, assets: &mut Assets, to: &ID3D11Texture2D, size: (u32, u32)) -> Result<bool> {
+    pub fn draw(&mut self, p: &Picture, eye: &Eye, assets: &mut Assets, to: &ID3D11Texture2D, size: (u32, u32)) -> Result<bool> {
         self.pictures += 1;
         self.resize(size)?;
         let later = self.load_textures(p.textures(), assets) || p.partial;
-        let eye = Eye::new(camera);
 
         let mut moving = vec![];
         let mut run = |add: &mut dyn FnMut(&mut Vec<Vertex>)| {
@@ -340,8 +337,8 @@ impl Painter {
         let under = run(&mut |out| moved(out, &p.under, focus));
         let things = run(&mut |out| moved(out, &p.things, focus));
         let shadows = run(&mut |out| p.people.iter().for_each(|p| shadow(out, from_focus(p, focus))));
-        let people: Vec<Run> = p.people.iter().map(|p| run(&mut |out| person(out, p, focus, &eye))).collect();
-        let clear = run(&mut |out| see_through(out, p, &eye));
+        let people: Vec<Run> = p.people.iter().map(|p| run(&mut |out| person(out, p, focus, eye))).collect();
+        let clear = run(&mut |out| see_through(out, p, eye));
         self.fill(&moving)?;
 
         let (tex, view, depth, samples) = {
@@ -353,7 +350,7 @@ impl Painter {
             turn: [eye.sin_yaw, eye.cos_yaw, eye.sin_pitch, eye.cos_pitch],
             distance: eye.distance,
             near: NEAR,
-            scale: [FOCAL * h / w, FOCAL],
+            scale: [eye.focal * h / w, eye.focal],
         };
         let mut flow = vec![[0f32; 4]; TEXTURES as usize];
         for (t, by) in self.loaded.iter().filter_map(|(t, f)| Some((*t, (*f)?))) {
@@ -402,7 +399,7 @@ impl Painter {
         }
         self.state(false, Some(&self.blend));
         self.run(clear);
-        self.signs(&p.signs, focus, &eye, size)?;
+        self.signs(&p.signs, focus, eye, size)?;
 
         let mut list = None;
         // SAFETY: `to` is the caller's, of the same size and format; the list is played once, on the
@@ -683,7 +680,7 @@ fn in_order<'a>(signs: &'a [Sign], focus: [f64; 3], eye: &Eye, (w, h): (u32, u32
                 let foot: [f32; 3] = std::array::from_fn(|i| (at[i] - focus[i]) as f32);
                 let [x, y, far] = eye.see([foot[0], foot[1], foot[2] + up as f32]);
                 if far > NEAR {
-                    let to = FOCAL * h / 2. / far;
+                    let to = eye.focal * h / 2. / far;
                     all.push((eye.see(foot)[2], [(w / 2. + x * to).round(), (h / 2. - y * to).round()], s));
                 }
             }
@@ -788,7 +785,7 @@ fn smaller(pixels: &[[u8; 4]]) -> Vec<Vec<[u8; 4]>> {
 mod tests {
     use super::super::cache::{Cache, RuneLite};
     use super::super::read::recording;
-    use super::super::scene::Stage;
+    use super::super::scene::{Camera, Stage};
     use super::*;
     use crate::gpu::Uploader;
     use crate::picture::{Pixels, png};
@@ -817,7 +814,7 @@ mod tests {
         let mut dots = vec![];
         Uploader::new(gpu.clone())
             .drawn(size, 0., 0., |to| {
-                painter.draw(&p, &Camera::default(), &mut assets, to, size)?;
+                painter.draw(&p, &Eye::new(&Camera::default()), &mut assets, to, size)?;
                 dots = gpu.read(to, size.0, size.1)?;
                 Ok(())
             })
@@ -848,14 +845,16 @@ mod tests {
         for (n, at) in var("RADCLIP_AT").split(';').enumerate() {
             let v: Vec<f64> = at.split(',').map(|v| v.parse().unwrap()).collect();
             let camera = Camera { yaw: v[1], pitch: v[2], distance: v[3] };
+            // no distance is the recorded camera
             for _ in 0..3 {
                 let start = std::time::Instant::now();
-                let p = stage.at(v[0]);
+                let mut p = stage.at(v[0]);
+                let eye = p.eye(&camera, v[3] == 0.);
                 let staged = start.elapsed();
                 let mut pixels = vec![];
                 Uploader::new(gpu.clone())
                     .drawn(size, 0., 0., |to| {
-                        painter.draw(&p, &camera, &mut stage.assets, to, size)?;
+                        painter.draw(&p, &eye, &mut stage.assets, to, size)?;
                         println!("staged in {staged:?}, drawn in {:?}", start.elapsed().saturating_sub(staged));
                         pixels = gpu.read(to, size.0, size.1)?;
                         Ok(())
