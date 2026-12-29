@@ -1479,6 +1479,8 @@ mod tests {
         let (w, h) = r.size;
         let t = Instant::now();
         for n in 0.. {
+            // asked first: what's drawn after it is at least as new
+            let done = done(app);
             let (now, _) = app.tick();
             (app.win.idle, app.win.osd, app.win.flash, app.win.snack) = (false, None, None, None);
             let f = now.frame.as_deref();
@@ -1488,7 +1490,7 @@ mod tests {
             let blur = r.blur_view();
             u.frame(app, &r.gpu.ctx, r.target().unwrap(), (w, h), 1.0, blur).unwrap();
             let calm = u.wake.is_none_or(|at| at > Instant::now() + Duration::from_millis(200));
-            if n >= 3 && calm && app.fresh.is_empty() && done(app) {
+            if n >= 3 && calm && app.fresh.is_empty() && done {
                 break;
             }
             assert!(t.elapsed().as_secs() < 60, "timed out: {name}");

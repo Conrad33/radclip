@@ -125,14 +125,15 @@ pub fn game_files(ui: &mut Ui, app: &mut App) {
         progress(ui, app, s.part);
         return;
     }
-    if app.open == Open::Clip && s.allowed.is_some() {
+    // the clip panel has its own button once an export needs them
+    if app.open == Open::Clip && (s.allowed.is_some() || app.clip.err == crate::e4d::NEEDS_FILES) {
         return;
     }
     let (title, about, buttons): (&str, String, &[&str]) = match s.allowed {
         None => (
             "Game files needed",
             format!("This recording uses Old School RuneScape models and textures from {}.", crate::e4d::SITE),
-            &["Download (5 MB)", "Not now"],
+            &["Download", "Not now"],
         ),
         Some(false) => ("Missing game files", String::new(), &["Download"]),
         Some(true) if s.failed => ("Download failed", String::new(), &["Try again"]),
