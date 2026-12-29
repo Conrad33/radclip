@@ -23,6 +23,8 @@ const FORGET: u64 = 600;
 const SHEET: u32 = 2048;
 /// How high the game's own picture is taken to be: flat pictures are made larger with the frame.
 const GAME_HEIGHT: f32 = 540.;
+/// The most opacity of scenery in front of the player.
+const FADED: u8 = 59;
 const SHADOW: (f32, f32, u8) = (0.48, 0.38, 100);
 const SHADOW_LIFT: f32 = 24.;
 
@@ -737,6 +739,13 @@ fn see_through(out: &mut Vec<Vertex>, p: &Picture, eye: &Eye) {
     for m in [&p.floor, &p.under, &p.things].into_iter().flatten().filter(|m| !m.mesh.clear.is_empty()) {
         all.extend(m.mesh.clear.iter().map(placed(m, p.focus)));
     }
+    for m in &p.faded {
+        let place = placed(m, p.focus);
+        all.extend(m.mesh.solid.iter().chain(&m.mesh.clear).map(|v| {
+            let [r, g, b, a] = v.colour;
+            Vertex { colour: [r, g, b, a.min(FADED)], ..place(v) }
+        }));
+    }
     let mut order: Vec<(f32, &[Vertex; 3])> = all.as_chunks::<3>().0.iter().map(|t| (distance(eye, t), t)).collect();
     order.sort_by(|a, b| b.0.total_cmp(&a.0));
     out.extend(order.iter().flat_map(|(_, t)| *t));
@@ -847,9 +856,16 @@ mod tests {
             let camera = Camera { yaw: v[1], pitch: v[2], distance: v[3] };
             // no distance is the recorded camera
             for _ in 0..3 {
+                println!("from maps: {:?}", {
+                    let m = stage.added();
+                    (m.0.len(), m.1.len())
+                });
                 let start = std::time::Instant::now();
                 let mut p = stage.at(v[0]);
                 let eye = p.eye(&camera, v[3] == 0.);
+                if v[3] > 0. {
+                    p.fade(&eye, &mut stage.assets);
+                }
                 let staged = start.elapsed();
                 let mut pixels = vec![];
                 Uploader::new(gpu.clone())

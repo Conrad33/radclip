@@ -22,13 +22,16 @@ struct Block {
     tiles: Vec<Option<Entry>>,
     heights: Vec<i32>,
     bridge: Vec<bool>,
+    /// what's under a bridge isn't in the recording
+    lacks: Vec<bool>,
 }
 
 /// Where rows of ground go: the world's, or a boat's deck.
 pub trait Tiles {
     fn tile(&mut self, plane: i32, x: i32, y: i32, entry: Option<Entry>);
     fn corner(&mut self, plane: i32, x: i32, y: i32, height: i32);
-    fn bridge(&mut self, x: i32, y: i32);
+    /// A bridge, and whether what's under it is in the recording.
+    fn bridge(&mut self, x: i32, y: i32, whole: bool);
 }
 
 #[derive(Default)]
@@ -65,7 +68,7 @@ impl Terrain {
         }
         let empty = || {
             let n = (BLOCK * BLOCK) as usize;
-            Block { tiles: (0..n).map(|_| None).collect(), heights: vec![UNKNOWN; n], bridge: vec![false; n] }
+            Block { tiles: (0..n).map(|_| None).collect(), heights: vec![UNKNOWN; n], bridge: vec![false; n], lacks: vec![false; n] }
         };
         Some(self.blocks.entry(key).or_insert_with(empty))
     }
@@ -73,6 +76,25 @@ impl Terrain {
     /// Whether the tile is a bridge: what's on its plane is drawn one higher.
     pub fn is_bridge(&self, x: i32, y: i32) -> bool {
         self.block(1, x, y).is_some_and(|b| b.bridge[within(x, y)])
+    }
+
+    /// Whether what's under a bridge there isn't in the recording.
+    pub fn lacks_under(&self, x: i32, y: i32) -> bool {
+        self.block(1, x, y).is_some_and(|b| b.lacks[within(x, y)])
+    }
+
+    /// There's something recorded under a bridge there.
+    pub fn has_under(&mut self, x: i32, y: i32) {
+        if self.is_bridge(x, y)
+            && let Some(b) = self.block_mut(1, x, y)
+        {
+            b.lacks[within(x, y)] = false;
+        }
+    }
+
+    /// Whether the recording gives any of the ground's tiles or heights.
+    pub fn is_empty(&self) -> bool {
+        self.blocks.is_empty()
     }
 
     /// The plane a tile is stored on.
@@ -133,9 +155,9 @@ impl Tiles for Terrain {
         }
     }
 
-    fn bridge(&mut self, x: i32, y: i32) {
+    fn bridge(&mut self, x: i32, y: i32, whole: bool) {
         if let Some(b) = self.block_mut(1, x, y) {
-            b.bridge[within(x, y)] = true;
+            (b.bridge[within(x, y)], b.lacks[within(x, y)]) = (true, !whole);
         }
     }
 }
@@ -177,10 +199,11 @@ pub fn read(row: &Json, to: &mut impl Tiles, base: (i32, i32), size: (usize, usi
             to.corner(plane, x, y, height);
         }
     }
+    let recorded = plane == 1 && row.get("bridge_objects").and_then(Json::as_bool) == Some(true);
     for b in bridges.as_chunks::<2>().0 {
         let (x, y) = (whole(b.first(), SCENE as i32)?, whole(b.last(), SCENE as i32)?);
         check(x >= 0 && y >= 0 && (x as usize) < size.0 && (y as usize) < size.1, "a bridge")?;
-        to.bridge(base.0 + x, base.1 + y);
+        to.bridge(base.0 + x, base.1 + y, recorded);
     }
     Ok(())
 }

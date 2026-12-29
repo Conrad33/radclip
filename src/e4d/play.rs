@@ -177,6 +177,9 @@ impl Player {
         let mut picture = self.stage.at(t);
         self.orbit = picture.orbit();
         let eye = picture.eye(&self.view.camera, self.view.recorded);
+        if picture.seen.is_none() || !self.view.recorded {
+            picture.fade(&eye, &mut self.stage.assets);
+        }
         let mut partial = false;
         let frame = up.drawn(size, t, dur, |to| {
             partial = painter.draw(&picture, &eye, &mut self.stage.assets, to, size)?;

@@ -6,7 +6,7 @@
 //! what each table's checksum is, and the table each group's.
 
 use super::bytes::{Bad, Bytes, Res};
-use super::cache::{Check, Groups, INDEX, MAX_GROUP, RuneLite, Want, checked, unpack};
+use super::cache::{Check, Groups, INDEX, MAPS, MAX_GROUP, RuneLite, Want, checked, unpack};
 use super::json::{Json, array, text};
 use crate::{process, update};
 use std::io::Write;
@@ -74,7 +74,9 @@ impl Groups for Files {
         if rest.is_empty() {
             return out;
         }
-        self.supply().missing = true;
+        // maps only add what the recording left out: not worth asking for on their own
+        let map = |w: &Want| w.archive == MAPS || w.archive == INDEX && w.group == u32::from(MAPS);
+        self.supply().missing |= rest.iter().any(|i| !map(&wants[*i]));
         if self.supply().allowed == Some(true) {
             let wants: Vec<Want> = rest.iter().map(|i| wants[*i]).collect();
             for (i, got) in rest.into_iter().zip(self.online.fetch(&wants)) {
@@ -410,6 +412,8 @@ mod tests {
         let (folder, asked, make) = site("asks", pages);
         let supply = Shared::default();
         let mut f = Files { local: None, online: make(), supply: supply.clone() };
+        assert!(f.fetch(&[Want { archive: MAPS, group: 1, check: None }])[0].is_err());
+        assert!(!supply.lock().unwrap().missing, "a map alone isn't asked about");
         for allowed in [None, Some(false)] {
             supply.lock().unwrap().allowed = allowed;
             assert!(f.fetch(&[TABLE])[0].is_err());

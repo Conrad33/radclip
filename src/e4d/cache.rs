@@ -20,6 +20,7 @@ pub const FRAMES: u8 = 0;
 pub const BASES: u8 = 1;
 pub const CONFIG: u8 = 2;
 pub const SOUNDS: u8 = 4;
+pub const MAPS: u8 = 5;
 pub const MODELS: u8 = 7;
 pub const SPRITES: u8 = 8;
 pub const TEXTURES: u8 = 9;

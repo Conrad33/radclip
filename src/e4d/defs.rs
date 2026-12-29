@@ -8,7 +8,9 @@
 use super::bytes::{Bad, Bytes, Res, check};
 
 /// The groups of the configuration archive, each with a file per thing.
+pub const UNDERLAY: u32 = 1;
 pub const KIT: u32 = 3;
+pub const OVERLAY: u32 = 4;
 pub const OBJECT: u32 = 6;
 pub const NPC: u32 = 9;
 pub const ITEM: u32 = 10;
@@ -76,6 +78,73 @@ pub struct ItemDef {
     pub scale: [i32; 3],
     pub ambient: i32,
     pub contrast: i32,
+}
+
+/// A kind of ground: its colour, and the texture it has instead or -1.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FloorDef {
+    pub colour: i32,
+    pub texture: i32,
+    /// out of 256
+    pub hue: i32,
+    pub saturation: i32,
+    pub lightness: i32,
+    /// how much its hue counts when it's blended with others
+    pub weight: i32,
+}
+
+impl FloorDef {
+    fn new(colour: i32, texture: i32) -> Self {
+        let [_, r, g, b] = colour.to_be_bytes().map(|c| f64::from(c) / 256.);
+        let (min, max) = (r.min(g).min(b), r.max(g).max(b));
+        let l = f64::midpoint(min, max);
+        let (mut h, mut s) = (0., 0.);
+        if min < max {
+            let range = max - min;
+            s = range / if l < 0.5 { max + min } else { 2. - max - min };
+            h = if r >= max {
+                (g - b) / range
+            } else if g >= max {
+                2. + (b - r) / range
+            } else {
+                4. + (r - g) / range
+            } / 6.;
+        }
+        let of = |v: f64| ((v * 256.) as i32).clamp(0, 255);
+        let weight = (((if l > 0.5 { 1. - l } else { l }) * s * 512.) as i32).max(1);
+        Self { colour, texture, hue: (h * 256.) as i32, saturation: of(s), lightness: of(l), weight }
+    }
+
+    pub fn hidden(&self) -> bool {
+        self.texture < 0 && self.colour == 0xff_00ff
+    }
+}
+
+pub fn underlay(data: &[u8]) -> Res<FloorDef> {
+    let mut b = Bytes::new(data);
+    let mut colour = 0;
+    loop {
+        match b.u8()? {
+            0 => return Ok(FloorDef::new(colour, -1)),
+            1 => colour = b.u24()?,
+            _ => return Err(Bad("an unknown field of the ground")),
+        }
+    }
+}
+
+pub fn overlay(data: &[u8]) -> Res<FloorDef> {
+    let mut b = Bytes::new(data);
+    let (mut colour, mut texture) = (0, -1);
+    loop {
+        match b.u8()? {
+            0 => return Ok(FloorDef::new(colour, texture)),
+            1 => colour = b.u24()?,
+            2 => texture = b.u8()?,
+            5 => {}
+            7 => b.skip(3)?,
+            _ => return Err(Bad("an unknown field of the ground")),
+        }
+    }
 }
 
 /// How damage looks.

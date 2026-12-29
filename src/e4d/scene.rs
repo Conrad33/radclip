@@ -5,11 +5,12 @@ use super::assets::{Assets, Key, Thing, eighth, quarter};
 use super::cache::{Got, here};
 use super::defs::Sequence;
 use super::flat::Sign;
-use super::ground::{self, SCENE, Tile};
+use super::ground::{self, SCENE, Terrain, Tile};
 use super::model::{UNSEEN, rgb};
 use super::recording::{Afloat, Boat, Look, Object, Recording, Sample, Scene, Seen, last_by};
 use super::signs::{self, Person};
-use std::collections::HashMap;
+use super::{maps, old};
+use std::collections::{HashMap, HashSet};
 use std::f64::consts::PI;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -58,6 +59,8 @@ pub struct Mesh {
     pub clear: Vec<Vertex>,
     /// what's drawn over what, for people: by triangle, of the solid ones and then the clear ones
     pub order: Vec<u8>,
+    /// how far its farthest corner is
+    pub reach: f32,
 }
 
 #[derive(Clone)]
@@ -80,6 +83,10 @@ pub struct Picture {
     pub under: Vec<Placed>,
     pub people: Vec<Placed>,
     pub things: Vec<Placed>,
+    /// which of `things` are scenery on the ground
+    pub scenery: std::ops::Range<usize>,
+    /// scenery in front of the player, drawn so they can be seen
+    pub faded: Vec<Placed>,
     /// what's flat, over everything else
     pub signs: Vec<Sign>,
     /// something isn't here yet
@@ -130,6 +137,13 @@ pub struct Stage {
     placed: HashMap<(usize, usize), Option<Placed>>,
     meshes: HashMap<Pose, Arc<Mesh>>,
     decks: HashMap<usize, Arc<Mesh>>,
+    /// the ground worked out for an older recording
+    old: Option<Arc<Terrain>>,
+    /// what the game's maps add: which of them are of the same build, scenery under bridges, and what
+    /// shows from the planes above another, by square
+    maps: HashMap<u32, bool>,
+    added: Vec<Object>,
+    above: HashMap<(i32, i32, i32), Vec<usize>>,
 }
 
 /// A model at a moment of its animations: each sequence and its frame.
@@ -150,6 +164,7 @@ struct Moored<'a> {
 }
 
 struct Moment<'a> {
+    terrain: &'a Terrain,
     t: f64,
     centre: Sample,
     scene: &'a Scene,
@@ -160,7 +175,7 @@ impl Moment<'_> {
     /// How high someone stands.
     fn height(&self, x: f64, y: f64) -> f64 {
         let deck = self.boats.iter().find_map(|b| b.boat.deck_height(b.at, self.t, x, y).map(|h| b.base + f64::from(h)));
-        deck.unwrap_or_else(|| f64::from(self.scene.terrain.height(x, y, self.centre.plane).unwrap_or(0.)))
+        deck.unwrap_or_else(|| f64::from(self.terrain.height(x, y, self.centre.plane).unwrap_or(0.)))
     }
 
     fn near(&self, x: f64, y: f64, tiles: f64) -> bool {
@@ -179,6 +194,10 @@ impl Stage {
             placed: HashMap::new(),
             meshes: HashMap::new(),
             decks: HashMap::new(),
+            old: None,
+            maps: HashMap::new(),
+            added: vec![],
+            above: HashMap::new(),
         };
         s.enter(0);
         s
@@ -193,10 +212,13 @@ impl Stage {
         self.floors.clear();
         self.placed.clear();
         self.decks.clear();
+        self.old = None;
+        self.maps.clear();
+        self.added.clear();
+        self.above.clear();
         let Some(scene) = self.rec.scenes.get(scene) else { return };
         for (i, o) in scene.objects.iter().enumerate().filter_map(|(i, track)| Some((i, track.first()?))) {
-            let plane = if under_bridge(scene, o) { 0 } else { o.plane };
-            self.squares.entry((plane, o.x.div_euclid(SQUARE), o.y.div_euclid(SQUARE))).or_default().push(i);
+            self.squares.entry(square(scene, o)).or_default().push(i);
         }
     }
 
@@ -206,10 +228,20 @@ impl Stage {
         let sky = rec.sky_at(t).to_be_bytes();
         let mut out = Picture { sky: [sky[1], sky[2], sky[3]], tick: (t * 50. + 1e-7).floor(), ..Picture::default() };
         let Some((scene, centre)) = rec.scenes.get(self.scene).and_then(|s| Some((s, s.centre(t)?))) else { return out };
-        let mut now = Moment { t, centre, scene, boats: vec![] };
+        if self.old.is_none() && scene.terrain.is_empty() && !scene.cells.is_empty() {
+            let assets = &mut self.assets;
+            match old::ground(&scene.cells, |over, id| if over { assets.over(id) } else { assets.under(id) }) {
+                Got::Here(t) => self.old = Some(Arc::new(t)),
+                Got::Later => out.partial = true,
+                Got::Never => {}
+            }
+        }
+        let old = self.old.clone();
+        let terrain = old.as_deref().unwrap_or(&scene.terrain);
+        let mut now = Moment { terrain, t, centre, scene, boats: vec![] };
         for (index, boat) in scene.boats.iter().enumerate() {
             let Some(at) = boat.at(t).filter(|p| p.plane == centre.plane && now.near(p.x, p.y, 48.)) else { continue };
-            let sea = scene.terrain.height(at.x, at.y, at.plane).unwrap_or(0.);
+            let sea = now.terrain.height(at.x, at.y, at.plane).unwrap_or(0.);
             let deck = boat.height(f64::from(boat.size.0) / 2., f64::from(boat.size.1) / 2., 0);
             now.boats.push(Moored { index, boat, at, base: f64::from(sea - deck) });
         }
@@ -404,7 +436,7 @@ impl Stage {
     }
 
     fn ground(&mut self, now: &Moment, out: &mut Picture) {
-        let terrain = &now.scene.terrain;
+        let terrain = now.terrain;
         for key @ (plane, sx, sy) in Self::around(now) {
             let (x0, y0) = (sx * SQUARE, sy * SQUARE);
             let mesh = self.floors.entry(key).or_insert_with(|| {
@@ -424,13 +456,75 @@ impl Stage {
         }
     }
 
+    /// Reads the maps around the camera's middle, for what the recording lacks from them.
+    fn read_maps(&mut self, now: &Moment, out: &mut Picture) {
+        if now.scene.terrain.instance {
+            return;
+        }
+        let numbers: HashSet<u32> = Self::around(now).filter_map(|(_, x, y)| maps::number(x * SQUARE, y * SQUARE)).collect();
+        for n in numbers {
+            if self.maps.contains_key(&n) {
+                continue;
+            }
+            let fits = match self.assets.map(n) {
+                Got::Here(m) => m.fits(n, now.scene).then_some(m),
+                Got::Later => {
+                    out.partial = true;
+                    continue;
+                }
+                Got::Never => None,
+            };
+            self.maps.insert(n, fits.is_some());
+            for o in fits.iter().flat_map(|m| m.under_bridges(now.scene)) {
+                self.squares.entry(square(now.scene, &o)).or_default().push(now.scene.objects.len() + self.added.len());
+                self.added.push(o);
+            }
+        }
+    }
+
+    /// What the maps added: scenery under bridges, and what's shown from above.
+    #[cfg(test)]
+    pub fn added(&self) -> (Vec<[i32; 4]>, Vec<[i32; 3]>) {
+        let above = self.above.values().flatten().map(|i| &self.rec.scenes[self.scene].objects[*i][0]);
+        (self.added.iter().map(|o| [o.id, o.x, o.y, o.plane]).collect(), above.map(|o| [o.x, o.y, o.plane]).collect())
+    }
+
+    /// Scenery from the planes above one that the game shows from there too, by its square.
+    fn above(&mut self, now: &Moment, key: (i32, i32, i32)) -> Vec<usize> {
+        let (plane, x, y) = key;
+        let Some(n) = maps::number(x * SQUARE, y * SQUARE).filter(|n| self.maps.get(n) == Some(&true)) else { return vec![] };
+        let Got::Here(map) = self.assets.map(n) else { return vec![] };
+        let squares = &self.squares;
+        let find = || {
+            let all = (plane + 1..=3).filter_map(|p| squares.get(&(p, x, y))).flatten().copied();
+            let shown = |i: &usize| {
+                let Some(o) = now.scene.objects.get(*i).and_then(|t| t.first()) else { return false };
+                let up = o.plane + i32::from(now.terrain.is_bridge(o.x, o.y));
+                let ground = now.terrain.stored_height(f64::from(o.x), f64::from(o.y), up.min(3));
+                map.shown(up, o.x, o.y) && ground.is_some()
+            };
+            all.filter(shown).collect()
+        };
+        self.above.entry(key).or_insert_with(find).clone()
+    }
+
     fn scenery(&mut self, now: &Moment, out: &mut Picture) {
-        for square in Self::around(now) {
-            let Some(tracks) = self.squares.get(&square) else { continue };
-            for i in tracks.clone() {
-                let track = &now.scene.objects[i];
-                let Some(j) = last_by(track, now.t, |o| o.t) else { continue };
-                let o = &track[j];
+        self.read_maps(now, out);
+        let from = out.things.len();
+        for key in Self::around(now) {
+            let mut tracks = self.squares.get(&key).cloned().unwrap_or_default();
+            if key.0 == now.centre.plane {
+                tracks.extend(self.above(now, key));
+            }
+            for i in tracks {
+                let added;
+                let (j, o) = if let Some(track) = now.scene.objects.get(i) {
+                    let Some(j) = last_by(track, now.t, |o| o.t) else { continue };
+                    (j, &track[j])
+                } else {
+                    added = self.added[i - now.scene.objects.len()].clone();
+                    (0, &added)
+                };
                 if !o.present {
                     continue;
                 }
@@ -459,13 +553,14 @@ impl Stage {
                 }
             }
         }
+        out.scenery = from..out.things.len();
     }
 
     /// A piece of scenery in its place, and whether it moves.
     fn object(&mut self, now: &Moment, o: &Object) -> Got<(Placed, bool)> {
         let def = here!(self.assets.object(o.id));
         let (x, y) = Assets::centre(&def, o);
-        let terrain = &now.scene.terrain;
+        let terrain = now.terrain;
         let plane = if under_bridge(now.scene, o) { 0 } else { terrain.stored_plane(o.x, o.y, o.plane) };
         let height = terrain.stored_height(x, y, plane).unwrap_or(0.);
         let at = [x * TILE, y * TILE, f64::from(height)];
@@ -551,11 +646,93 @@ impl Picture {
         }
     }
 
+    /// Sets apart the scenery between the camera and the player. Only for a camera that turns around them:
+    /// the game's own shows what the game did.
+    pub fn fade(&mut self, eye: &Eye, assets: &mut Assets) {
+        let focus = self.focus;
+        for i in self.scenery.clone().rev() {
+            if hides(&self.things[i], focus, eye, assets) {
+                self.faded.push(self.things.swap_remove(i));
+            }
+        }
+        for i in (0..self.under.len()).rev() {
+            if hides(&self.under[i], focus, eye, assets) {
+                self.faded.push(self.under.swap_remove(i));
+            }
+        }
+    }
+
     /// The textures it needs, as one more than each's number.
     pub fn textures(&self) -> std::collections::HashSet<u32> {
-        let all = [&self.floor, &self.under, &self.people, &self.things].into_iter().flatten();
+        let all = [&self.floor, &self.under, &self.people, &self.things, &self.faded].into_iter().flatten();
         all.flat_map(|p| p.mesh.solid.iter().chain(&p.mesh.clear).step_by(3)).map(|v| v.texture).filter(|t| *t > 0).collect()
     }
+}
+
+fn length(v: [f32; 3]) -> f32 {
+    v.iter().map(|v| v * v).sum::<f32>().sqrt()
+}
+
+fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
+    a.iter().zip(b).map(|(a, b)| a * b).sum()
+}
+
+fn cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+}
+
+fn less(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    std::array::from_fn(|i| a[i] - b[i])
+}
+
+/// Whether a piece of scenery is in front of at least two of three points up the player's middle.
+fn hides(p: &Placed, focus: [f64; 3], eye: &Eye, assets: &mut Assets) -> bool {
+    /// Their heights, from the point the camera turns around.
+    const POINTS: [f32; 3] = [-45., 10., 65.];
+    let at: [f32; 3] = std::array::from_fn(|i| (p.at[i] - focus[i]) as f32);
+    let from = less(eye.at(), at);
+    let mut seen = 0;
+    for z in POINTS {
+        let way = less(less([0., 0., z], at), from);
+        // the nearest the line comes to the middle of the mesh
+        let t = (-dot(from, way) / dot(way, way)).clamp(0., 1.);
+        if length(std::array::from_fn(|i| from[i] + way[i] * t)) > p.mesh.reach {
+            continue;
+        }
+        let all = p.mesh.solid.as_chunks::<3>().0.iter().chain(p.mesh.clear.as_chunks::<3>().0);
+        for tri in all.filter(|t| t[0].colour[3] >= 128) {
+            let (a, b) = (less(tri[1].at, tri[0].at), less(tri[2].at, tri[0].at));
+            // only from its front
+            let p = cross(way, b);
+            let det = dot(a, p);
+            if det <= 1e-3 {
+                continue;
+            }
+            let to = less(from, tri[0].at);
+            let q = cross(to, a);
+            let (u, v, t) = (dot(to, p) / det, dot(way, q) / det, dot(b, q) / det);
+            if u < 0. || v < 0. || u + v > 1. || t <= 0. || t >= 0.98 {
+                continue;
+            }
+            // leaves have holes
+            let uv = |i: usize| tri[0].uv[i] * (1. - u - v) + tri[1].uv[i] * u + tri[2].uv[i] * v;
+            if tri[0].texture > 0
+                && let Got::Here(tex) = assets.texture(tri[0].texture as i32 - 1)
+                && tex.clear(uv(0), uv(1))
+            {
+                continue;
+            }
+            seen += 1;
+            break;
+        }
+    }
+    seen >= 2
+}
+
+/// Which square a piece of scenery is in, and the plane it's shown with.
+fn square(scene: &Scene, o: &Object) -> (i32, i32, i32) {
+    let plane = if under_bridge(scene, o) { 0 } else { o.plane };
+    (plane, o.x.div_euclid(SQUARE), o.y.div_euclid(SQUARE))
 }
 
 /// Scenery the game keeps on the top plane while it's really below a bridge.
@@ -566,7 +743,7 @@ fn under_bridge(scene: &Scene, o: &Object) -> bool {
 fn new_mesh(still: bool) -> Mesh {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
-    Mesh { id, still, solid: vec![], clear: vec![], order: vec![] }
+    Mesh { id, still, solid: vec![], clear: vec![], order: vec![], reach: 0. }
 }
 
 /// Lightness of a textured face as a grey to multiply its texture by.
@@ -631,6 +808,8 @@ fn build(thing: &Thing, posed: &anim::Posed, still: bool, lift: f32, ground: imp
         }
     }
     mesh.order.extend(clear_order);
+    let all = mesh.solid.iter().chain(&mesh.clear);
+    mesh.reach = all.map(|v| length(v.at)).fold(0., f32::max);
     mesh
 }
 
@@ -657,6 +836,12 @@ impl Eye {
             cos_pitch: cos_pitch as f32,
             distance: c.distance as f32,
         }
+    }
+
+    /// Where it is, from what it turns around.
+    pub fn at(&self) -> [f32; 3] {
+        let back = self.distance * self.cos_pitch;
+        [back * self.sin_yaw, -back * self.cos_yaw, self.distance * self.sin_pitch]
     }
 
     /// How far a point, from the focus, is to the right, up, and away.
@@ -709,6 +894,30 @@ mod tests {
         // a held thing in front of the body comes after it, and one behind before
         assert_eq!(painter(&[1, 10], &[5., 9.]), [1, 0]);
         assert_eq!(painter(&[1, 10], &[5., 2.]), [0, 1]);
+    }
+
+    #[test]
+    fn a_wall_in_front_of_the_player_fades() {
+        use super::super::cache::{Cache, tests::Fake};
+        let mut assets = Assets::new(Cache::new(Fake::default()));
+        // a wall facing south, a tile south of the player or north of them
+        let wall = |north: f64| {
+            let mut m = new_mesh(true);
+            let c = |x: f32, z: f32| Vertex { at: [x, 0., z], colour: [255; 4], ..Vertex::default() };
+            m.solid = vec![c(-64., 0.), c(64., 0.), c(64., 250.), c(-64., 0.), c(64., 250.), c(-64., 250.)];
+            m.reach = 260.;
+            Placed { mesh: Arc::new(m), at: [1000., 1000. + north, 0.], yaw: 0, pitch: 0 }
+        };
+        let mut from = |yaw: f64| {
+            let things = vec![wall(-64.), wall(64.), wall(-64.)];
+            let mut p = Picture { focus: [1000., 1000., 90.], things, scenery: 0..2, ..Picture::default() };
+            p.fade(&Eye::new(&Camera { yaw, pitch: 200., distance: 1500. }), &mut assets);
+            (p.faded.iter().map(|f| f.at[1]).collect::<Vec<_>>(), p.things.len())
+        };
+        assert_eq!(from(0.), (vec![936.], 2), "only scenery, only in front");
+        assert_eq!(from(1024.), (vec![], 3), "from the back it isn't drawn at all");
+        let eye = Eye::new(&Camera { yaw: 700., pitch: 300., distance: 1000. });
+        assert!(eye.see(eye.at()).iter().all(|v| v.abs() < 1e-2), "{:?}", eye.see(eye.at()));
     }
 
     #[test]

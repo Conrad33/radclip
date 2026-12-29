@@ -1,6 +1,7 @@
 //! What a recording holds, and where everything in it is at a moment.
 
 use super::ground::Terrain;
+use super::old::Cells;
 use std::collections::HashMap;
 use std::f64::consts::{PI, TAU};
 
@@ -88,6 +89,8 @@ pub struct Look {
 pub struct Scene {
     pub start: f64,
     pub terrain: Terrain,
+    /// the ground of older recordings
+    pub cells: Cells,
     pub actors: Vec<Actor>,
     pub names: HashMap<String, usize>,
     pub objects: Vec<Vec<Object>>,
@@ -234,6 +237,7 @@ impl Scene {
         Self {
             start,
             terrain,
+            cells: Cells::new(),
             actors: vec![],
             names: HashMap::new(),
             objects: vec![],
@@ -455,7 +459,7 @@ impl super::ground::Tiles for Deck {
         self.heights[plane as usize].insert((x, y), -height);
     }
 
-    fn bridge(&mut self, _: i32, _: i32) {}
+    fn bridge(&mut self, _: i32, _: i32, _: bool) {}
 }
 
 /// Where a boat is, to put what's on it in the world.

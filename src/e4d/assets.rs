@@ -2,9 +2,10 @@
 
 use super::anim::{Library, Moves};
 use super::bytes::{Bad, Bytes, Res, check};
-use super::cache::{CONFIG, Cache, FONTS, Got, MODELS, SOUNDS, SPRITES, TEXTURES, here};
-use super::defs::{self, BarDef, FigureDef, HitDef, ItemDef, KitDef, ObjectDef, Sequence};
+use super::cache::{CONFIG, Cache, FONTS, Got, MAPS, MODELS, SOUNDS, SPRITES, TEXTURES, here};
+use super::defs::{self, BarDef, FigureDef, FloorDef, HitDef, ItemDef, KitDef, ObjectDef, Sequence};
 use super::flat::{self, Font, Sprite};
+use super::maps::{self, Map};
 use super::model::{Lit, Model};
 use super::recording::{Look, Object};
 use super::{synth, vorbis};
@@ -118,6 +119,14 @@ pub struct Texture {
     pub flow: [f32; 2],
 }
 
+impl Texture {
+    /// Whether there's nothing at a point, in parts of its side.
+    pub fn clear(&self, u: f32, v: f32) -> bool {
+        let at = |c: f32| (c.rem_euclid(1.) * SIDE as f32) as usize % SIDE;
+        self.pixels[at(v) * SIDE + at(u)][3] == 0
+    }
+}
+
 pub const SIDE: usize = 128;
 
 pub struct Assets {
@@ -134,6 +143,9 @@ pub struct Assets {
     bars: Kept<i32, BarDef>,
     sprites: Kept<i32, Vec<Arc<Sprite>>>,
     fonts: Kept<i32, Font>,
+    unders: Kept<i32, FloorDef>,
+    overs: Kept<i32, FloorDef>,
+    maps: Kept<u32, Map>,
     library: Library,
     /// sound effects, ready to be mixed
     sounds: Kept<i32, Vec<f32>>,
@@ -168,6 +180,9 @@ impl Assets {
             bars: Kept::default(),
             sprites: Kept::default(),
             fonts: Kept::default(),
+            unders: Kept::default(),
+            overs: Kept::default(),
+            maps: Kept::default(),
             library: Library::default(),
             sounds: Kept::default(),
             setups: HashMap::new(),
@@ -183,6 +198,9 @@ impl Assets {
 
     definition!(hitsplat, hitsplats, defs::HITSPLAT, defs::hitsplat, HitDef);
     definition!(bar, bars, defs::BAR, defs::bar, BarDef);
+
+    definition!(under, unders, defs::UNDERLAY, defs::underlay, FloorDef);
+    definition!(over, overs, defs::OVERLAY, defs::overlay, FloorDef);
 
     pub fn moves(&mut self, id: i32, s: &Sequence) -> Got<Moves> {
         self.library.moves(&self.cache, id as u32, s)
@@ -337,6 +355,14 @@ impl Assets {
             Got::from(first.ok_or(Bad("no picture")).and_then(picture).map(|pixels| Texture { pixels, flow }))
         });
         self.textures.keep(id, got)
+    }
+
+    pub fn map(&mut self, number: u32) -> Got<Arc<Map>> {
+        if let Some(m) = self.maps.get(&number) {
+            return m;
+        }
+        let got = self.cache.group(MAPS, number).then(|g| Got::from(maps::files(|n| g.file(n)).and_then(|(t, o)| Map::read(number, t, o))));
+        self.maps.keep(number, got)
     }
 
     /// All of a sprite's pictures.

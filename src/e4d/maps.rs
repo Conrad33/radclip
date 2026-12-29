@@ -1,0 +1,217 @@
+//! The game's own maps, for scenery that recordings leave out: what's under a bridge, and what's upstairs
+//! but still shown from below. Follows 3D Recorder's SceneryLayers.java (see THIRD-PARTY-NOTICES.txt).
+
+use super::bytes::{Bad, Bytes, Res, check};
+use super::recording::{Object, Scene};
+use std::collections::HashSet;
+
+/// Tiles along a side of a map.
+const SIDE: i32 = 64;
+const PLANE: usize = (SIDE * SIDE) as usize;
+/// A tile with this setting is shown whichever plane the player is on.
+const SHOWN: i32 = 8;
+const MOST: usize = 65_536;
+/// How much of what's recorded has to be on the map for it to be of the same build of the game.
+const SAME: f64 = 0.9;
+
+/// A map: 64 by 64 tiles, on four planes.
+pub struct Map {
+    shown: Vec<bool>,
+    things: Vec<Object>,
+}
+
+/// The number of the map a tile is on, if there can be one.
+pub fn number(x: i32, y: i32) -> Option<u32> {
+    let fits = |v: i32| (0..256 * SIDE).contains(&v);
+    (fits(x) && fits(y)).then_some(((x / SIDE) << 8 | (y / SIDE)) as u32)
+}
+
+fn within(plane: i32, x: i32, y: i32) -> usize {
+    plane as usize * PLANE + ((x & (SIDE - 1)) * SIDE + (y & (SIDE - 1))) as usize
+}
+
+impl Map {
+    /// Reads a map from its two files: the settings of its tiles, and what's on them.
+    pub fn read(number: u32, tiles: &[u8], things: &[u8]) -> Res<Self> {
+        let corner = ((number >> 8) as i32 * SIDE, (number & 255) as i32 * SIDE);
+        Ok(Self { shown: shown(tiles)?, things: scenery(things, corner)? })
+    }
+
+    pub fn shown(&self, plane: i32, x: i32, y: i32) -> bool {
+        (0..4).contains(&plane) && self.shown[within(plane, x, y)]
+    }
+
+    /// Whether a scene is of the same build as this map: nearly all it started with on the ground is here.
+    pub fn fits(&self, number: u32, scene: &Scene) -> bool {
+        let place = |o: &Object| [o.x, o.y, o.plane, o.kind, o.orientation];
+        let here: HashSet<[i32; 5]> = self.things.iter().map(place).collect();
+        let (mut all, mut same) = (0u32, 0u32);
+        for o in scene.objects.iter().filter_map(|t| t.first()) {
+            if o.present && o.plane == 0 && o.t <= scene.start && self::number(o.x, o.y) == Some(number) {
+                all += 1;
+                same += u32::from(here.contains(&place(o)));
+            }
+        }
+        all >= 10 && f64::from(same) >= f64::from(all) * SAME
+    }
+
+    /// What's under bridges, where a scene lacks it, as the game keeps it while it's loaded.
+    pub fn under_bridges(&self, scene: &Scene) -> Vec<Object> {
+        let lacks = |o: &&Object| o.plane == 0 && scene.terrain.lacks_under(o.x, o.y);
+        let found = self.things.iter().filter(lacks);
+        found.map(|o| Object { t: scene.start, animated: scene.start, plane: 3, ..o.clone() }).collect()
+    }
+}
+
+/// Which tiles are shown from below.
+fn shown(data: &[u8]) -> Res<Vec<bool>> {
+    let mut b = Bytes::new(data);
+    let mut out = vec![false; 4 * PLANE];
+    for tile in &mut out {
+        loop {
+            match b.u16()? {
+                0 => break,
+                1 => {
+                    b.skip(1)?;
+                    break;
+                }
+                2..=49 => b.skip(2)?,
+                n @ 50..=81 => *tile = (n - 49) & SHOWN != 0,
+                _ => {}
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Scenery, by what it is and then by where it is, each as the difference from the one before.
+fn scenery(data: &[u8], corner: (i32, i32)) -> Res<Vec<Object>> {
+    let mut b = Bytes::new(data);
+    let (mut out, mut id) = (vec![], -1i32);
+    loop {
+        let mut step = b.unsigned_smart()?;
+        if step == 0 {
+            check(b.left() == 0, "more after a map's scenery").map(|()| out.shrink_to_fit())?;
+            return Ok(out);
+        }
+        while step == 32_767 {
+            id += step;
+            step = b.unsigned_smart()?;
+        }
+        id += step;
+        check(id <= 1_000_000, "a number of scenery")?;
+        let mut at = 0;
+        loop {
+            let step = b.unsigned_smart()?;
+            if step == 0 {
+                break;
+            }
+            at += step - 1;
+            let look = b.u8()?;
+            let (plane, kind) = (at >> 12, look >> 2);
+            check(plane < 4 && kind <= 22 && out.len() < MOST, "a map's scenery")?;
+            let layer = match kind {
+                0..=3 => 1,
+                4..=8 => 3,
+                22 => 2,
+                _ => 0,
+            };
+            let (x, y) = (corner.0 + (at >> 6 & 63), corner.1 + (at & 63));
+            out.push(Object { t: 0., animated: 0., x, y, plane, id, kind, orientation: look & 3, layer, animation: -1, present: true });
+        }
+    }
+}
+
+/// The two files of a map, by their numbers.
+pub fn files<'a>(file: impl Fn(u32) -> Option<&'a [u8]>) -> Res<(&'a [u8], &'a [u8])> {
+    file(0).zip(file(1)).ok_or(Bad("a map"))
+}
+
+#[cfg(test)]
+pub mod tests {
+    use super::*;
+
+    /// A map's settings, with one tile shown from below.
+    pub fn tiles(plane: i32, x: i32, y: i32) -> Vec<u8> {
+        let mut out = vec![];
+        for i in 0..4 * PLANE {
+            if i == within(plane, x, y) {
+                out.extend([0, 49 + 8]);
+            }
+            out.extend([0, 0]);
+        }
+        out
+    }
+
+    const NUMBER: u32 = 50 * 256 + 51;
+
+    #[test]
+    fn maps_say_what_is_where() {
+        // 300 at 1, 2 upstairs turned once, and 301 twice
+        let things = [0x81, 45, 0x90, 67, 10 << 2 | 1, 0, 1, 1, 0, 2, 22 << 2, 0, 0];
+        let m = Map::read(NUMBER, &tiles(1, 5, 6), &things).unwrap();
+        let seen: Vec<_> = m.things.iter().map(|o| (o.id, o.x, o.y, o.plane, o.kind, o.orientation)).collect();
+        assert_eq!(seen, [(300, 3201, 3266, 1, 10, 1), (301, 3200, 3264, 0, 0, 0), (301, 3200, 3265, 0, 22, 0)]);
+        assert!(m.shown(1, 5, 6) && !m.shown(0, 5, 6) && !m.shown(1, 6, 5) && !m.shown(4, 5, 6));
+        for i in 0..things.len() {
+            assert!(scenery(&things[..i], (0, 0)).is_err());
+        }
+        assert!(shown(&[0; 9]).is_err());
+        assert_eq!((number(3201, 3266), number(-1, 5), number(20_000, 5)), (Some(NUMBER), None, None));
+    }
+
+    #[test]
+    fn what_a_recording_lacks_comes_from_a_map_of_its_build() {
+        use super::super::cache::tests::{Fake, later};
+        use super::super::{assets::Assets, cache, read, scene::Stage};
+        use serde_json::json;
+        // ten pieces of scenery in a row, then one under a bridge at 3220, 3280, all of the same kind
+        let mut things = vec![11];
+        for i in 0..10u16 {
+            things.extend([if i == 0 { 1 } else { 65 }, 10 << 2]);
+        }
+        let under = (20 * 64 + 16 - 9 * 64 + 1) | 0x8000u16;
+        things.extend(under.to_be_bytes());
+        things.extend([10 << 2, 0, 0]);
+        let number = 50 * 256 + 51;
+        let mut fake = Fake::default();
+        // settings for the tile above at 3202, 3264
+        fake.add(cache::MAPS, &[(number, &[&tiles(1, 2, 0), &things])]);
+        let recorded = |id: i32, missing: bool| {
+            let o = |i: i32, plane: i32| json!({"x": 3200 + i, "y": 3264, "plane": plane, "id": id, "type": 10, "orientation": 0});
+            let mut all: Vec<_> = (0..10).map(|i| o(i, 0)).collect();
+            all.extend([o(2, 1), o(3, 1)]);
+            let row = |kind: &str, p| json!({"type": kind, "elapsed_s": 0., "payload": p});
+            let ground = |plane: i32| {
+                let mut p = json!({"base_x": 3200, "base_y": 3264, "plane": plane, "x": 0});
+                p["tiles"] = json!(vec![vec![0; 104]; 21]);
+                p["heights"] = json!(vec![vec![0; 105]; 22]);
+                if plane == 1 {
+                    p["bridges"] = json!([20, 16]);
+                    p["bridge_objects"] = json!(!missing);
+                }
+                row("osrs.ground", p)
+            };
+            let rows = [
+                row("osrs.region", json!({"base_x": 3200, "base_y": 3264})),
+                ground(0),
+                ground(1),
+                row("osrs.object", json!({"objects": all})),
+            ];
+            let text = String::from_utf8(read::tests::file(1, &rows)).unwrap().replace("\"world_y\":3200", "\"world_y\":3270");
+            read::recording(text.as_bytes(), || true).unwrap()
+        };
+        let found = |rec| {
+            let mut c = cache::Cache::new(fake.clone());
+            c.wait = later();
+            let mut s = Stage::new(std::sync::Arc::new(rec), Assets::new(c));
+            s.at(0.5);
+            s.added()
+        };
+        assert_eq!(found(recorded(10, true)), (vec![[10, 3220, 3280, 3]], vec![[3202, 3264, 1]]));
+        assert_eq!(found(recorded(10, false)), (vec![], vec![[3202, 3264, 1]]), "it has what's under the bridge");
+        let mut moved = recorded(10, true);
+        moved.scenes[0].objects.iter_mut().take(5).for_each(|t| t[0].y += 1);
+        assert_eq!(found(moved), (vec![], vec![]), "a map of another build isn't used");
+    }
+}
