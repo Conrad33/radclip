@@ -191,10 +191,10 @@ impl Player {
             self.painter = Some(Painter::new(up.gpu.clone()).map_err(gone)?);
         }
         let Some(painter) = &mut self.painter else { return Err(String::new()) };
-        self.stage.show = self.view.show;
+        (self.stage.show, self.stage.size) = (self.view.show, size);
         let mut picture = self.stage.at(t);
         self.orbit = picture.orbit();
-        let eye = self.stage.eye(&mut picture, t, &self.view.camera, self.view.recorded, size);
+        let eye = self.stage.eye(&mut picture, t, &self.view.camera, self.view.recorded);
         let mut partial = false;
         let frame = up.drawn(size, t, dur, |to| {
             partial = painter.draw(&picture, &eye, &mut self.stage.assets, to, size)?;

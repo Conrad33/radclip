@@ -35,7 +35,19 @@ pub fn made_sprite(w: i32, h: i32, dots: Vec<[u8; 4]>) -> Sprite {
     Sprite { id: next_id(), size: (w, h), left: 0, top: 0, w: w as usize, h: h as usize, dots }
 }
 
+/// Sprites with a number from here on change from one picture to the next.
+const CHANGING: u64 = 1 << 63;
+
+/// A picture made here that's another each time, for the only one of its kind and size on the screen.
+pub fn changing_sprite(kind: bool, w: i32, h: i32, dots: Vec<[u8; 4]>) -> Sprite {
+    Sprite { id: CHANGING | u64::from(kind) << 48 | (w as u64) << 24 | h as u64, ..made_sprite(w, h, dots) }
+}
+
 impl Sprite {
+    pub fn changes(&self) -> bool {
+        self.id >= CHANGING
+    }
+
     pub fn mirrored(&self, across: bool, down: bool) -> Self {
         let turned = |v: usize, n: usize, yes: bool| if yes { n - 1 - v } else { v };
         let from = |i: usize| turned(i / self.w, self.h, down) * self.w + turned(i % self.w, self.w, across);

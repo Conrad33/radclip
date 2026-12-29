@@ -615,7 +615,7 @@ fn a_recording_starts_from_the_games_own_camera() {
 
 #[test]
 fn a_recordings_interface_can_be_hidden() {
-    let click = serde_json::json!({"at": [100, 100], "canvas": [765, 503]});
+    let click = serde_json::json!({"action": "walk", "at": [100, 100], "canvas": [765, 503]});
     let rows = [
         serde_json::json!({"type": "osrs.click", "elapsed_s": 0.1, "payload": click}),
         serde_json::json!({"type": "osrs.chatbox", "elapsed_s": 0.1, "payload": {"kind": "game", "text": "Hello"}}),

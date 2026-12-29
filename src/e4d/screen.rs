@@ -1,18 +1,20 @@
 //! The game's interface where it was recorded: its windows with what's in them, the chat, and clicks.
-//! What isn't in a recording is left out: the minimap, the chat's own frame, and models other than items.
+//! Recordings only say where the minimap (`minimap.rs`) and the chat are, so how those look is known here.
+//! What isn't in a recording is left out, such as models other than items.
 //!
 //! Follows 3D Recorder's ReplayWidgets.java and ReplayScreen.java, and how things are drawn
 //! embertide-blender's InterfacePainter.ts (see THIRD-PARTY-NOTICES.txt).
 
 use super::assets::Assets;
-use super::cache::Got;
-use super::flat::{Piece, Sprite, made_sprite};
+use super::cache::{Got, here};
+use super::flat::{Piece, Sprite};
 use super::json::{Json, array, flag, text, unsigned};
+use super::layout::moved;
 use super::read::plain;
 use super::recording::last_by;
 use super::signs::BOLD_FONT;
 use std::collections::{BTreeMap, HashMap};
-use std::sync::{Arc, LazyLock};
+use std::sync::Arc;
 
 const MAX_ROWS: usize = 25_000;
 const MAX_UPDATES: usize = 150_000;
@@ -32,11 +34,30 @@ const FIXED_VIEW: [i32; 4] = [4, 4, 512, 334];
 /// The window with the chat: recordings only say where it is, and list its lines apart.
 const CHAT: i32 = 162;
 const CHAT_FONT: i32 = 495;
-const CHAT_LINES: usize = 8;
 const CHAT_LINE: i32 = 14;
-const COUNT_FONT: i32 = 494;
-/// Holes for the minimap and the compass, which aren't recorded.
-const HOLES: [i32; 4] = [1178, 1179, 1183, 1184];
+const SMALL_FONT: i32 = 494;
+/// Its background, the bar along its bottom, and that bar's buttons with where they start.
+const CHAT_BACK: i32 = 1017;
+const CHAT_BAR: (i32, i32) = (1018, 23);
+const CHAT_TAB: (i32, i32) = (3051, 56);
+const CHAT_REPORT: (i32, i32) = (3057, 79);
+const CHAT_TABS: [(i32, &str); 7] = [
+    (3, "All"),
+    (65, "Game<br> "),
+    (127, "Public<br> "),
+    (189, "Private<br> "),
+    (251, "Channel<br> "),
+    (313, "Clan<br> "),
+    (375, "Trade<br> "),
+];
+/// The sprites that are holes for the minimap and the compass.
+const MAP_HOLES: [i32; 2] = [1178, 1183];
+const COMPASS_HOLES: [i32; 2] = [1179, 1184];
+/// The crosses clicks in the world leave: four pictures for walking, and four for the rest.
+const CROSSES: i32 = 299;
+const CROSS_TIME: f64 = 0.1;
+/// How many dots a tile takes on the minimap, if a recording doesn't say.
+const MAP_ZOOM: f64 = 4.;
 
 /// The kinds of parts a window has.
 const LAYER: i32 = 0;
@@ -69,11 +90,57 @@ pub struct Canvas {
     inner: bool,
 }
 
-#[cfg(test)]
+/// The game's window on a picture.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Fit {
+    /// the window, larger than it was if there's room beside or below it
+    pub canvas: Canvas,
+    /// how high the world's part of it was, which is what the game's zoom is for
+    pub high: i32,
+    /// how large its dots are, and where its corner is
+    pub scale: f32,
+    pub at: [f32; 2],
+}
+
 impl Canvas {
-    pub fn with(self, [w, h]: [i32; 2], view: [i32; 4]) -> Self {
-        Self { w, h, view, ..self }
+    /// The window as large as fits on a picture. One that can change size takes all of the picture, as if
+    /// it had been that shape, and one that can't is in the middle.
+    fn fit(self, (w, h): (u32, u32), grows: bool) -> Fit {
+        let (w, h, cw, ch) = (w as f32, h as f32, self.w as f32, self.h as f32);
+        let scale = (w / cw).min(h / ch);
+        let (canvas, at) = if grows {
+            let long = |v: f32, least: i32| ((v / scale + 0.01) as i32).clamp(least, MAX_SIDE);
+            let (w, h) = (long(w, self.w), long(h, self.h));
+            (Self { w, h, view: [0, 0, w, h], ..self }, [0.; 2])
+        } else {
+            (self, [((w - cw * scale) / 2.).round(), ((h - ch * scale) / 2.).round()])
+        };
+        Fit { canvas, high: self.view[3], scale, at }
     }
+
+    /// The middle of the world's part.
+    fn middle(&self) -> [f64; 2] {
+        let [x, y, w, h] = self.view.map(f64::from);
+        [x + w / 2., y + h / 2.]
+    }
+}
+
+/// A hole in the interface that something shows through.
+pub struct Hole {
+    /// the compass rather than the minimap
+    pub compass: bool,
+    /// its sprite, and which piece it's under
+    pub piece: Piece,
+    pub under: usize,
+}
+
+/// The interface as it's drawn.
+#[derive(Default)]
+pub struct Drawn {
+    pub pieces: Vec<Piece>,
+    pub holes: Vec<Hole>,
+    /// something isn't here yet
+    pub later: bool,
 }
 
 /// A part of a window.
@@ -182,13 +249,19 @@ impl Part {
         }
     }
 
+    /// Whether it's a hole, and if so for the compass rather than the minimap.
+    fn hole(&self) -> Option<bool> {
+        let compass = COMPASS_HOLES.contains(&self.sprite);
+        (self.kind == GRAPHIC && self.item[0] < 0 && (compass || MAP_HOLES.contains(&self.sprite))).then_some(compass)
+    }
+
     fn shows(&self) -> bool {
         !self.hidden
             && self.transparency < 255
             && match self.kind {
                 RECTANGLE | LINE => true,
                 TEXT | TOOLTIP => !self.text.is_empty(),
-                GRAPHIC => self.item[0] >= 0 || self.sprite >= 0 && !HOLES.contains(&self.sprite),
+                GRAPHIC => self.item[0] >= 0 || self.sprite >= 0 && self.hole().is_none(),
                 MODEL => self.item[0] >= 0,
                 _ => false,
             }
@@ -213,6 +286,26 @@ struct Window {
 
 type Slots = Vec<(i32, i32)>;
 
+/// A click the game leaves a cross at.
+#[derive(Debug)]
+struct Click {
+    at: [i32; 2],
+    canvas: Canvas,
+    walk: bool,
+}
+
+/// Whether the game leaves a cross where something was clicked, and if so whether it's the one for walking.
+/// It leaves none for what's in its windows.
+fn cross(action: &str) -> Option<bool> {
+    const WORLD: [&str; 4] = ["game_object", "npc", "player", "ground_item"];
+    let used_on = |a: &str| WORLD.contains(&a);
+    let world = action.strip_suffix("_option").is_some_and(|a| WORLD.iter().any(|w| a.starts_with(w)))
+        || action.strip_prefix("item_use_on_").is_some_and(used_on)
+        || action.strip_prefix("widget_target_on_").is_some_and(used_on)
+        || ["examine_object", "examine_npc", "examine_item_ground"].contains(&action);
+    (world || action == "walk").then_some(!world)
+}
+
 /// All of the interface in a recording.
 #[derive(Debug, Default)]
 pub struct Screen {
@@ -224,7 +317,8 @@ pub struct Screen {
     tabs: Track<Option<i32>>,
     chat: Track<String>,
     chat_in: Track<Option<i32>>,
-    clicks: Track<([i32; 2], Canvas)>,
+    clicks: Track<Click>,
+    zooms: Track<f64>,
     /// when any of it changed
     changes: Vec<f64>,
     /// the size of the world's part of the window, by the camera
@@ -281,11 +375,12 @@ impl Screen {
                 let at = array(p, "at");
                 let place = |i: usize| unsigned(at.get(i), MAX_SIDE);
                 let canvas = self.canvas_of(p).or(now(&self.canvases, t).copied()).unwrap_or(self.usual());
-                if let (Some(x), Some(y), true) = (place(0), place(1), self.clicks.len() < MAX_CLICKS)
+                if let (Some(x), Some(y), Some(walk)) = (place(0), place(1), cross(text(p, "action", "")))
                     && x < canvas.w
                     && y < canvas.h
+                    && self.clicks.len() < MAX_CLICKS
                 {
-                    self.clicks.push((t, ([x, y], canvas)));
+                    self.clicks.push((t, Click { at: [x, y], canvas, walk }));
                 }
                 return;
             }
@@ -295,14 +390,20 @@ impl Screen {
                 let Some(s) = slots(p, key, n).filter(|_| track.len() < 12_000) else { return };
                 track.push((t, s));
             }
-            "osrs.interface" => self.tabs.push((t, (!flag(p, "closed")).then(|| unsigned(p.get("panel"), 255).unwrap_or(-1)))),
+            "osrs.interface" => {
+                self.tabs.push((t, (!flag(p, "closed")).then(|| unsigned(p.get("panel"), 255).unwrap_or(-1))));
+                let zoom = p.get("minimap_zoom").and_then(Json::as_f64).filter(|z| (1. ..=16.).contains(z));
+                self.zooms.extend(zoom.map(|z| (t, z)));
+            }
             "osrs.chatbox" => {
                 let (name, words) = (text(p, "name", ""), text(p, "text", ""));
                 if self.chat.len() >= MAX_LINES || words.is_empty() || words.len() > 2000 {
                     return;
                 }
                 // what someone says in a window can start with their name
-                let words = plain(&words.replacen('|', ": ", usize::from(name.is_empty())));
+                let words = words.replacen('|', ": ", usize::from(name.is_empty()));
+                // the game has what players say in blue
+                let words = if text(p, "kind", "") == "own" { format!("<col=0000ff>{words}") } else { words };
                 self.chat.push((t, if name.is_empty() { words } else { format!("{}: {words}", plain(name)) }));
             }
             "osrs.widgets" if p.get("canvas").is_some() => {
@@ -393,56 +494,65 @@ impl Screen {
         last_by(&self.changes, t, |c| *c).filter(|_| !matches!(now(&self.tabs, t), Some(None)))
     }
 
-    /// Rings around where clicks were, for a moment after each.
-    pub fn rings(&self, t: f64) -> Vec<Piece> {
-        /// Rings from the smallest to the largest, black with a yellow line in it, and a dot in the middle.
-        static RINGS: LazyLock<Vec<Arc<Sprite>>> = LazyLock::new(|| (5..=11).map(ring).collect());
-        const SHOWN: f64 = 0.4;
-        let to = self.canvas(t);
-        let last = last_by(&self.clicks, t, |c| c.0).map_or(0, |i| i + 1);
-        let new = self.clicks[..last].iter().rev().take(8).take_while(|c| t < c.0 + SHOWN);
-        new.map(|(at, ([x, y], from))| {
-            let s = &RINGS[(((t - at) * 16.) as usize).min(RINGS.len() - 1)];
-            // the window may have been resized since
-            let (x, y) = (x * to.w / from.w, y * to.h / from.h);
-            Piece::new(s, x - s.size.0 / 2, y - s.size.1 / 2)
-        })
-        .collect()
+    /// How many dots a tile takes on the minimap.
+    pub fn map_zoom(&self, t: f64) -> f64 {
+        now(&self.zooms, t).copied().unwrap_or(MAP_ZOOM)
     }
 
-    /// Everything but the clicks, in the window's own dots, and whether something isn't here yet.
-    pub fn pieces(&self, assets: &mut Assets, t: f64) -> (Vec<Piece>, bool) {
-        let canvas = self.canvas(t);
-        let clip = [0, 0, canvas.w, canvas.h];
-        let mut d = Drawing { screen: self, assets, t, inner: canvas.inner, inside: HashMap::new(), out: vec![], later: false };
+    /// The game's window at a time, on a picture of a size.
+    pub fn fit(&self, t: f64, size: (u32, u32)) -> Fit {
+        let c = self.canvas(t);
+        c.fit(size, c.view == [0, 0, c.w, c.h] && (c.inner || !self.windowed))
+    }
+
+    /// The cross where the last click in the world was, for a moment after it.
+    pub fn cross(&self, assets: &mut Assets, t: f64, to: &Fit) -> Got<Option<Piece>> {
+        let Some((at, click)) = last_by(&self.clicks, t, |c| c.0).map(|i| &self.clicks[i]) else { return Got::Here(None) };
+        // a little more, as times in recordings are rounded
+        let picture = ((t - at) / CROSS_TIME + 1e-6) as usize;
+        if picture > 3 {
+            return Got::Here(None);
+        }
+        let all = here!(assets.sprites(CROSSES));
+        let Some(s) = all.get(picture + if click.walk { 0 } else { 4 }) else { return Got::Never };
+        // what was clicked is as far from the middle of the world's part as it was then
+        let (from, middle) = (click.canvas.middle(), to.canvas.middle());
+        let by = f64::from(to.high) / f64::from(click.canvas.view[3]);
+        let place = |i: usize| (middle[i] + (f64::from(click.at[i]) - from[i]) * by).round() as i32;
+        Got::Here(Some(Piece::new(s, place(0) - s.size.0 / 2, place(1) - s.size.1 / 2)))
+    }
+
+    /// Everything but the clicks, in the window's own dots.
+    pub fn draw(&self, assets: &mut Assets, t: f64, to: &Canvas) -> Drawn {
+        let was = self.canvas(t);
+        let all = Room { at: [0; 2], clip: [0, 0, to.w, to.h], was: [was.w, was.h], is: [to.w, to.h] };
+        let mut d = Drawing { screen: self, assets, t, inner: was.inner, inside: HashMap::new(), out: vec![], holes: vec![], later: false };
         for w in self.windows.values().filter_map(|w| now(w, t)?.as_ref()) {
             d.inside.entry(w.parent).or_default().push(w);
         }
         if self.windowed(t) {
-            d.windows(-1, [0, 0], clip, 0);
+            d.windows(-1, all, 0);
         } else {
-            d.side(canvas);
-            // where the chat is in most layouts
-            d.chat([0, canvas.h - 165, 519, 142], clip);
+            d.side(*to);
+            if last_by(&self.chat, t, |l| l.0).is_some() {
+                // where the chat is in most layouts
+                d.chat([0, to.h - 165, 519, 165], all.clip);
+            }
         }
-        (d.out, d.later)
+        Drawn { pieces: d.out, holes: d.holes, later: d.later }
     }
 }
 
-fn ring(radius: i32) -> Arc<Sprite> {
-    let side = 28;
-    let dot = |i: i32| {
-        let far = f64::from(i % side - 14).hypot(f64::from(i / side - 14));
-        let off = (far - f64::from(radius)).abs();
-        if off <= 1. || far <= 2. {
-            [255, 200, 65, 255]
-        } else if off <= 2. {
-            [0, 0, 0, 255]
-        } else {
-            [0; 4]
-        }
-    };
-    Arc::new(made_sprite(side, side, (0..side * side).map(dot).collect()))
+/// What a part or a window is in.
+#[derive(Clone, Copy)]
+struct Room {
+    /// where what's in it is placed from
+    at: [i32; 2],
+    /// what shows of it: left, top, right and bottom
+    clip: [i32; 4],
+    /// its width and height, in the recording and now
+    was: [i32; 2],
+    is: [i32; 2],
 }
 
 fn meet(a: [i32; 4], b: [i32; 4]) -> Option<[i32; 4]> {
@@ -458,6 +568,7 @@ struct Drawing<'a> {
     /// open windows by the part they're in
     inside: HashMap<i32, Vec<&'a Window>>,
     out: Vec<Piece>,
+    holes: Vec<Hole>,
     later: bool,
 }
 
@@ -468,7 +579,7 @@ impl<'a> Drawing<'a> {
     }
 
     /// The windows in a part.
-    fn windows(&mut self, part: i32, from: [i32; 2], clip: [i32; 4], depth: usize) {
+    fn windows(&mut self, part: i32, room: Room, depth: usize) {
         for w in self.inside.remove(&part).unwrap_or_default() {
             let mut within: HashMap<i32, Vec<&'a Part>> = HashMap::new();
             for p in w.parts.values().filter_map(|p| now(p, self.t)?.as_ref()).filter(|p| !p.hidden) {
@@ -478,14 +589,17 @@ impl<'a> Drawing<'a> {
             for l in within.values_mut() {
                 l.sort_by_key(|p| p.made);
             }
-            self.parts(w.number, &mut within, -1, from, clip, depth);
+            self.parts(w.number, &mut within, -1, room, depth);
         }
     }
 
-    fn parts(&mut self, window: i32, within: &mut HashMap<i32, Vec<&'a Part>>, parent: i32, from: [i32; 2], clip: [i32; 4], depth: usize) {
+    fn parts(&mut self, window: i32, within: &mut HashMap<i32, Vec<&'a Part>>, parent: i32, room: Room, depth: usize) {
+        let grown = room.was != room.is;
         for p in within.remove(&parent).unwrap_or_default() {
-            let from = if self.inner { from } else { [0; 2] };
-            let [x, y, mut w, mut h] = p.at;
+            let from = if self.inner { room.at } else { [0; 2] };
+            let rules = if grown && !p.made { self.assets.rules(window) } else { Got::Never };
+            let rules = self.have(rules);
+            let [x, y, mut w, mut h] = moved(rules.as_ref().and_then(|r| r.get(&p.number)), p.at, room.was, room.is);
             if p.kind == LINE {
                 (w, h) = (w.max(1), h.max(1));
             }
@@ -496,16 +610,23 @@ impl<'a> Drawing<'a> {
             }
             let (x, y) = (from[0].saturating_add(x), from[1].saturating_add(y));
             let bounds = [x, y, x.saturating_add(w), y.saturating_add(h)];
-            let Some(inside) = meet(bounds, clip) else { continue };
+            let Some(inside) = meet(bounds, room.clip) else { continue };
             if p.kind == LAYER && !p.made {
                 if depth < MAX_DEPTH {
-                    let to = [x.saturating_sub(p.scroll[0]), y.saturating_sub(p.scroll[1])];
-                    self.parts(window, within, p.number, to, inside, depth + 1);
+                    let room = Room { at: [x, y], clip: inside, was: [p.at[2], p.at[3]], is: [w, h] };
+                    let scrolled = [x.saturating_sub(p.scroll[0]), y.saturating_sub(p.scroll[1])];
+                    self.parts(window, within, p.number, Room { at: scrolled, ..room }, depth + 1);
                     let number = window << 16 | p.number;
                     if now(&self.screen.chat_in, self.t) == Some(&Some(number)) {
                         self.chat([x, y, w, h], inside);
                     }
-                    self.windows(number, [x, y], inside, depth + 1);
+                    self.windows(number, room, depth + 1);
+                }
+            } else if let Some(compass) = p.hole() {
+                let sprite = self.assets.flipped(p.sprite, false, false);
+                if let Some(s) = self.have(sprite).filter(|s| s.size.0 > 0 && s.size.1 > 0) {
+                    let piece = stretched(&s, [x, y, w, h]).clipped(inside.map(|v| v as f32));
+                    self.holes.push(Hole { compass, piece, under: self.out.len() });
                 }
             } else if p.shows() {
                 let first = self.out.len();
@@ -568,34 +689,43 @@ impl<'a> Drawing<'a> {
         let Some((icon, stacks)) = self.have(icon) else { return };
         self.out.push(stretched(&icon, at));
         let shown = numbers == 1 || numbers == 2 && (count != 1 || stacks);
-        let font = self.assets.font(COUNT_FONT);
+        let font = self.assets.font(SMALL_FONT);
         if let Some(f) = self.have(font).filter(|_| shown) {
             let (text, colour) = amount(count);
             f.write(&mut self.out, &text, at[0], at[1] + 9, colour, true);
         }
     }
 
-    /// The last lines of the chat, from the bottom up. Its frame and tabs aren't recorded.
+    /// The chat as the game has it, with its last lines from the bottom up. Which of its tabs is open and
+    /// what's being typed aren't recorded.
     fn chat(&mut self, [x, y, w, h]: [i32; 4], clip: [i32; 4]) {
-        let last = last_by(&self.screen.chat, self.t, |l| l.0).map_or(0, |i| i + 1);
-        let font = self.assets.font(CHAT_FONT);
-        let Some(f) = self.have(font).filter(|_| last > 0) else { return };
-        let most = CHAT_LINES.min((h - 8).max(0) as usize / CHAT_LINE as usize);
-        let mut lines = vec![];
-        for (_, l) in self.screen.chat[..last].iter().rev() {
-            if lines.len() >= most {
-                break;
-            }
-            lines.extend(f.lines(l, w - 12).into_iter().rev());
-        }
-        lines.truncate(most);
         let first = self.out.len();
-        let high = lines.len() as i32 * CHAT_LINE + 8;
-        let mut back = Piece::area(x, y + h - high, w, high, 0);
-        back.colour[3] = 120;
-        self.out.push(back);
-        for (i, l) in lines.iter().enumerate() {
-            f.line(&mut self.out, l, x + 6, y + h - 8 - i as i32 * CHAT_LINE, 0xff_ffff, true, 0.);
+        let bar = y + h - CHAT_BAR.1;
+        let tabs = CHAT_TABS.iter().map(|(at, _)| (CHAT_TAB, x + at));
+        let report = (CHAT_REPORT, x + w - 3 - CHAT_REPORT.1);
+        let buttons = tabs.chain([report]).map(|((s, w), x)| (s, [x, bar, w, CHAT_BAR.1 - 1]));
+        for (sprite, at) in [(CHAT_BACK, [x, y, w, bar - y]), (CHAT_BAR.0, [x, bar, w, CHAT_BAR.1])].into_iter().chain(buttons) {
+            let sprite = self.assets.flipped(sprite, false, false);
+            let s = self.have(sprite).filter(|s| s.size.0 > 0 && s.size.1 > 0);
+            self.out.extend(s.map(|s| stretched(&s, at)));
+        }
+        let font = self.assets.font(SMALL_FONT);
+        if let Some(f) = self.have(font) {
+            let names = CHAT_TABS.iter().map(|(at, name)| (x + at, CHAT_TAB.1, *name)).chain([(report.1, CHAT_REPORT.1, "Report")]);
+            for (x, w, name) in names {
+                f.paragraph(&mut self.out, name, [x, bar, w, CHAT_BAR.1 - 1], [1, 1, 0], 0xff_ffff, true);
+            }
+        }
+        let font = self.assets.font(CHAT_FONT);
+        if let Some(f) = self.have(font) {
+            // the line at the bottom is for typing
+            let bottom = bar - 6 - 16;
+            let most = ((bottom - y - 6).max(0) / CHAT_LINE) as usize;
+            let last = last_by(&self.screen.chat, self.t, |l| l.0).map_or(0, |i| i + 1);
+            let all = self.screen.chat[..last].iter().rev().flat_map(|(_, l)| f.lines(l, w - 33).into_iter().rev());
+            for (i, l) in (0..).zip(all.take(most)) {
+                f.line(&mut self.out, &l, x + 10, bottom - i * CHAT_LINE - CHAT_LINE + f.ascent, 0, false, 0.);
+            }
         }
         for p in &mut self.out[first..] {
             p.clip = Some(clip.map(|v| v as f32));
@@ -647,12 +777,13 @@ fn amount(n: i32) -> (String, i32) {
 #[cfg(test)]
 mod tests {
     use super::super::cache::tests::{Fake, later};
-    use super::super::cache::{Cache, FONTS, SPRITES};
+    use super::super::cache::{Cache, FONTS, INTERFACES, SPRITES};
     use super::super::flat::tests::file;
+    use super::super::layout::tests::file as layout_file;
     use super::*;
     use serde_json::json;
 
-    fn assets() -> Assets {
+    fn fake() -> Fake {
         let mut fake = Fake::default();
         let letters = file(256, 2, 2, [255; 3]);
         let sizes = [vec![4; 256], vec![9]].concat();
@@ -660,7 +791,30 @@ mod tests {
         let one = [&sizes[..]];
         fake.add(FONTS, &fonts.map(|f| (f, &one[..])));
         let sprite = file(1, 10, 10, [1, 2, 3]);
-        fake.add(SPRITES, &[(5, &[&sprite]), (494, &[&letters]), (495, &[&letters]), (496, &[&letters])]);
+        let crosses = file(8, 16, 16, [9; 3]);
+        fake.add(
+            SPRITES,
+            &[
+                (5, &[&sprite]),
+                (299, &[&crosses]),
+                (494, &[&letters]),
+                (495, &[&letters]),
+                (496, &[&letters]),
+                (1017, &[&sprite]),
+                (1018, &[&sprite]),
+                (1178, &[&sprite]),
+                (3051, &[&sprite]),
+                (3057, &[&sprite]),
+            ],
+        );
+        fake
+    }
+
+    fn assets() -> Assets {
+        with(fake())
+    }
+
+    fn with(fake: Fake) -> Assets {
         let mut c = Cache::new(fake);
         c.wait = later();
         Assets::new(c)
@@ -698,9 +852,10 @@ mod tests {
         assert_eq!((s.canvas(1.).view, s.state(0.5), s.state(2.2)), (FIXED_VIEW, None, Some(1)));
         let mut a = assets();
         let mut at = |t| {
-            let (all, later) = s.pieces(&mut a, t);
-            assert!(!later);
-            all
+            let d = s.draw(&mut a, t, &s.canvas(t));
+            assert!(!d.later);
+            assert_eq!(d.holes.len(), usize::from(t < 3.), "the minimap's");
+            d.pieces
         };
         let first = at(1.);
         // the red box, the sprite cut off by the layer, and two letters
@@ -724,28 +879,102 @@ mod tests {
         s.read("osrs.widgets", 1., &json!({"group": 162, "whole": true, "withheld": true, "parent": 548 << 16 | 9}));
         s.read("osrs.chatbox", 1.5, &json!({"kind": "npc", "name": null, "text": "Bob|Hi"}));
         s.read("osrs.chatbox", 1.6, &json!({"kind": "game", "text": "<col=ff0000>Done</col>"}));
-        assert_eq!((&s.chat[0].1[..], &s.chat[1].1[..]), ("Bob: Hi", "Done"));
+        s.read("osrs.chatbox", 1.7, &json!({"kind": "own", "text": "Hello"}));
+        let said: Vec<_> = s.chat.iter().map(|c| &c.1[..]).collect();
+        assert_eq!(said, ["Bob: Hi", "<col=ff0000>Done</col>", "<col=0000ff>Hello"]);
         let mut a = assets();
-        assert_eq!(s.pieces(&mut a, 1.).0.len(), 1, "nothing was said yet");
-        let (all, _) = s.pieces(&mut a, 2.);
-        let back = all[0].shown().unwrap()[0];
-        assert_eq!(back, [0., 565. - 36., 519., 565.]);
+        // the back, the bar, its eight buttons with a letter's shadow and the letter for each of theirs
+        let names = "AllGamePublicPrivateChannelClanTradeReport".len();
+        let frame = 2 + 8 + names * 2;
+        let before = s.draw(&mut a, 1., &s.canvas(1.)).pieces;
+        assert_eq!((before.len(), before[0].shown().unwrap()[0]), (frame + 1, [0., 400., 519., 542.]));
+        assert_eq!(before[1].shown().unwrap()[0], [0., 542., 519., 565.]);
+        assert_eq!([before[2].at, before[9].at], [[3., 542.], [437., 542.]]);
+        let all = s.draw(&mut a, 2., &s.canvas(2.)).pieces;
+        let said = &all[frame..all.len() - 1];
+        // the last line is above the one for typing
+        let lines: Vec<_> = said.iter().map(|p| (p.at[1], p.colour)).collect();
+        assert_eq!((said.len(), lines[0], lines[5]), ("HelloDoneBob: Hi".len(), (506., [0, 0, 255, 255]), (492., [255, 0, 0, 255])));
+        assert_eq!((lines[9], said[0].at[0]), ((478., [0, 0, 0, 255]), 10.));
         assert_eq!(s.canvas(1.).view, [0, 0, 800, 600]);
         s.read("osrs.interface", 3., &json!({"closed": true}));
         assert_eq!(s.state(3.), None);
     }
 
     #[test]
-    fn clicks_show_for_a_moment_wherever_the_window_is() {
+    fn windows_keep_to_the_edges_of_a_wider_picture() {
         let mut s = Screen::default();
-        s.seen(512., 334.);
-        s.read("osrs.click", 1., &json!({"at": [100, 50], "canvas": [765, 503]}));
-        s.read("osrs.click", 1.1, &json!({"at": [765, 50], "canvas": [765, 503]}));
-        s.read("osrs.click", 1.1, &json!({"option": "Walk"}));
+        s.read("osrs.widgets", 1., &json!({"canvas": [800, 500], "resizable": true, "rel": true}));
+        s.read(
+            "osrs.widgets",
+            1.,
+            &window(&json!([
+                {"k": 0, "type": 0, "at": [0, 0, 800, 500]},
+                {"k": 1, "type": 0, "parent": 0, "at": [590, 0, 210, 200]},
+                {"k": 2, "type": 5, "parent": 1, "at": [20, 5, 10, 10], "sprite": 1178},
+                {"k": 3, "type": 3, "parent": 1, "at": [0, 0, 5, 5]},
+                {"k": 4, "type": 3, "parent": 0, "at": [100, 450, 50, 50], "filled": true},
+            ])),
+        );
+        // a part whose rule says the middle, though it's nearer the left
+        let middle = layout_file(3, [-275, 0], [50, 50], [0, 0], [1, 2]);
+        let all = layout_file(0, [0, 0], [0, 0], [1, 1], [0, 0]);
+        let mut fake = fake();
+        fake.add(INTERFACES, &[(548, &[&all, b"", b"", b"", &middle])]);
+        let mut a = with(fake);
+        let fit = s.fit(1., (2000, 1000));
+        assert_eq!((fit.canvas.w, fit.canvas.h, fit.scale, fit.at, fit.high), (1000, 500, 2., [0.; 2], 500));
+        let d = s.draw(&mut a, 1., &fit.canvas);
+        assert!(!d.later);
+        let hole = &d.holes[0];
+        assert_eq!((d.holes.len(), hole.compass, hole.under, hole.piece.at), (1, false, 0, [810., 5.]));
+        assert_eq!(d.pieces[0].at, [790., 0.]);
+        assert_eq!(d.pieces.last().unwrap().at, [200., 450.]);
+        // in its own shape it's as recorded
+        let d = s.draw(&mut a, 1., &s.canvas(1.));
+        assert_eq!((d.holes[0].piece.at, d.pieces.last().unwrap().at), ([610., 5.], [100., 450.]));
+    }
+
+    #[test]
+    fn clicks_in_the_world_leave_the_games_crosses() {
+        let mut s = Screen::default();
+        let click = |at: [i32; 2], action: &str| json!({"at": at, "canvas": [800, 600], "resizable": true, "action": action});
+        s.read("osrs.click", 1., &click([100, 50], "walk"));
+        s.read("osrs.click", 2., &click([800, 50], "walk"));
+        s.read("osrs.click", 2., &json!({"action": "walk"}));
+        s.read("osrs.click", 2., &click([1, 1], "cc_op"));
+        s.read("osrs.click", 3., &click([400, 300], "npc_first_option"));
         assert_eq!(s.has(), Show { screen: false, clicks: true });
-        assert_eq!(s.canvas(0.).view, FIXED_VIEW);
-        let at = |t| s.rings(t).iter().map(|p| p.at).collect::<Vec<_>>();
-        assert_eq!((at(0.9), at(1.), at(1.39).len(), at(1.41).len()), (vec![], vec![[86., 36.]], 1, 0));
+        s.read("osrs.widgets", 0., &json!({"canvas": [800, 600], "resizable": true, "rel": true}));
+        let mut a = assets();
+        let all = a.sprites(CROSSES).here().unwrap();
+        let mut at = |t, size| {
+            let p = s.cross(&mut a, t, &s.fit(t, size)).here().unwrap()?;
+            Some((all.iter().position(|s| s.id == p.sprite.id).unwrap(), p.at))
+        };
+        let own = (800, 600);
+        assert_eq!([at(0.9, own), at(1., own), at(1.4, own), at(2., own)], [None, Some((0, [92., 42.])), None, None]);
+        assert_eq!([at(1.1, own), at(1.39, own), at(3.25, own)].map(|p| p.unwrap().0), [1, 3, 6]);
+        // on a wider picture it's as far from the middle as it was
+        assert_eq!([at(1., (1000, 600)), at(3., (1000, 600))].map(|p| p.unwrap().1), [[192., 42.], [492., 292.]]);
+    }
+
+    #[test]
+    fn only_some_clicks_have_a_cross() {
+        for (action, walk) in [
+            ("walk", Some(true)),
+            ("game_object_second_option", Some(false)),
+            ("ground_item_third_option", Some(false)),
+            ("player_first_option", Some(false)),
+            ("widget_target_on_npc", Some(false)),
+            ("examine_object", Some(false)),
+            ("widget_target_on_widget", None),
+            ("cc_op", None),
+            ("cancel", None),
+            ("", None),
+        ] {
+            assert_eq!(cross(action), walk, "{action}");
+        }
     }
 
     #[test]
@@ -757,9 +986,9 @@ mod tests {
         s.read("osrs.inventory", 2., &json!({"items": items}));
         assert_eq!(s.inventory.len(), 1);
         let mut a = assets();
-        assert_eq!(s.pieces(&mut a, 1.).0.len(), 1 + "Inventory".len() * 2 + 28);
+        assert_eq!(s.draw(&mut a, 1., &s.canvas(1.)).pieces.len(), 1 + "Inventory".len() * 2 + 28);
         s.read("osrs.interface", 3., &json!({"panel": 6}));
-        assert!(s.pieces(&mut a, 3.).0.is_empty());
+        assert!(s.draw(&mut a, 3., &s.canvas(3.)).pieces.is_empty());
     }
 
     #[test]
@@ -775,7 +1004,7 @@ mod tests {
             {"k": 3, "type": 0, "at": [2_147_483_647, -2_147_483_648i64, 9, 9]}, {"k": 9999, "type": 3}, {"k": 4, "type": 3, "at": ["a", 1, 5]},
         ])));
         s.read("osrs.widgets", 1., &json!({"group": 548, "whole": true, "parent": 548 << 16, "c": []}));
-        assert!(s.pieces(&mut assets(), 2.).0.is_empty());
+        assert!(s.draw(&mut assets(), 2., &s.canvas(2.)).pieces.is_empty());
         assert_eq!([amount(5).0, amount(99_999).0, amount(100_000).0, amount(12_000_000).0], ["5", "99999", "100K", "12M"]);
     }
 }

@@ -25,7 +25,8 @@ RadPlayer asks before it downloads the models and textures a recording needs fro
 
 The game's interface and mouse clicks show where they were recorded, and can be hidden in the right-click
 menu. The microphone, where it was recorded, is an audio track of its own that a clip can leave out.
-Music and the minimap aren't in recordings.
+The minimap and the chat's frame are drawn as the game does. Music isn't in recordings, and neither is
+what other players say in the chat.
 
 Created using intellectual property belonging to Jagex Limited under the terms of Jagex's Fan Content Policy.
 This content is not endorsed by or affiliated with Jagex.

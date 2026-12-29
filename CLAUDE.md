@@ -69,8 +69,9 @@ decoded ones.
 - All of these files are untrusted: keep the limits on sizes and counts, and return `Bad` for what's wrong.
 - Drawing never waits long for a file: what isn't here is left out and drawn once it is. A clip waits for
   everything, or fails and says why.
-- `screen.rs` lays out the game's interface from what was recorded of it. What wasn't recorded is left
-  out, never made up. `icons.rs` draws items, `flat.rs` has sprites and text.
+- `screen.rs` lays out the game's interface from what was recorded of it, `layout.rs` keeps it at the
+  edges of a picture of another shape, by the game's own files, and `minimap.rs` draws the minimap. What
+  wasn't recorded is left out, never made up. `icons.rs` draws items, `flat.rs` has sprites and text.
 - `ffmpeg.exe` has no raw video input, so `film.rs` sends a clip's frames as uncompressed H.264 blocks.
 - Never commit recordings, the game's files, or pictures made from them. Tests make their own small
   recordings and never use this PC's files or the network. To try real ones, set `RADCLIP_E4D` to

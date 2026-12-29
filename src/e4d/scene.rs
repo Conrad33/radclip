@@ -5,15 +5,16 @@ use super::assets::{Assets, Key, Thing, eighth, quarter};
 use super::cache::{Got, here};
 use super::camera::{CYCLE, Camera, distance, least_pitch};
 use super::defs::Sequence;
-use super::flat::Piece;
-use super::flat::Sign;
+use super::flat::{Piece, Sign, Sprite};
 use super::ground::{self, SCENE, Terrain, Tile};
 use super::maps;
+use super::minimap::{self, Around, Ground, Mark};
 use super::model::{UNSEEN, rgb};
-use super::recording::{Afloat, Boat, Look, Object, Recording, Sample, Scene, Seen, last_by};
-use super::screen::{Canvas, Show};
+use super::recording::{Actor, Afloat, Boat, Look, Object, Recording, Sample, Scene, Seen, last_by};
+use super::screen::{Drawn, Fit, Show};
 use super::signs::{self, Person};
 use std::collections::{HashMap, HashSet};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -33,6 +34,13 @@ const SQUARE: i32 = 8;
 const SQUARES: i32 = 4;
 /// How many meshes to keep that may not be needed again.
 const KEEP: usize = 4096;
+/// The game's sprites on the minimap: the compass, dots (for items, creatures and players, in that order),
+/// and what stands for scenery.
+const COMPASS: i32 = 169;
+const DOTS: i32 = 300;
+const SCENES: i32 = 317;
+/// How far from the middle of the minimap its edge can be, in dots.
+const MAP_EDGE: f64 = 108.;
 /// On top of others by this much, for faces in the same place.
 const LAYER: f32 = 0.6;
 const DECORATION: f32 = 2.;
@@ -98,22 +106,48 @@ pub struct Picture {
 
 /// The game's interface at a moment, in the dots of its window.
 pub struct Shown {
-    pub canvas: Canvas,
-    pub pieces: Arc<Vec<Piece>>,
-    pub rings: Vec<Piece>,
+    pub fit: Fit,
+    drawn: Arc<Drawn>,
+    map: Option<Around>,
+    compass: Option<Arc<Sprite>>,
+    /// what shows through its holes, and which piece each is under
+    holes: Vec<(usize, Piece)>,
+    cross: Option<Piece>,
 }
 
 impl Shown {
-    /// How large the window's dots are on a picture, and where its corner is: as large as fits.
-    pub fn fit(&self, (w, h): (u32, u32)) -> (f32, [f32; 2]) {
-        let (w, h, cw, ch) = (w as f32, h as f32, self.canvas.w as f32, self.canvas.h as f32);
-        let scale = (w / cw).min(h / ch);
-        (scale, [((w - cw * scale) / 2.).round(), ((h - ch * scale) / 2.).round()])
+    /// Turns the minimap and the compass to where the camera looks.
+    fn look(&mut self, yaw: f64) {
+        self.holes.clear();
+        for h in &self.drawn.holes {
+            let sprite = match (h.compass, &self.compass, &self.map) {
+                (true, Some(c), _) => minimap::compass(c, &h.piece.sprite, yaw),
+                (false, _, Some(m)) => m.picture(&h.piece.sprite, yaw),
+                _ => continue,
+            };
+            self.holes.push((h.under, Piece { sprite: Arc::new(sprite), ..h.piece.clone() }));
+        }
+    }
+
+    /// Everything in the order it's drawn.
+    pub fn pieces(&self) -> Vec<&Piece> {
+        let mut out = vec![];
+        let mut from = 0;
+        for (under, p) in &self.holes {
+            out.extend(&self.drawn.pieces[from..*under]);
+            out.push(p);
+            from = *under;
+        }
+        out.extend(&self.drawn.pieces[from..]);
+        out.extend(&self.cross);
+        out
     }
 }
 
 /// A recording and the game's data, with what's been made of them so far.
 pub struct Stage {
+    /// the size of the pictures
+    pub size: (u32, u32),
     pub rec: Arc<Recording>,
     pub assets: Assets,
     /// the scene `squares`, `floors` and `placed` are of
@@ -134,7 +168,9 @@ pub struct Stage {
     above: HashMap<(i32, i32, i32), Vec<usize>>,
     /// what's shown of the interface, and how it looked last with the state it was in
     pub show: Show,
-    screen: Option<(usize, Arc<Vec<Piece>>)>,
+    screen: Option<((usize, i32, i32), Arc<Drawn>)>,
+    /// the minimap's ground, by what's on it
+    chart: Option<(u64, Arc<Ground>)>,
 }
 
 /// A model at a moment of its animations: each sequence and its frame.
@@ -152,6 +188,16 @@ struct Moored<'a> {
     at: Afloat,
     /// how high its keel is
     base: f64,
+}
+
+/// Someone at a moment, and what they look like: a creature's number, or -1, and how large that is.
+struct Present<'a> {
+    s: Sample,
+    look: Option<&'a Look>,
+    npc: i32,
+    size: i32,
+    /// drawn instead of players on its tile
+    first: bool,
 }
 
 struct Moment<'a> {
@@ -177,6 +223,7 @@ impl Moment<'_> {
 impl Stage {
     pub fn new(rec: Arc<Recording>, assets: Assets) -> Self {
         let mut s = Self {
+            size: (1280, 720),
             rec,
             assets,
             scene: usize::MAX,
@@ -191,6 +238,7 @@ impl Stage {
             above: HashMap::new(),
             show: Show { screen: true, clicks: true },
             screen: None,
+            chart: None,
         };
         s.enter(0);
         s
@@ -237,7 +285,7 @@ impl Stage {
         self.ground(&now, &mut out);
         self.scenery(&now, &mut out);
         self.on_boats(&now, &mut out);
-        self.interface(&rec, t, &mut out);
+        self.interface(&rec, &now, &mut out);
         // the game's windows have a bar of their own
         if let Some(b) = rec.boss_at(t).filter(|_| !(self.show.screen && rec.screen.windowed(t))) {
             signs::boss(&mut self.assets, b, &mut out);
@@ -245,44 +293,163 @@ impl Stage {
         out
     }
 
-    fn interface(&mut self, rec: &Recording, t: f64, out: &mut Picture) {
+    fn interface(&mut self, rec: &Recording, now: &Moment, out: &mut Picture) {
         let has = rec.screen.has();
         let (screen, clicks) = (self.show.screen && has.screen, self.show.clicks && has.clicks);
         if !screen && !clicks {
             return;
         }
-        let mut pieces = Arc::default();
-        if let Some(state) = rec.screen.state(t).filter(|_| screen) {
-            if let Some((_, p)) = self.screen.as_ref().filter(|s| s.0 == state) {
-                pieces = p.clone();
+        let fit = rec.screen.fit(now.t, self.size);
+        let mut drawn = Arc::default();
+        if let Some(state) = rec.screen.state(now.t).filter(|_| screen) {
+            let key = (state, fit.canvas.w, fit.canvas.h);
+            if let Some((_, d)) = self.screen.as_ref().filter(|s| s.0 == key) {
+                drawn = d.clone();
             } else {
-                let (all, later) = rec.screen.pieces(&mut self.assets, t);
-                pieces = Arc::new(all);
-                out.partial |= later;
-                self.screen = (!later).then(|| (state, pieces.clone()));
+                drawn = Arc::new(rec.screen.draw(&mut self.assets, now.t, &fit.canvas));
+                out.partial |= drawn.later;
+                self.screen = (!drawn.later).then(|| (key, drawn.clone()));
             }
         }
-        let rings = if clicks { rec.screen.rings(t) } else { vec![] };
-        out.screen = Some(Shown { canvas: rec.screen.canvas(t), pieces, rings });
+        let mut have = |got: Got<Arc<Vec<Arc<Sprite>>>>| {
+            out.partial |= matches!(got, Got::Later);
+            got.here().and_then(|s| s.first().cloned())
+        };
+        let compass = drawn.holes.iter().any(|h| h.compass).then(|| have(self.assets.sprites(COMPASS))).flatten();
+        let map = drawn.holes.iter().any(|h| !h.compass).then(|| self.around_map(now, rec, out));
+        let cross = if clicks { rec.screen.cross(&mut self.assets, now.t, &fit) } else { Got::Never };
+        out.partial |= matches!(cross, Got::Later);
+        out.screen = Some(Shown { fit, drawn, map, compass, holes: vec![], cross: cross.here().flatten() });
+    }
+
+    /// The minimap, before it's turned.
+    fn around_map(&mut self, now: &Moment, rec: &Recording, out: &mut Picture) -> Around {
+        let zoom = rec.screen.map_zoom(now.t);
+        let mut marks = vec![];
+        let dots = self.assets.sprites(DOTS);
+        out.partial |= matches!(dots, Got::Later);
+        if let Some(dots) = dots.here() {
+            let mut put = |which: usize, x, y| marks.extend(dots.get(which).map(|s| Mark { at: [x, y], sprite: s.clone() }));
+            for d in now.scene.drops.iter().filter(|d| now.t >= d.start && now.t < d.end && d.plane == now.centre.plane) {
+                put(0, f64::from(d.x) + 0.5, f64::from(d.y) + 0.5);
+            }
+            let mut players = vec![];
+            for a in &now.scene.actors {
+                let Some(p) = self.standing(a, now, rec) else { continue };
+                if p.npc < 0 {
+                    players.extend((a.name != "player").then_some((p.s.x, p.s.y)));
+                } else if p.look.is_some() || self.assets.npc(p.npc).here().is_some_and(|d| !d.unlisted) {
+                    put(1, p.s.x, p.s.y);
+                }
+            }
+            for (x, y) in players {
+                put(2, x, y);
+            }
+        }
+        Around { ground: self.chart(now, zoom, out), marks, centre: [now.centre.x, now.centre.y], zoom }
+    }
+
+    /// The minimap's ground, drawn again once something on it changes.
+    fn chart(&mut self, now: &Moment, zoom: f64, out: &mut Picture) -> Arc<Ground> {
+        let square = |v: f64| (v as i32).div_euclid(SQUARE);
+        let reach = (MAP_EDGE / zoom / f64::from(SQUARE)).ceil() as i32;
+        let (plane, west, south) = (now.centre.plane, square(now.centre.x) - reach, square(now.centre.y) - reach);
+        let across = 2 * reach + 1;
+        let mut things: Vec<Object> = vec![];
+        let mut key = DefaultHasher::new();
+        (self.scene, plane, west, south, across).hash(&mut key);
+        for (x, y) in (west..west + across).flat_map(|x| (south..south + across).map(move |y| (x, y))) {
+            let mut tracks = self.squares.get(&(plane, x, y)).cloned().unwrap_or_default();
+            tracks.extend(self.above(now, (plane, x, y)));
+            for i in tracks {
+                let Some(track) = now.scene.objects.get(i) else { continue };
+                let Some(j) = last_by(track, now.t, |o| o.t) else { continue };
+                let o = &track[j];
+                // what hangs on walls isn't on it
+                if o.present && !(4..=8).contains(&o.kind) && !under_bridge(now.scene, o) {
+                    (i, j).hash(&mut key);
+                    things.push(o.clone());
+                }
+            }
+        }
+        let key = key.finish();
+        if let Some((_, g)) = self.chart.as_ref().filter(|c| c.0 == key) {
+            return g.clone();
+        }
+        let mut g = Ground::new(west * SQUARE, south * SQUARE, across * SQUARE);
+        let mut later = false;
+        let mut tints = HashMap::new();
+        for (x, y) in (0..across * SQUARE).flat_map(|x| (0..across * SQUARE).map(move |y| (west * SQUARE + x, south * SQUARE + y))) {
+            let map = maps::number(x, y).filter(|n| self.maps.get(n) == Some(&true)).and_then(|n| self.assets.map(n).here());
+            let stored = now.terrain.stored_plane(x, y, plane);
+            // what's above and shown from below is over it
+            let above = plane + 1 + i32::from(now.terrain.is_bridge(x, y));
+            let shown = above < 4 && map.as_ref().is_some_and(|m| m.shown(above, x, y));
+            for p in [Some(stored), shown.then_some(above)].into_iter().flatten() {
+                let Some(t) = now.terrain.tile(x, y, p) else { continue };
+                let floor = map.as_ref().and_then(|m| m.floor(p, x, y)).map_or(Got::Never, |f| self.assets.floor(f));
+                later |= matches!(floor, Got::Later);
+                let own = floor.here().and_then(|f| *f).map(|f| rgb(minimap::floor(f)));
+                g.tile(&t, own, |texture, colour| {
+                    if texture < 0 {
+                        return rgb(colour as u16);
+                    }
+                    let tint = *tints.entry(texture).or_insert_with(|| {
+                        let got = self.assets.tint(texture);
+                        later |= matches!(got, Got::Later);
+                        got.here().unwrap_or_default()
+                    });
+                    let light = u16::from(grey(colour)[0]);
+                    tint.map(|v| (u16::from(v) * light / 255) as u8)
+                });
+            }
+        }
+        let scenes = self.assets.sprites(SCENES);
+        later |= matches!(scenes, Got::Later);
+        let scenes = scenes.here();
+        // the game has walls first, then things, and then what's on the ground
+        things.sort_by_key(|o| match o.kind {
+            0..=3 => 0,
+            22 => 2,
+            _ => 1,
+        });
+        for o in &things {
+            let def = self.assets.object(o.id);
+            later |= matches!(def, Got::Later);
+            let Some(def) = def.here() else { continue };
+            if let Some(s) = scenes.as_ref().and_then(|s| s.get(usize::try_from(def.scene).ok()?)) {
+                g.scenery(o, def.size, s);
+            } else if def.scene < 0 {
+                g.wall(o, def.used);
+            }
+            if o.kind == 22 && def.sign >= 0 {
+                let sign = self.assets.sign(def.sign).then(|s| s.map_or(Got::Never, |s| self.assets.flipped(s, false, false)));
+                later |= matches!(sign, Got::Later);
+                g.icons.extend(sign.here().map(|sprite| Mark { at: [f64::from(o.x) + 0.5, f64::from(o.y) + 0.5], sprite }));
+            }
+        }
+        out.partial |= later;
+        let g = Arc::new(g);
+        self.chart = (!later).then(|| (key, g.clone()));
+        g
     }
 
     /// Where a picture of a moment is seen from: the game's own camera if `recorded` and there is one, or
     /// one that turns around the player as the game's does.
-    pub fn eye(&mut self, p: &mut Picture, t: f64, camera: &Camera, recorded: bool, size: (u32, u32)) -> Eye {
-        let eye = if let Some(s) = p.seen.filter(|_| recorded) {
+    pub fn eye(&mut self, p: &mut Picture, t: f64, camera: &Camera, recorded: bool) -> Eye {
+        let (yaw, eye) = if let Some(s) = p.seen.filter(|_| recorded) {
             p.focus = [s.at[0] * TILE, s.at[1] * TILE, s.at[2]];
-            Eye::new(s.yaw, s.pitch, 0., s.zoom)
+            (s.yaw, Eye::new(s.yaw, s.pitch, 0., s.zoom))
         } else {
             let least = self.least_pitch(t);
             let height = self.rec.screen.view_height();
             p.focus = p.looked_at(camera, height).unwrap_or([p.focus[0], p.focus[1], p.focus[2] + camera.above()]);
             let pitch = if least > least_pitch(0.) { camera.pitch.max(least) } else { camera.pitch };
-            Eye::new(camera.yaw, pitch, distance(pitch, height), camera.scale())
+            (camera.yaw, Eye::new(camera.yaw, pitch, distance(pitch, height), camera.scale()))
         };
-        match &p.screen {
-            Some(s) => eye.behind(s, size),
-            None => eye,
-        }
+        let Some(s) = &mut p.screen else { return eye };
+        s.look(yaw);
+        eye.behind(&s.fit, self.size)
     }
 
     /// How far down the camera has to look at least, near high ground. It follows the player a little behind,
@@ -370,17 +537,23 @@ impl Stage {
         }
     }
 
+    /// Someone who's near, if they are.
+    fn standing<'a>(&mut self, a: &Actor, now: &Moment, rec: &'a Recording) -> Option<Present<'a>> {
+        let mut s = a.sample(now.t).filter(|s| s.plane == now.centre.plane && now.near(s.x, s.y, FAR))?;
+        let look = rec.look(&a.name, now.t);
+        let npc = look.map(|l| l.npc).filter(|n| *n >= 0).unwrap_or(if s.npc >= 0 { s.npc } else { a.npc });
+        let (size, first) = if npc < 0 { (1, false) } else { self.assets.npc(npc).here().map_or((1, false), |d| (d.size, d.first)) };
+        if !s.fine {
+            let off = f64::from(size - 1) / 2.;
+            (s.x, s.y) = (s.x + off, s.y + off);
+        }
+        Some(Present { s, look, npc, size, first })
+    }
+
     fn people(&mut self, now: &Moment, rec: &Recording, out: &mut Picture) {
         let mut all = vec![];
         for (i, a) in now.scene.actors.iter().enumerate() {
-            let Some(mut s) = a.sample(now.t).filter(|s| s.plane == now.centre.plane && now.near(s.x, s.y, FAR)) else { continue };
-            let look = rec.look(&a.name, now.t);
-            let npc = look.map(|l| l.npc).filter(|n| *n >= 0).unwrap_or(if s.npc >= 0 { s.npc } else { a.npc });
-            let (size, first) = if npc < 0 { (1, false) } else { self.assets.npc(npc).here().map_or((1, false), |d| (d.size, d.first)) };
-            if !s.fine {
-                let off = f64::from(size - 1) / 2.;
-                (s.x, s.y) = (s.x + off, s.y + off);
-            }
+            let Some(Present { s, look, npc, size, first }) = self.standing(a, now, rec) else { continue };
             let person = Person {
                 at: [s.x * TILE, s.y * TILE, now.height(s.x, s.y)],
                 sample: s,
@@ -827,12 +1000,12 @@ impl Eye {
     }
 
     /// Lines what it sees up with the game's window.
-    pub fn behind(self, s: &Shown, size: (u32, u32)) -> Self {
-        let (scale, _) = s.fit(size);
+    pub fn behind(self, fit: &Fit, size: (u32, u32)) -> Self {
+        let (scale, high) = (fit.scale, fit.high as f32);
         let (w, h) = (size.0 as f32, size.1 as f32);
-        let ([x, y, vw, vh], cw, ch) = (s.canvas.view.map(|v| v as f32), s.canvas.w as f32, s.canvas.h as f32);
+        let ([x, y, vw, vh], cw, ch) = (fit.canvas.view.map(|v| v as f32), fit.canvas.w as f32, fit.canvas.h as f32);
         Self {
-            focal: self.focal * vh * scale / h,
+            focal: self.focal * high * scale / h,
             shift: [(2. * x + vw - cw) * scale / w, (ch - 2. * y - vh) * scale / h],
             dot: scale / h,
             ..self
@@ -925,18 +1098,77 @@ mod tests {
 
     #[test]
     fn the_world_lines_up_with_the_games_window() {
-        let at = |canvas: [i32; 2], view, size| {
-            let canvas = super::super::screen::Screen::default().canvas(0.).with(canvas, view);
-            let s = Shown { canvas, pieces: Arc::default(), rings: vec![] };
-            let e = Eye::new(0., 290., 1000., 1.).behind(&s, size);
-            (s.fit(size), e.focal, e.shift)
+        let at = |resizable: bool, canvas: [i32; 2], size| {
+            let mut screen = super::super::screen::Screen::default();
+            let row = serde_json::json!({"canvas": canvas, "resizable": resizable, "rel": true});
+            screen.read("osrs.widgets", 0., &row);
+            let fit = screen.fit(0., size);
+            let e = Eye::new(0., 290., 1000., 1.).behind(&fit, size);
+            ((fit.canvas.w, fit.canvas.h), fit.scale, fit.at, e.focal, e.shift)
         };
-        // the whole window, narrower than the picture and then wider
-        assert_eq!(at([1000, 1000], [0, 0, 1000, 1000], (2000, 1000)), ((1., [500., 0.]), 2., [0.; 2]));
-        assert_eq!(at([2000, 500], [0, 0, 2000, 500], (1000, 1000)), ((0.5, [0., 375.]), 0.5, [0.; 2]));
-        // a part of it: its middle is 100 left of the window's, and 50 above
-        let (_, focal, shift) = at([800, 400], [100, 50, 400, 200], (800, 400));
-        assert_eq!((focal, shift), (1., [-0.25, 0.25]));
+        // one that can be any size, narrower than the picture and then wider: the world is as large as it was
+        assert_eq!(at(true, [1000, 1000], (2000, 1000)), ((2000, 1000), 1., [0.; 2], 2., [0.; 2]));
+        assert_eq!(at(true, [2000, 500], (1000, 1000)), ((2000, 2000), 0.5, [0.; 2], 0.5, [0.; 2]));
+        assert_eq!(at(true, [765, 513], (1280, 720)).0, (912, 513));
+        // one that can't: the world's part is above and left of its middle
+        let (canvas, scale, corner, focal, shift) = at(false, [765, 503], (1530, 1106));
+        assert_eq!((canvas, scale, corner), ((765, 503), 2., [0., 50.]));
+        assert!((focal - 2. * 668. / 1106.).abs() < 1e-6, "{focal}");
+        assert!((shift[0] + 245. * 2. / 1530.).abs() < 1e-6 && (shift[1] - 161. * 2. / 1106.).abs() < 1e-6, "{shift:?}");
+    }
+
+    #[test]
+    fn the_minimap_shows_through_its_hole() {
+        use super::super::cache::tests::{Fake, later};
+        use super::super::cache::{CONFIG, Cache, SPRITES};
+        use super::super::flat::tests::file as sprite;
+        use super::super::read;
+        use serde_json::json;
+        let hole = |side: u16| {
+            let mut d = sprite(1, side, side, [1; 3]);
+            d[1..=usize::from(side * side)].fill(0);
+            d
+        };
+        let (map, compass, needle, dots) = (hole(21), hole(9), sprite(1, 51, 51, [0, 0, 200]), sprite(3, 1, 1, [255, 0, 0]));
+        let scenes = sprite(1, 8, 8, [9; 3]);
+        let mut fake = Fake::default();
+        let sprites: [(u16, &[&[u8]]); 5] = [(169, &[&needle]), (300, &[&dots]), (317, &[&scenes]), (1178, &[&map]), (1179, &[&compass])];
+        fake.add(SPRITES, &sprites);
+        // a wall that can't be used
+        let wall: &[u8] = &[1, 1, 0, 5, 0, 0];
+        fake.add(CONFIG, &[(super::super::defs::OBJECT as u16, &[wall])]);
+        let row = |kind: &str, t: f64, p| json!({"type": kind, "elapsed_s": t, "payload": p});
+        let ground = json!({"base_x": 3192, "base_y": 3192, "plane": 0, "x": 0,
+            "tiles": vec![vec![json!([23_484, 0, 0, 0]); 104]; 20], "heights": vec![vec![0; 105]; 21]});
+        let object = |present| json!({"x": 3201, "y": 3200, "plane": 0, "id": 0, "type": 0, "orientation": 2, "present": present});
+        let parts = json!([
+            {"k": 0, "type": 5, "at": [50, 10, 21, 21], "sprite": 1178}, {"k": 1, "type": 5, "at": [20, 10, 9, 9], "sprite": 1179},
+            {"k": 2, "type": 3, "at": [0, 0, 9, 9], "filled": true},
+        ]);
+        let rows = [
+            row("osrs.region", 0., json!({"base_x": 3192, "base_y": 3192})),
+            row("osrs.ground", 0., ground),
+            row("osrs.object", 0.1, json!({"scope": "baseline", "objects": [object(true)]})),
+            row("osrs.ground_items", 0.1, json!({"scope": "spawned", "items": [[3200, 3202, 0, 5, 1]]})),
+            row("osrs.widgets", 0.1, json!({"canvas": [100, 60], "resizable": true, "rel": true})),
+            row("osrs.widgets", 0.1, json!({"group": 161, "whole": true, "parent": -1, "c": parts})),
+        ];
+        let rec = read::recording(&read::tests::file(1, &rows)[..], || true).unwrap();
+        let mut cache = Cache::new(fake);
+        cache.wait = later();
+        let mut stage = Stage::new(Arc::new(rec), Assets::new(cache));
+        stage.size = (200, 120);
+        let mut p = stage.at(0.5);
+        stage.eye(&mut p, 0.5, &Camera { yaw: 0., pitch: 300., zoom: 512. }, false);
+        let pieces = p.screen.as_ref().unwrap().pieces();
+        let places: Vec<_> = pieces.iter().map(|p| (p.at, p.sprite.w)).collect();
+        assert_eq!(places, [([50., 10.], 21), ([20., 10.], 9), ([0., 0.], 1)]);
+        let dot = |x: usize, y: usize| <[u8; 3]>::try_from(&pieces[0].sprite.dots[y * 21 + x][..3]).unwrap();
+        let [r, g, b] = dot(2, 10);
+        assert!(g > r && g > b, "the ground is green");
+        // the player is in the middle of a tile, so the east side of the next one is 5 to the right
+        assert_eq!((dot(10, 10), dot(15, 10), dot(10, 2)), ([255; 3], [0xee; 3], [255, 0, 0]), "and an item to the north");
+        assert_eq!(pieces[1].sprite.dots[0], [0, 0, 200, 255]);
     }
 
     #[test]

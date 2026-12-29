@@ -425,8 +425,7 @@ impl Painter {
             all.extend(sign.pieces.iter().map(|p| (p, at, size.1 as f32 * eye.dot)));
         }
         if let Some(s) = &p.screen {
-            let (scale, at) = s.fit(size);
-            all.extend(s.pieces.iter().chain(&s.rings).map(|p| (p, at, scale)));
+            all.extend(s.pieces().into_iter().map(|p| (p, s.fit.at, s.fit.scale)));
         }
         if all.is_empty() {
             return Ok(());
@@ -641,16 +640,17 @@ impl Sheet {
     }
 
     fn add(&mut self, ctx: &ID3D11DeviceContext, s: &Sprite) -> bool {
-        if self.places.contains_key(&s.id) || s.dots.is_empty() {
+        let has = self.places.get(&s.id).copied();
+        if has.is_some() && !s.changes() || s.dots.is_empty() {
             return true;
         }
         // with its edges repeated around it, so neighbours don't show
         let (w, h) = (s.w as u32 + 2, s.h as u32 + 2);
-        if self.next[0] + w > SHEET {
+        if has.is_none() && self.next[0] + w > SHEET {
             self.next = [0, self.next[1] + self.row];
             self.row = 0;
         }
-        if w > SHEET || self.next[1] + h > SHEET {
+        if has.is_none() && (w > SHEET || self.next[1] + h > SHEET) {
             return false;
         }
         let dot = |i: u32| {
@@ -660,10 +660,13 @@ impl Sheet {
             [by(r), by(g), by(b), a]
         };
         let dots: Vec<[u8; 4]> = (0..w * h).map(dot).collect();
-        let [x, y] = self.next;
+        let [x, y] = has.map_or(self.next, |p| p.map(|v| v - 1));
         let part = D3D11_BOX { left: x, top: y, front: 0, right: x + w, bottom: y + h, back: 1 };
         // SAFETY: the box is inside the texture, and `dots` has its rows of `w` dots.
         unsafe { ctx.UpdateSubresource(&self.texture, 0, Some(&raw const part), dots.as_ptr().cast(), w * 4, 0) };
+        if has.is_some() {
+            return true;
+        }
         self.places.insert(s.id, [x + 1, y + 1]);
         self.next[0] += w;
         self.row = self.row.max(h);
@@ -813,7 +816,7 @@ mod tests {
     }
 
     /// Draws `RADCLIP_E4D`'s first recording at each of `RADCLIP_AT`'s times (as time, yaw, pitch and
-    /// zoom, separated by ;) into `RADCLIP_SHOTS`.
+    /// zoom, separated by ;) into `RADCLIP_SHOTS`, as large as `RADCLIP_SHAPE` says (1280x720).
     #[test]
     #[ignore = "needs a recording, and downloads from the archive"]
     fn pictures_of_a_recording() {
@@ -829,7 +832,9 @@ mod tests {
         stage.assets.cache.wait = super::super::cache::tests::later();
         let gpu = Gpu::new().unwrap();
         let mut painter = Painter::new(gpu.clone()).unwrap();
-        let size = (1280, 720);
+        let shape = std::env::var("RADCLIP_SHAPE").unwrap_or("1280x720".into());
+        let size = shape.split_once('x').map(|(w, h)| (w.parse().unwrap(), h.parse().unwrap())).unwrap();
+        stage.size = size;
         for (n, at) in var("RADCLIP_AT").split(';').enumerate() {
             let v: Vec<f64> = at.split(',').map(|v| v.parse().unwrap()).collect();
             let camera = Camera { yaw: v[1], pitch: v[2], zoom: v[3] };
@@ -841,7 +846,7 @@ mod tests {
                 });
                 let start = std::time::Instant::now();
                 let mut p = stage.at(v[0]);
-                let eye = stage.eye(&mut p, v[0], &camera, v[3] == 0., size);
+                let eye = stage.eye(&mut p, v[0], &camera, v[3] == 0.);
                 let staged = start.elapsed();
                 let mut pixels = vec![];
                 Uploader::new(gpu.clone())

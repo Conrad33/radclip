@@ -17,6 +17,8 @@ const SAME: f64 = 0.9;
 /// A map: 64 by 64 tiles, on four planes.
 pub struct Map {
     shown: Vec<bool>,
+    /// what's laid over the ground: one more than the number of a floor, or 0
+    floors: Vec<u16>,
     things: Vec<Object>,
 }
 
@@ -34,11 +36,17 @@ impl Map {
     /// Reads a map from its two files: the settings of its tiles, and what's on them.
     pub fn read(number: u32, tiles: &[u8], things: &[u8]) -> Res<Self> {
         let corner = ((number >> 8) as i32 * SIDE, (number & 255) as i32 * SIDE);
-        Ok(Self { shown: shown(tiles)?, things: scenery(things, corner)? })
+        let (shown, floors) = ground(tiles)?;
+        Ok(Self { shown, floors, things: scenery(things, corner)? })
     }
 
     pub fn shown(&self, plane: i32, x: i32, y: i32) -> bool {
         (0..4).contains(&plane) && self.shown[within(plane, x, y)]
+    }
+
+    /// The floor of a tile, by the plane it's stored on.
+    pub fn floor(&self, plane: i32, x: i32, y: i32) -> Option<i32> {
+        (0..4).contains(&plane).then(|| i32::from(self.floors[within(plane, x, y)]) - 1).filter(|f| *f >= 0)
     }
 
     /// Whether a scene is of the same build as this map: nearly all it started with on the ground is here.
@@ -63,11 +71,11 @@ impl Map {
     }
 }
 
-/// Which tiles are shown from below.
-fn shown(data: &[u8]) -> Res<Vec<bool>> {
+/// Which tiles are shown from below, and their floors.
+fn ground(data: &[u8]) -> Res<(Vec<bool>, Vec<u16>)> {
     let mut b = Bytes::new(data);
-    let mut out = vec![false; 4 * PLANE];
-    for tile in &mut out {
+    let (mut out, mut floors) = (vec![false; 4 * PLANE], vec![0; 4 * PLANE]);
+    for (tile, floor) in out.iter_mut().zip(&mut floors) {
         loop {
             match b.u16()? {
                 0 => break,
@@ -75,13 +83,13 @@ fn shown(data: &[u8]) -> Res<Vec<bool>> {
                     b.skip(1)?;
                     break;
                 }
-                2..=49 => b.skip(2)?,
+                2..=49 => *floor = b.u16()? as u16,
                 n @ 50..=81 => *tile = (n - 49) & SHOWN != 0,
                 _ => {}
             }
         }
     }
-    Ok(out)
+    Ok((out, floors))
 }
 
 /// Scenery, by what it is and then by where it is, each as the difference from the one before.
@@ -131,12 +139,12 @@ pub fn files<'a>(file: impl Fn(u32) -> Option<&'a [u8]>) -> Res<(&'a [u8], &'a [
 pub mod tests {
     use super::*;
 
-    /// A map's settings, with one tile shown from below.
+    /// A map's settings, with one tile shown from below that has floor 8.
     pub fn tiles(plane: i32, x: i32, y: i32) -> Vec<u8> {
         let mut out = vec![];
         for i in 0..4 * PLANE {
             if i == within(plane, x, y) {
-                out.extend([0, 49 + 8]);
+                out.extend([0, 2, 0, 9, 0, 49 + 8]);
             }
             out.extend([0, 0]);
         }
@@ -156,7 +164,8 @@ pub mod tests {
         for i in 0..things.len() {
             assert!(scenery(&things[..i], (0, 0)).is_err());
         }
-        assert!(shown(&[0; 9]).is_err());
+        assert!(ground(&[0; 9]).is_err());
+        assert_eq!((m.floor(1, 5, 6), m.floor(1, 5, 7), m.floor(4, 5, 6)), (Some(8), None, None));
         assert_eq!((number(3201, 3266), number(-1, 5), number(20_000, 5)), (Some(NUMBER), None, None));
     }
 

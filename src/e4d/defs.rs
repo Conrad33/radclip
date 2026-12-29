@@ -9,6 +9,7 @@ use super::bytes::{Bad, Bytes, Res, check};
 
 /// The groups of the configuration archive, each with a file per thing.
 pub const KIT: u32 = 3;
+pub const FLOOR: u32 = 4;
 pub const OBJECT: u32 = 6;
 pub const NPC: u32 = 9;
 pub const ITEM: u32 = 10;
@@ -16,6 +17,7 @@ pub const SEQUENCE: u32 = 12;
 pub const SPOT: u32 = 13;
 pub const HITSPLAT: u32 = 32;
 pub const BAR: u32 = 33;
+pub const SIGN: u32 = 35;
 
 /// Colours and textures changed on a model.
 #[derive(Clone, Default, Debug, PartialEq)]
@@ -38,6 +40,11 @@ pub struct ObjectDef {
     pub contoured: bool,
     pub size: (i32, i32),
     pub animation: i32,
+    /// what stands for it on the minimap: a picture on the ground and a sign over it, or -1
+    pub scene: i32,
+    pub sign: i32,
+    /// it can be used, which the minimap has walls in red for
+    pub used: bool,
     pub ambient: i32,
     pub contrast: i32,
     pub scale: [i32; 3],
@@ -59,6 +66,8 @@ pub struct FigureDef {
     pub size: i32,
     /// a creature drawn instead of players on its tile
     pub first: bool,
+    /// a creature that isn't on the minimap
+    pub unlisted: bool,
     /// an effect's own animation, and how it's turned in degrees
     pub animation: i32,
     pub turned: i32,
@@ -208,10 +217,10 @@ fn next(b: &mut Bytes, paint: &mut Paint) -> Res<i32> {
 }
 
 /// As `next`, for things with a name, and actions numbered from `action`.
-fn next_named(b: &mut Bytes, paint: &mut Paint, action: i32, all: i32) -> Res<i32> {
+fn next_named(b: &mut Bytes, paint: &mut Paint, used: &mut bool, action: i32, all: i32) -> Res<i32> {
     loop {
         match next(b, paint)? {
-            30..=34 => b.skip_text()?,
+            30..=34 => *used |= !b.text()?.eq_ignore_ascii_case("hidden"),
             249 => {
                 for _ in 0..b.u8()? {
                     let kind = b.u8()?;
@@ -250,11 +259,18 @@ fn skip_changes(b: &mut Bytes, width: usize, fallback: bool) -> Res<()> {
 
 pub fn object(data: &[u8]) -> Res<ObjectDef> {
     let mut b = Bytes::new(data);
-    let mut d = ObjectDef { size: (1, 1), animation: -1, scale: [128; 3], ..ObjectDef::default() };
+    let mut d = ObjectDef { size: (1, 1), animation: -1, scene: -1, sign: -1, scale: [128; 3], ..ObjectDef::default() };
+    // if it doesn't say, things with actions can be used, and those only for the ground
+    let (mut says, mut acts) = (None, false);
     loop {
-        match next_named(&mut b, &mut d.paint, 100, 42)? {
+        match next_named(&mut b, &mut d.paint, &mut acts, 100, 42)? {
             2 => b.skip_text()?,
-            0 => return Ok(d),
+            0 => {
+                let thing = !d.models.is_empty() && d.kinds.first().is_none_or(|k| *k == 10);
+                d.used = says.unwrap_or(thing || acts);
+                return Ok(d);
+            }
+            19 => says = Some(b.u8()? == 1),
             op @ (1 | 5 | 6 | 7) => {
                 let count = b.u8()?;
                 let (kinds, wide) = (op == 1 || op == 6, op >= 6);
@@ -271,12 +287,14 @@ pub fn object(data: &[u8]) -> Res<ObjectDef> {
             14 => d.size.0 = b.u8()?,
             15 => d.size.1 = b.u8()?,
             17 | 18 | 22 | 23 | 27 | 64 | 73 | 74 | 89 | 90 | 94 => {}
-            19 | 28 | 69 | 75 | 81 | 91 | 95 | 96 => b.skip(1)?,
+            28 | 69 | 75 | 81 | 91 | 95 | 96 => b.skip(1)?,
             21 => d.contoured = true,
             24 => d.animation = Some(b.u16()?).filter(|a| *a != 0xffff).unwrap_or(-1),
             29 => d.ambient = b.i8()?,
             39 => d.contrast = b.i8()? * 25,
-            61 | 68 | 82 => b.skip(2)?,
+            61 => b.skip(2)?,
+            68 => d.scene = b.u16()?,
+            82 => d.sign = b.u16()?,
             62 => d.mirrored = true,
             65 => d.scale[0] = b.u16()?,
             66 => d.scale[1] = b.u16()?,
@@ -321,11 +339,64 @@ pub fn spot(data: &[u8]) -> Res<FigureDef> {
     }
 }
 
+/// Reads the colour a floor has on the minimap, if it has one of its own there.
+pub fn floor(data: &[u8]) -> Res<Option<i32>> {
+    /// A floor of this colour isn't drawn.
+    const NONE: i32 = 0xff_00ff;
+    let mut b = Bytes::new(data);
+    let (mut colour, mut other, mut textured) = (0, None, false);
+    loop {
+        match b.u8()? {
+            0 => return Ok(other.or((!textured && colour != NONE).then_some(colour))),
+            1 => colour = b.u24()?,
+            2 => {
+                b.skip(1)?;
+                textured = true;
+            }
+            3 => textured = b.u16()? != 0xffff,
+            5 | 8 | 10 | 12 => {}
+            6 => b.skip_text()?,
+            7 => other = Some(b.u24()?),
+            9 | 15 => b.skip(2)?,
+            11 | 14 | 16 => b.skip(1)?,
+            13 => b.skip(3)?,
+            _ => return Err(Bad("an unknown field of a floor")),
+        }
+    }
+}
+
+/// Reads the sprite a sign of the minimap has, if it's shown there.
+pub fn sign(data: &[u8]) -> Res<Option<i32>> {
+    let mut b = Bytes::new(data);
+    let (mut sprite, mut shown) = (-1, false);
+    loop {
+        match b.u8()? {
+            1 => sprite = b.big_smart()?,
+            7 => shown = b.u8()? & 2 != 0,
+            2 | 18 | 25 => _ = b.big_smart()?,
+            3 | 10..=14 | 17 => b.skip_text()?,
+            4 | 5 | 23 => b.skip(3)?,
+            6 | 8 | 28..=30 => b.skip(1)?,
+            9 | 20 => b.skip(12)?,
+            15 => {
+                let n = b.u8()? as usize;
+                b.skip(4 * n + 4)?;
+                let m = b.u8()? as usize;
+                b.skip(4 * m + n)?;
+            }
+            16 => {}
+            19 => b.skip(2)?,
+            21 | 22 | 24 => b.skip(4)?,
+            _ => return Ok(Some(sprite).filter(|s| shown && *s >= 0)),
+        }
+    }
+}
+
 pub fn npc(data: &[u8]) -> Res<FigureDef> {
     let mut b = Bytes::new(data);
     let mut d = figure();
     loop {
-        match next_named(&mut b, &mut d.paint, 251, 42)? {
+        match next_named(&mut b, &mut d.paint, &mut false, 251, 42)? {
             0 => return Ok(d),
             op @ (1 | 61) => d.models = models(&mut b, op == 61)?,
             2 => d.name = b.text()?,
@@ -337,7 +408,8 @@ pub fn npc(data: &[u8]) -> Res<FigureDef> {
                 b.skip(n * if op == 60 { 2 } else { 4 })?;
             }
             99 | 111 => d.first = true,
-            93 | 107 | 109 | 122 | 123 | 129 | 130 | 145 | 147 => {}
+            93 | 107 => d.unlisted = true,
+            109 | 122 | 123 | 129 | 130 | 145 | 147 => {}
             97 => d.width = b.u16()?,
             98 => d.height = b.u16()?,
             100 => d.ambient = b.i8()?,
@@ -366,7 +438,7 @@ pub fn item(data: &[u8]) -> Res<ItemDef> {
     (d.note, d.bought, d.placeholder) = ([-1; 2], [-1; 2], [-1; 2]);
     let signed = |v: i32| if v > 32_767 { v - 65_536 } else { v };
     loop {
-        match next_named(&mut b, &mut d.paint, 200, 99)? {
+        match next_named(&mut b, &mut d.paint, &mut false, 200, 99)? {
             0 => return Ok(d),
             op @ (1 | 44) => d.model = model(&mut b, op == 44)?,
             4 => d.zoom = b.u16()?,
@@ -488,6 +560,24 @@ mod tests {
         let d = object(&data).unwrap();
         assert_eq!((d.models, d.kinds, d.size, d.animation), (vec![5, 6], vec![10, 22], (3, 1), -1));
         assert_eq!((d.paint.colours, d.mirrored, d.offset), (vec![(1, 2)], true, [-1, 0, 0]));
+    }
+
+    #[test]
+    fn what_the_minimap_shows_of_things() {
+        let d = object(&[68, 0, 7, 82, 1, 0, 0]).unwrap();
+        assert_eq!((d.scene, d.sign, d.used), (7, 256, false));
+        let used = |data: &[u8]| object(data).unwrap().used;
+        // things can be used, and walls if they have an action or say so
+        assert!(used(&[5, 1, 0, 5, 0]) && used(&[1, 1, 0, 5, 10, 0]) && !used(&[1, 1, 0, 5, 0, 0]));
+        assert!(used(&[1, 1, 0, 5, 0, 30, b'O', 0, 0]) && !used(&[1, 1, 0, 5, 0, 30, b'H', b'i', b'd', b'd', b'e', b'n', 0, 0]));
+        assert!(used(&[19, 1, 0]) && !used(&[5, 1, 0, 5, 19, 0, 0]));
+        assert!(npc(&[93, 0]).unwrap().unlisted && npc(&[107, 0]).unwrap().unlisted && !npc(&[0]).unwrap().unlisted);
+        assert_eq!(sign(&[19, 4, 101, 1, 5, 248, 8, 1, 7, 3, 0]).unwrap(), Some(0x5f8));
+        assert_eq!(sign(&[1, 5, 248, 15, 1, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 7, 1, 0]).unwrap(), None, "only on the world map");
+        assert_eq!(floor(&[1, 0xff, 0, 0xff, 7, 1, 2, 3, 0]).unwrap(), Some(0x01_0203));
+        let own = |data: &[u8]| floor(data).unwrap();
+        assert_eq!([own(&[1, 0xff, 0, 0xff, 0]), own(&[1, 9, 9, 9, 2, 1, 0]), own(&[1, 0, 0, 9, 5, 0])], [None, None, Some(9)]);
+        assert!(floor(&[99]).is_err() && sign(&[1]).is_err());
     }
 
     #[test]

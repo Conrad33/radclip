@@ -2,10 +2,11 @@
 
 use super::anim::{Library, Moves};
 use super::bytes::{Bad, Bytes, Res, check};
-use super::cache::{CONFIG, Cache, FONTS, Got, MAPS, MODELS, SOUNDS, SPRITES, TEXTURES, here};
+use super::cache::{CONFIG, Cache, FONTS, Got, INTERFACES, MAPS, MODELS, SOUNDS, SPRITES, TEXTURES, here};
 use super::defs::{self, BarDef, FigureDef, HitDef, ItemDef, KitDef, ObjectDef, Sequence};
 use super::flat::{self, Font, Sprite};
 use super::icons::{self, Style};
+use super::layout::{self, Rule};
 use super::maps::{self, Map};
 use super::model::{Lit, Model};
 use super::recording::{Look, Object};
@@ -139,6 +140,10 @@ pub struct Assets {
     icons: Kept<(i32, Style), Sprite>,
     flipped: Kept<(i32, bool, bool), Sprite>,
     maps: Kept<u32, Map>,
+    signs: Kept<i32, Option<i32>>,
+    floors: Kept<i32, Option<i32>>,
+    /// how the parts of the game's windows are placed, by window and part
+    rules: Kept<i32, HashMap<i32, Rule>>,
     library: Library,
     /// sound effects, ready to be mixed
     sounds: Kept<i32, Vec<f32>>,
@@ -176,6 +181,9 @@ impl Assets {
             icons: Kept::default(),
             flipped: Kept::default(),
             maps: Kept::default(),
+            signs: Kept::default(),
+            floors: Kept::default(),
+            rules: Kept::default(),
             library: Library::default(),
             sounds: Kept::default(),
             setups: HashMap::new(),
@@ -191,6 +199,8 @@ impl Assets {
 
     definition!(hitsplat, hitsplats, defs::HITSPLAT, defs::hitsplat, HitDef);
     definition!(bar, bars, defs::BAR, defs::bar, BarDef);
+    definition!(sign, signs, defs::SIGN, defs::sign, Option<i32>);
+    definition!(floor, floors, defs::FLOOR, defs::floor, Option<i32>);
 
     pub fn moves(&mut self, id: i32, s: &Sequence) -> Got<Moves> {
         self.library.moves(&self.cache, id as u32, s)
@@ -422,6 +432,27 @@ impl Assets {
         }
         let got = self.cache.group(MAPS, number).then(|g| Got::from(maps::files(|n| g.file(n)).and_then(|(t, o)| Map::read(number, t, o))));
         self.maps.keep(number, got)
+    }
+
+    /// How the parts of one of the game's windows are placed.
+    pub fn rules(&mut self, window: i32) -> Got<Arc<HashMap<i32, Rule>>> {
+        if let Some(r) = self.rules.get(&window) {
+            return r;
+        }
+        let got = u32::try_from(window).map_or(Got::Never, |g| self.cache.group(INTERFACES, g)).then(|g| {
+            let one = |n: u32| Some((n as i32, layout::rule(g.file(n)?).ok()?));
+            Got::Here(g.numbers().filter_map(one).collect())
+        });
+        self.rules.keep(window, got)
+    }
+
+    /// The colour a texture has from afar.
+    pub fn tint(&mut self, texture: i32) -> Got<[u8; 3]> {
+        self.texture(texture).then(|t| {
+            let seen = || t.pixels.iter().filter(|p| p[3] > 0);
+            let n = seen().count().max(1) as u32;
+            Got::Here(std::array::from_fn(|i| (seen().map(|p| u32::from(p[i])).sum::<u32>() / n) as u8))
+        })
     }
 
     /// All of a sprite's pictures.

@@ -305,9 +305,14 @@ pub struct Corner {
 }
 
 impl Tile<'_> {
+    /// One colour or texture, without a shape.
+    pub fn is_flat(&self) -> bool {
+        self.entry.first() == Some(&0) && self.entry.len() == 6
+    }
+
     /// The tile's visible faces, each with its texture or -1.
     pub fn faces(&self, mut each: impl FnMut([Corner; 3], i32)) {
-        let flat = self.entry.first() == Some(&0) && self.entry.len() == 6;
+        let flat = self.is_flat();
         let shaped = self.entry.first().is_some_and(|s| (2..=12).contains(s));
         if !flat && !shaped {
             return;
