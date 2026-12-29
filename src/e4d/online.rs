@@ -32,6 +32,12 @@ pub struct Supply {
     pub failed: bool,
     /// what's shown is still waiting for something
     pub loading: bool,
+    /// what's needed later in the recording is still being downloaded
+    pub ahead: bool,
+    /// some of it is on this computer
+    pub found: bool,
+    /// only what's on this computer is used, downloads from before included
+    pub offline: bool,
 }
 
 pub type Shared = Arc<Mutex<Supply>>;
@@ -52,9 +58,13 @@ impl Files {
         let without = cfg!(test) && std::env::var_os("RADCLIP_E4D").is_none() || std::env::var_os("RADPLAYER_NO_RUNELITE").is_some();
         let local = if without { None } else { RuneLite::folder() };
         let local = local.and_then(|f| RuneLite::open(&f));
+        let offline = supply.lock().unwrap_or_else(std::sync::PoisonError::into_inner).offline;
         Self {
             local,
-            online: Online::new(crate::settings::dir().join("game"), revision, Box::new(if cfg!(test) { |_: &[_]| () } else { curl })),
+            online: Online {
+                offline,
+                ..Online::new(crate::settings::dir().join("game"), revision, Box::new(if cfg!(test) { |_: &[_]| () } else { curl }))
+            },
             supply,
         }
     }
@@ -71,6 +81,7 @@ impl Groups for Files {
             None => wants.iter().map(|_| Err(Bad("not on this computer"))).collect(),
         };
         let rest: Vec<usize> = (0..wants.len()).filter(|i| out[*i].is_err()).collect();
+        self.supply().found |= rest.len() < wants.len();
         if rest.is_empty() {
             return out;
         }
@@ -80,7 +91,9 @@ impl Groups for Files {
         if self.supply().allowed == Some(true) {
             let wants: Vec<Want> = rest.iter().map(|i| wants[*i]).collect();
             for (i, got) in rest.into_iter().zip(self.online.fetch(&wants)) {
-                self.supply().failed |= got.is_err();
+                let mut s = self.supply();
+                (s.failed, s.found) = (s.failed || got.is_err(), s.found || got.is_ok());
+                drop(s);
                 out[i] = got;
             }
         }
@@ -96,11 +109,12 @@ pub struct Online {
     game: Option<(u64, Vec<Check>)>,
     /// downloads in a row that got nothing, and when the last was
     failed: (u32, Option<Instant>),
+    offline: bool,
 }
 
 impl Online {
     fn new(folder: PathBuf, revision: i32, download: Download) -> Self {
-        Self { folder, revision, download, game: None, failed: (0, None) }
+        Self { folder, revision, download, game: None, failed: (0, None), offline: false }
     }
 
     /// Gets files that are on disk already, or downloads them. `good` says whether one is right.
@@ -114,7 +128,7 @@ impl Online {
         let mut out: Vec<Res<Vec<u8>>> = all.iter().enumerate().map(|(i, (_, name))| read(i, &path(name))).collect();
         let rest: Vec<usize> = (0..all.len()).filter(|i| out[*i].is_err()).collect();
         let resting = self.failed.0 > 1 && self.failed.1.is_some_and(|t| t.elapsed() < REST);
-        if rest.is_empty() || resting || std::fs::create_dir_all(&self.folder).is_err() {
+        if rest.is_empty() || resting || self.offline || std::fs::create_dir_all(&self.folder).is_err() {
             return out;
         }
         if self.game.is_none() {
@@ -403,6 +417,21 @@ mod tests {
         assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0);
         assert!(o.fetch(&[model])[0].is_err() && o.fetch(&[model])[0].is_err());
         assert_eq!(asked.lock().unwrap().len(), 2, "it isn't asked again and again");
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn previews_use_only_whats_been_downloaded() {
+        let (pages, _) = pages();
+        let (folder, asked, make) = site("offline", pages);
+        let supply = Arc::new(Mutex::new(Supply { allowed: Some(true), offline: true, ..Supply::default() }));
+        let files = || Files { local: None, online: Online { offline: true, ..make() }, supply: supply.clone() };
+        assert!(files().fetch(&[TABLE])[0].is_err() && !supply.lock().unwrap().found);
+        assert!(asked.lock().unwrap().is_empty() && !folder.exists());
+        assert!(make().fetch(&[TABLE])[0].is_ok());
+        let before = asked.lock().unwrap().len();
+        assert!(files().fetch(&[TABLE])[0].is_ok() && supply.lock().unwrap().found);
+        assert_eq!(asked.lock().unwrap().len(), before);
         std::fs::remove_dir_all(folder).unwrap();
     }
 

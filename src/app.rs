@@ -15,6 +15,7 @@ use crate::thumbs::{CacheInfo, Thumbs};
 use crate::update::UpdateInfo;
 use crate::{clip, e4d, folder, frames, probe, recover, report, shell, thumbs, update};
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
@@ -312,7 +313,9 @@ pub struct App {
     /// the Video info panel's facts
     pub info: Info,
     pub sheet: Option<Sheet>,
-    sheet_at: Option<Instant>,
+    pub sheet_at: Option<Instant>,
+    /// false once the file it was made for isn't open any more
+    pub sheet_for: Arc<AtomicBool>,
     noted: Instant,
 
     // the window
@@ -378,6 +381,7 @@ impl App {
             info: Info::default(),
             sheet: None,
             sheet_at: None,
+            sheet_for: Arc::default(),
             noted: now,
             open: Open::None,
             page: Page::Main,
@@ -645,6 +649,7 @@ impl App {
         (self.info.probe, self.info.probe_err, self.info.probing) = (None, false, false);
         (self.info.times, self.info.counting) = (None, true);
         (self.sheet, self.sheet_at) = (None, None);
+        std::mem::replace(&mut self.sheet_for, Arc::new(AtomicBool::new(true))).store(false, Ordering::Relaxed);
         self.win.drag = None;
         report::note_video(&f.path);
         self.reqs.push(Req::Title(f.name.clone()));
@@ -1535,7 +1540,13 @@ impl App {
                     self.fresh.push((Fresh::Thumb(p), px));
                 }
             }
-            Msg::Sheet(p, Some((t, px))) if here(self, &p) => self.fresh.push((Fresh::Sheet(t), px)),
+            Msg::Sheet(p, Some((t, px))) if here(self, &p) => {
+                // the game's files a recording needs may have come since its picture was tried
+                if e4d::is_recording(&p) && self.list.thumbs.get(&p).is_some_and(|x| x.known && !x.loading && x.path.is_none()) {
+                    self.list.thumbs.remove(&p);
+                }
+                self.fresh.push((Fresh::Sheet(t), px));
+            }
             Msg::Encoders(e) => (self.enc, self.enc_loading) = (Some(*e), false),
             Msg::Progress(p) => self.clip.pct = p,
             Msg::GifTest(at, r) => {

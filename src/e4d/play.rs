@@ -5,15 +5,16 @@ use super::cache::Cache;
 use super::draw::Painter;
 use super::film::Film;
 use super::mix::Mixer;
-use super::online::{Files, Shared};
+use super::online::{Files, Shared, Supply};
 use super::read;
 use super::scene::{Camera, Stage};
 use crate::audio::RATE;
 use crate::gpu::{Frame, Gpu, Uploader};
+use crate::picture::Pixels;
 use crate::stretch::Sample;
 use std::io::Write;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 pub const FPS: f64 = 60.;
@@ -68,7 +69,7 @@ impl Player {
         let rec = read::recording(file, go_on).map_err(|e| format!("The recording can't be read: {}.", e.0))?;
         {
             let mut s = supply.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            (s.missing, s.failed, s.loading) = (false, false, false);
+            *s = Supply { allowed: s.allowed, offline: s.offline, ..Supply::default() };
         }
         let cache = Cache::new(Files::new(rec.revision, supply.clone()));
         let mixer = Mixer::new(&rec);
@@ -129,8 +130,11 @@ impl Player {
     /// While game files are being downloaded, asks for those needed later on too. True if there's more
     /// to do at once.
     pub fn look_ahead(&mut self) -> bool {
-        let s = self.supply.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
-        let Some(t) = self.ahead.filter(|_| s.missing && s.allowed == Some(true)) else { return false };
+        let mut s = self.supply.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let ahead = self.ahead.filter(|_| s.missing && s.allowed == Some(true));
+        s.ahead = ahead.is_some();
+        drop(s);
+        let Some(t) = ahead else { return false };
         let later;
         (self.ahead, later) = self.stage.look_ahead(t);
         self.ahead_later |= later;
@@ -207,12 +211,40 @@ pub struct Filmed {
 
 impl Filmed {
     pub fn new(path: &str, shot: Shot, go_on: impl FnMut() -> bool) -> Result<Self, String> {
-        let supply = Shared::default();
-        supply.lock().unwrap_or_else(std::sync::PoisonError::into_inner).allowed = shot.allowed;
+        let supply = Arc::new(Mutex::new(Supply { allowed: shot.allowed, ..Supply::default() }));
+        Self::with(supply, path, shot, go_on)
+    }
+
+    /// For small pictures of a recording, as the game's own camera saw it. Nothing is downloaded for them.
+    pub fn small(path: &str, go_on: impl FnMut() -> bool) -> Result<Self, String> {
+        let allowed = Some(true);
+        let supply = Arc::new(Mutex::new(Supply { allowed, offline: true, ..Supply::default() }));
+        Self::with(supply, path, Shot { camera: Camera::default(), recorded: true, allowed }, go_on)
+    }
+
+    fn with(supply: Shared, path: &str, shot: Shot, go_on: impl FnMut() -> bool) -> Result<Self, String> {
         let mut player = Player::open(path, supply.clone(), go_on)?;
         (player.view.camera, player.view.recorded) = (shot.camera, shot.recorded);
         let gpu = Gpu::new().map_err(|e| format!("The graphics card couldn't draw the recording: {e}"))?;
         Ok(Self { player, up: Uploader::new(gpu), supply })
+    }
+
+    pub fn duration(&self) -> f64 {
+        self.player.duration()
+    }
+
+    /// A picture at each time, `cols` to a row, and whether they have everything in them. Fails if none
+    /// of the game's files are here.
+    pub fn sheet(&mut self, at: &[f64], size: (u32, u32), cols: u32, go_on: &dyn Fn() -> bool) -> Result<(Pixels, bool), String> {
+        let mut all = vec![];
+        for t in at {
+            let frame = self.player.whole(&self.up, t.min(self.duration()), size, go_on)?;
+            if !self.supply.lock().unwrap_or_else(std::sync::PoisonError::into_inner).found {
+                return Err("the game's files aren't on this computer".into());
+            }
+            all.push(self.up.gpu.read(frame.texture().ok_or("no picture")?, size.0, size.1).map_err(|e| e.to_string())?);
+        }
+        Ok((tiled(&all, size, cols), self.complete().is_ok()))
     }
 
     /// Sends `n` pictures to a video, the time of each given by `at`.
@@ -270,11 +302,34 @@ impl Filmed {
     }
 }
 
+/// Puts pictures of one size next to each other, `cols` to a row.
+fn tiled(all: &[Vec<u8>], (w, h): (u32, u32), cols: u32) -> Pixels {
+    let (row, cols) = (w as usize * 4, cols as usize);
+    let rows = all.len().div_ceil(cols);
+    let mut data = vec![0; row * cols * h as usize * rows];
+    for (i, p) in all.iter().enumerate() {
+        for (y, line) in p.chunks_exact(row).enumerate() {
+            let to = ((i / cols * h as usize + y) * cols + i % cols) * row;
+            data[to..to + row].copy_from_slice(line);
+        }
+    }
+    Pixels { w: w * cols as u32, h: h * rows as u32, data }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::clip::{ClipOpts, ClipState, Format};
     use crate::engine::Engine;
+
+    #[test]
+    fn small_pictures_are_put_side_by_side() {
+        let p = |c: u8| vec![c; 2 * 2 * 4];
+        let s = tiled(&[p(1), p(2), p(3)], (2, 2), 2);
+        assert_eq!((s.w, s.h), (4, 4));
+        let at = |x: usize, y: usize| s.data[(y * 4 + x) * 4];
+        assert_eq!([at(1, 1), at(2, 0), at(0, 2), at(1, 3), at(3, 3)], [1, 2, 3, 3, 0]);
+    }
 
     /// Plays a real recording as the app does, then makes clips of it: how long things take, and
     /// that ffmpeg reads back as many frames as there should be.

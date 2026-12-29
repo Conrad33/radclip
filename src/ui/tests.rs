@@ -566,7 +566,7 @@ fn a_recording_starts_from_the_games_own_camera() {
     let camera = serde_json::json!({"camera": [3200.5, 3192.5, 600, 0, 200, 1026, 765, 513]});
     let (mut h, dir) = recording_of("own-camera", &[serde_json::json!({"type": "osrs.camera", "elapsed_s": 0.1, "payload": camera})]);
     h.state_mut().set_playing(false);
-    assert_eq!(h.state().recorded_view(), Some(true));
+    until(&mut h, "a frame", |a| a.recorded_view() == Some(true));
     let menu = |h: &mut Harness<'_, App>, name: &str| {
         let at = egui::pos2(300.0, 400.0);
         let button = |pressed| egui::Event::PointerButton {
