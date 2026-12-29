@@ -2,12 +2,13 @@
 
 use super::assets::Assets;
 use super::cache::Cache;
+use super::camera::Camera;
 use super::draw::Painter;
 use super::film::Film;
 use super::mix::{Mixer, TRACKS};
 use super::online::{Files, Shared, Supply};
 use super::read;
-use super::scene::{Camera, Stage};
+use super::scene::Stage;
 use super::screen::Show;
 use crate::audio::RATE;
 use crate::gpu::{Frame, Gpu, Uploader};
@@ -193,15 +194,7 @@ impl Player {
         self.stage.show = self.view.show;
         let mut picture = self.stage.at(t);
         self.orbit = picture.orbit();
-        let eye = picture.eye(&self.view.camera, self.view.recorded);
-        let own = picture.seen.is_some() && self.view.recorded;
-        let eye = match &picture.screen {
-            Some(s) if own => eye.behind(s, size),
-            _ => eye,
-        };
-        if !own {
-            picture.fade(&eye, &mut self.stage.assets);
-        }
+        let eye = self.stage.eye(&mut picture, t, &self.view.camera, self.view.recorded, size);
         let mut partial = false;
         let frame = up.drawn(size, t, dur, |to| {
             partial = painter.draw(&picture, &eye, &mut self.stage.assets, to, size)?;

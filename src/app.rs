@@ -306,6 +306,8 @@ pub struct App {
     pub error: bool,
     /// nothing has been shown yet, since this moment
     pub starting: Option<Instant>,
+    /// the middle mouse button turning a recording's camera
+    pub turn: e4d::Turn,
     /// the playback options kept between runs
     pub prefs: Prefs,
     pub a_sel: Option<Vec<usize>>,
@@ -393,6 +395,7 @@ impl App {
             upd_at: None,
             build: BuildInfo::current(),
             consent: Consent::Ask,
+            turn: e4d::Turn::default(),
             win: Win {
                 menu: false,
                 snack: None,
@@ -648,6 +651,7 @@ impl App {
         let recording = e4d::is_recording(&f.path);
         if recording && self.cur().is_none_or(|c| c.path != f.path) {
             self.engine.look(|v| (v.camera, v.recorded) = (e4d::Camera::default(), true));
+            self.turn = e4d::Turn::default();
         }
         self.list.idx = Some(i);
         pl::visit(&mut self.list.hist, &f.path);

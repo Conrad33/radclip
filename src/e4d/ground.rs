@@ -92,11 +92,6 @@ impl Terrain {
         }
     }
 
-    /// Whether the recording gives any of the ground's tiles or heights.
-    pub fn is_empty(&self) -> bool {
-        self.blocks.is_empty()
-    }
-
     /// The plane a tile is stored on.
     pub fn stored_plane(&self, x: i32, y: i32, plane: i32) -> i32 {
         plane + i32::from(plane < 3 && self.is_bridge(x, y))
@@ -109,7 +104,7 @@ impl Terrain {
         Some(Tile { x, y, entry, heights: [h(0, 0)?, h(1, 0)?, h(1, 1)?, h(0, 1)?] })
     }
 
-    fn corner_height(&self, x: i32, y: i32, plane: i32) -> Option<f32> {
+    pub fn corner_height(&self, x: i32, y: i32, plane: i32) -> Option<f32> {
         if let Some(h) = self.block(plane, x, y).map(|b| b.heights[within(x, y)]).filter(|h| *h != UNKNOWN) {
             return Some(-h as f32);
         }

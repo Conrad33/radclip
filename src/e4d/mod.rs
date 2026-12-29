@@ -6,6 +6,7 @@ mod assets;
 mod bytes;
 mod bzip2;
 mod cache;
+mod camera;
 mod defs;
 mod draw;
 mod film;
@@ -16,7 +17,6 @@ mod json;
 mod maps;
 mod mix;
 mod model;
-mod old;
 mod online;
 mod play;
 pub mod read;
@@ -29,10 +29,10 @@ mod synth;
 mod voice;
 mod vorbis;
 
+pub use camera::{Camera, Turn};
 pub use mix::{TRACKS, wav};
 pub use online::{SITE, Shared as SharedSupply, Supply};
 pub use play::{FPS, Filmed, Player, SIZE, Shot, View, is_recording};
-pub use scene::Camera;
 pub use screen::Show;
 #[cfg(test)]
 pub use voice::tests::piece as voice;

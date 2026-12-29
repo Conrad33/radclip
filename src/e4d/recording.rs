@@ -1,14 +1,13 @@
 //! What a recording holds, and where everything in it is at a moment.
 
 use super::ground::Terrain;
-use super::old::Cells;
 use super::screen::Screen;
 use super::voice::Voice;
 use std::collections::HashMap;
 use std::f64::consts::{PI, TAU};
 
 /// The sky when a recording gives no colour for it.
-const SKY: i32 = 0x17_1b_22;
+const SKY: i32 = 0;
 /// The most time and distance between two places someone is moved smoothly between.
 const MAX_GAP: f64 = 1.2;
 const MAX_STEP: f64 = 8.;
@@ -94,8 +93,6 @@ pub struct Look {
 pub struct Scene {
     pub start: f64,
     pub terrain: Terrain,
-    /// the ground of older recordings
-    pub cells: Cells,
     pub actors: Vec<Actor>,
     pub names: HashMap<String, usize>,
     pub objects: Vec<Vec<Object>>,
@@ -242,7 +239,6 @@ impl Scene {
         Self {
             start,
             terrain,
-            cells: Cells::new(),
             actors: vec![],
             names: HashMap::new(),
             objects: vec![],

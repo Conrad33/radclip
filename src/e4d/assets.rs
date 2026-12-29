@@ -3,7 +3,7 @@
 use super::anim::{Library, Moves};
 use super::bytes::{Bad, Bytes, Res, check};
 use super::cache::{CONFIG, Cache, FONTS, Got, MAPS, MODELS, SOUNDS, SPRITES, TEXTURES, here};
-use super::defs::{self, BarDef, FigureDef, FloorDef, HitDef, ItemDef, KitDef, ObjectDef, Sequence};
+use super::defs::{self, BarDef, FigureDef, HitDef, ItemDef, KitDef, ObjectDef, Sequence};
 use super::flat::{self, Font, Sprite};
 use super::icons::{self, Style};
 use super::maps::{self, Map};
@@ -120,14 +120,6 @@ pub struct Texture {
     pub flow: [f32; 2],
 }
 
-impl Texture {
-    /// Whether there's nothing at a point, in parts of its side.
-    pub fn clear(&self, u: f32, v: f32) -> bool {
-        let at = |c: f32| (c.rem_euclid(1.) * SIDE as f32) as usize % SIDE;
-        self.pixels[at(v) * SIDE + at(u)][3] == 0
-    }
-}
-
 pub const SIDE: usize = 128;
 
 pub struct Assets {
@@ -146,8 +138,6 @@ pub struct Assets {
     fonts: Kept<i32, Font>,
     icons: Kept<(i32, Style), Sprite>,
     flipped: Kept<(i32, bool, bool), Sprite>,
-    unders: Kept<i32, FloorDef>,
-    overs: Kept<i32, FloorDef>,
     maps: Kept<u32, Map>,
     library: Library,
     /// sound effects, ready to be mixed
@@ -185,8 +175,6 @@ impl Assets {
             fonts: Kept::default(),
             icons: Kept::default(),
             flipped: Kept::default(),
-            unders: Kept::default(),
-            overs: Kept::default(),
             maps: Kept::default(),
             library: Library::default(),
             sounds: Kept::default(),
@@ -203,9 +191,6 @@ impl Assets {
 
     definition!(hitsplat, hitsplats, defs::HITSPLAT, defs::hitsplat, HitDef);
     definition!(bar, bars, defs::BAR, defs::bar, BarDef);
-
-    definition!(under, unders, defs::UNDERLAY, defs::underlay, FloorDef);
-    definition!(over, overs, defs::OVERLAY, defs::overlay, FloorDef);
 
     pub fn moves(&mut self, id: i32, s: &Sequence) -> Got<Moves> {
         self.library.moves(&self.cache, id as u32, s)

@@ -547,6 +547,7 @@ fn dragging_and_the_wheel_move_a_recordings_camera() {
         h.run_steps(1);
         h.event(egui::Event::PointerMoved(to));
         h.run_steps(2);
+        h.run_steps(6);
         h.event(button(to, with, false));
         h.run_steps(2);
         assert!(!h.state().playing, "a drag isn't a click");
@@ -556,14 +557,15 @@ fn dragging_and_the_wheel_move_a_recordings_camera() {
     assert_eq!(drag(&mut h, egui::PointerButton::Primary), start);
     // what's seen follows the pointer to the right, and the camera rises as it goes down
     let turned = drag(&mut h, egui::PointerButton::Middle);
-    assert_eq!((turned.yaw, turned.pitch), ((start.yaw - 180.0).rem_euclid(2048.0), start.pitch + 20.0));
+    let to = ((start.yaw - 120.0).rem_euclid(2048.0), start.pitch + 21.0);
+    assert!((turned.yaw - to.0).abs() < 1e-6 && (turned.pitch - to.1).abs() < 1e-6, "{turned:?}");
     // without moving it does nothing
     h.event(button(at, egui::PointerButton::Middle, true));
     h.event(button(at, egui::PointerButton::Middle, false));
     h.run_steps(2);
     assert!(h.state().engine.view().camera == turned && !h.state().playing);
     wheel_at(&mut h, at, 3.0);
-    assert!(h.state().engine.view().camera.distance < start.distance);
+    assert_eq!(h.state().engine.view().camera.zoom, start.zoom + 25.0);
     h.event(button(at, egui::PointerButton::Secondary, true));
     h.event(button(at, egui::PointerButton::Secondary, false));
     h.run_steps(2);
@@ -599,8 +601,8 @@ fn a_recording_starts_from_the_games_own_camera() {
     wheel_at(&mut h, egui::pos2(300.0, 400.0), 3.0);
     let v = h.state().engine.view();
     assert!(!v.recorded && v.camera.yaw < 1e-6 && (v.camera.pitch - 200.0).abs() < 1e-6);
-    let far = 1024f64.hypot(510.0) / 1.14;
-    assert!((v.camera.distance - far).abs() < 1.0, "{} {far}", v.camera.distance);
+    // 1026 of 513 is 2, which the game has at a zoom of 610
+    assert!((v.camera.zoom - 635.0).abs() < 1.0, "{}", v.camera.zoom);
     menu(&mut h, "Recorded camera");
     assert_eq!(h.state().recorded_view(), Some(true));
     menu(&mut h, "Recorded camera");

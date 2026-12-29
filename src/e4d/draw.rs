@@ -18,13 +18,8 @@ const TEXTURES: u32 = 256;
 const MIPS: u32 = 8;
 /// Drop meshes from the graphics card once they've gone this many pictures without being drawn.
 const FORGET: u64 = 600;
-/// A shadow's size east and north in tiles, how dark it is, and how it's kept above bumps in the ground.
 /// The side of the texture with all flat pictures.
 const SHEET: u32 = 2048;
-/// The most opacity of scenery in front of the player.
-const FADED: u8 = 59;
-const SHADOW: (f32, f32, u8) = (0.48, 0.38, 100);
-const SHADOW_LIFT: f32 = 24.;
 
 const HLSL: &[u8] = include_bytes!("scene.hlsl");
 
@@ -337,7 +332,6 @@ impl Painter {
         let floor = run(&mut |out| moved(out, &p.floor, focus));
         let under = run(&mut |out| moved(out, &p.under, focus));
         let things = run(&mut |out| moved(out, &p.things, focus));
-        let shadows = run(&mut |out| p.people.iter().for_each(|p| shadow(out, from_focus(p, focus))));
         let people: Vec<Run> = p.people.iter().map(|p| run(&mut |out| person(out, p, focus, eye))).collect();
         let clear = run(&mut |out| see_through(out, p, eye));
         self.fill(&moving)?;
@@ -359,8 +353,8 @@ impl Painter {
             let along = |v: f32| (f64::from(v) * p.tick).rem_euclid(1.) as f32;
             flow[t as usize] = [along(by[0]), along(by[1]), 0., 0.];
         }
-        // the game's colours are brightened when they're drawn, the sky with them
-        let sky = p.sky.map(|c| (f32::from(c) / 255.).powf(0.8));
+        // unlike the game's other colours, this one isn't brightened
+        let sky = p.sky.map(|c| f32::from(c) / 255.);
         let viewport = D3D11_VIEWPORT { Width: w, Height: h, MaxDepth: 1., ..Default::default() };
         let c = self.ctx.clone();
         // SAFETY: the context is only used here, every object it's given is alive until the commands have
@@ -386,8 +380,6 @@ impl Painter {
             self.run(run);
             self.stored(list, focus)?;
         }
-        self.state(false, Some(&self.blend));
-        self.run(shadows);
         for r in people {
             self.state(false, Some(&self.blend));
             self.run(r.clone());
@@ -748,35 +740,9 @@ fn see_through(out: &mut Vec<Vertex>, p: &Picture, eye: &Eye) {
     for m in [&p.floor, &p.under, &p.things].into_iter().flatten().filter(|m| !m.mesh.clear.is_empty()) {
         all.extend(m.mesh.clear.iter().map(placed(m, p.focus)));
     }
-    for m in &p.faded {
-        let place = placed(m, p.focus);
-        all.extend(m.mesh.solid.iter().chain(&m.mesh.clear).map(|v| {
-            let [r, g, b, a] = v.colour;
-            Vertex { colour: [r, g, b, a.min(FADED)], ..place(v) }
-        }));
-    }
     let mut order: Vec<(f32, &[Vertex; 3])> = all.as_chunks::<3>().0.iter().map(|t| (distance(eye, t), t)).collect();
     order.sort_by(|a, b| b.0.total_cmp(&a.0));
     out.extend(order.iter().flat_map(|(_, t)| *t));
-}
-
-/// A soft dark spot under someone's feet.
-fn shadow(out: &mut Vec<Vertex>, at: [f32; 3]) {
-    const PARTS: u16 = 16;
-    let (east, north, dark) = SHADOW;
-    let spot = |colour, x: f32, y: f32| Vertex {
-        at: [at[0] + (x * east + 0.12) * 128., at[1] + (y * north + 0.1) * 128., at[2]],
-        colour,
-        lift: SHADOW_LIFT,
-        ..Vertex::default()
-    };
-    let rim = |i: u16| {
-        let (y, x) = (f32::from(i) * std::f32::consts::TAU / f32::from(PARTS)).sin_cos();
-        spot([0; 4], x, y)
-    };
-    for i in 0..PARTS {
-        out.extend([spot([0, 0, 0, dark], 0., 0.), rim(i), rim(i + 1)]);
-    }
 }
 
 /// A texture and its smaller copies, each half the size of the one before, with colours multiplied by
@@ -802,8 +768,9 @@ fn smaller(pixels: &[[u8; 4]]) -> Vec<Vec<[u8; 4]>> {
 #[cfg(test)]
 mod tests {
     use super::super::cache::{Cache, RuneLite};
+    use super::super::camera::Camera;
     use super::super::read::recording;
-    use super::super::scene::{Camera, Stage};
+    use super::super::scene::Stage;
     use super::*;
     use crate::gpu::Uploader;
     use crate::picture::{Pixels, png};
@@ -832,7 +799,7 @@ mod tests {
         let mut dots = vec![];
         Uploader::new(gpu.clone())
             .drawn(size, 0., 0., |to| {
-                painter.draw(&p, &Eye::new(&Camera::default()), &mut assets, to, size)?;
+                painter.draw(&p, &Eye::new(0., 290., 2000., 1.), &mut assets, to, size)?;
                 dots = gpu.read(to, size.0, size.1)?;
                 Ok(())
             })
@@ -845,7 +812,7 @@ mod tests {
     }
 
     /// Draws `RADCLIP_E4D`'s first recording at each of `RADCLIP_AT`'s times (as time, yaw, pitch and
-    /// distance, separated by ;) into `RADCLIP_SHOTS`.
+    /// zoom, separated by ;) into `RADCLIP_SHOTS`.
     #[test]
     #[ignore = "needs a recording and RuneLite's game files"]
     fn pictures_of_a_recording() {
@@ -862,8 +829,8 @@ mod tests {
         let size = (1280, 720);
         for (n, at) in var("RADCLIP_AT").split(';').enumerate() {
             let v: Vec<f64> = at.split(',').map(|v| v.parse().unwrap()).collect();
-            let camera = Camera { yaw: v[1], pitch: v[2], distance: v[3] };
-            // no distance is the recorded camera
+            let camera = Camera { yaw: v[1], pitch: v[2], zoom: v[3] };
+            // no zoom is the recorded camera
             for _ in 0..3 {
                 println!("from maps: {:?}", {
                     let m = stage.added();
@@ -871,14 +838,7 @@ mod tests {
                 });
                 let start = std::time::Instant::now();
                 let mut p = stage.at(v[0]);
-                let eye = p.eye(&camera, v[3] == 0.);
-                let eye = match &p.screen {
-                    Some(s) if v[3] == 0. => eye.behind(s, size),
-                    _ => eye,
-                };
-                if v[3] > 0. {
-                    p.fade(&eye, &mut stage.assets);
-                }
+                let eye = stage.eye(&mut p, v[0], &camera, v[3] == 0., size);
                 let staged = start.elapsed();
                 let mut pixels = vec![];
                 Uploader::new(gpu.clone())

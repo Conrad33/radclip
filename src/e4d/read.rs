@@ -4,7 +4,6 @@
 use super::bytes::{Bad, Res, check};
 use super::ground;
 use super::json::{Json, array, at, flag, float, int, number, text, unsigned};
-use super::old::Cell;
 use super::recording::*;
 use super::rows::{self, Move};
 use super::signs;
@@ -24,7 +23,6 @@ const MAX_DROPS: usize = 50_000;
 const MAX_OPEN_DROPS: usize = 256;
 const MAX_SHOTS: usize = 20_000;
 const MAX_SPOTS: usize = 10_000;
-const MAX_CELLS: usize = 100_000;
 const MAX_SOUNDS: usize = 100_000;
 const MAX_CAMERAS: usize = 1_000_000;
 /// how many hits, lines said and changes of icons there can be
@@ -62,7 +60,6 @@ struct Reader {
     objects: usize,
     looks: usize,
     ground: usize,
-    cells: usize,
     drops: usize,
     shots: usize,
     spots: usize,
@@ -126,7 +123,6 @@ impl Reader {
                     ground::read(p, &mut self.scene().terrain, base, (ground::SCENE, ground::SCENE))?;
                 }
             }
-            "mccr.spatial_snapshot" => array(p, "cells").iter().try_for_each(|c| self.cell(c))?,
             "osrs.instance_heights" => self.instance_heights(p)?,
             "presence" => {
                 let a = self.actor(who)?;
@@ -296,27 +292,6 @@ impl Reader {
         let was = self.scene().actors[actor].ticks.last().copied();
         let had = was.filter(|w| self.goes_on(actor, w, s)).and_then(|w| w.graphic).filter(|g| g.id == id);
         s.graphic = Some(Graphic { id, height, start: had.map_or(s.t, |g| g.start) });
-    }
-
-    /// A tile of older recordings, in another game's way: east, up (8 to a plane), south, and its kind.
-    fn cell(&mut self, c: &Json) -> Res<()> {
-        let c = c.as_array().filter(|c| c.len() >= 4).ok_or(Bad("a short ground tile"))?;
-        let kind = c[3].as_str().unwrap_or_default();
-        let (over, id) = match (kind.strip_prefix("osrs:underlay:"), kind.strip_prefix("osrs:overlay:")) {
-            (Some(id), _) => (false, id),
-            (_, Some(id)) => (true, id),
-            _ => return Ok(()),
-        };
-        self.cells += 1;
-        check(self.cells <= MAX_CELLS, "too much ground")?;
-        let id = id.parse::<i32>().ok().filter(|i| (0..=0xffff).contains(i)).ok_or(Bad("a kind of ground"))?;
-        let (x, up, y) = (at(c, 0)? as i32, at(c, 1)? as i32, -(at(c, 2)? as i32));
-        let plane = plane(up.div_euclid(8))?;
-        // numbered from 1
-        if id > 0 && x.abs() <= 100_000 && y.abs() <= 100_000 {
-            self.scene().cells.insert((plane, x, y), Cell { over, id: id - 1, height: -up.rem_euclid(8) * 128 });
-        }
-        Ok(())
     }
 
     fn instance_heights(&mut self, p: &Json) -> Res<()> {
@@ -818,17 +793,6 @@ pub mod tests {
         assert_eq!((s(0.9).at[0], s(0.9).yaw, s(0.9).zoom), (3200., 2040., 2.));
         assert!((s(1.05).at[0] - 3200.5).abs() < 1e-6 && (s(1.05).yaw - 2048.).abs() < 1e-6, "turns the short way");
         assert_eq!((s(1.19).at[0], s(1.5).at[0]), (3201., 3300.), "jumps when it's far");
-    }
-
-    #[test]
-    fn older_ground_is_kept_by_its_kind() {
-        let cells =
-            json!([[3200, 9, -3201, "osrs:underlay:5"], [3200, 0, -3202, "osrs:overlay:1"], [1, 0, -1, "osrs:ground"], [1, 0, -1, "air"]]);
-        let r = read(&[row("mccr.spatial_snapshot", 0.1, json!({"cells": cells}))]).unwrap();
-        let c = &r.scenes[0].cells;
-        assert_eq!(c.len(), 2);
-        assert_eq!(c[&(1, 3200, 3201)], Cell { over: false, id: 4, height: -128 });
-        assert_eq!(c[&(0, 3200, 3202)], Cell { over: true, id: 0, height: 0 });
     }
 
     #[test]

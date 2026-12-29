@@ -21,14 +21,14 @@ pub fn video(ui: &mut Ui, app: &mut App) {
     let sense = if recording { Sense::CLICK | Sense::DRAG } else { Sense::CLICK };
     let resp = ui.interact(all(app), Id::unique("video"), sense);
     if recording {
-        let turn = if resp.dragged_by(egui::PointerButton::Middle) { resp.drag_delta() } else { egui::Vec2::ZERO };
+        let turn = turned(ui, app, &resp);
         let wheel = |e: &egui::Event| if let egui::Event::MouseWheel { delta, .. } = e { delta.y / 3.0 } else { 0.0 };
         let steps: f32 = if resp.hovered() { ui.input(|i| i.events.iter().map(wheel).sum()) } else { 0.0 };
-        if (turn != egui::Vec2::ZERO || steps != 0.0) && app.recorded_view() == Some(true) {
+        if (turn != [0.0; 2] || steps != 0.0) && app.recorded_view() == Some(true) {
             app.see_as_recorded(false);
         }
         app.engine.look(|v| {
-            v.camera.drag(f64::from(turn.x), f64::from(turn.y));
+            v.camera.turn(turn);
             v.camera.zoom(f64::from(steps));
         });
     }
@@ -45,6 +45,24 @@ pub fn video(ui: &mut Ui, app: &mut App) {
     if !app.about.open {
         menus::video(&resp, app);
     }
+}
+
+/// How far the middle mouse button turns a recording's camera in this frame.
+fn turned(ui: &Ui, app: &mut App, video: &egui::Response) -> [f64; 2] {
+    let (down, from, at, dt) = ui.input(|i| (i.pointer.middle_down(), i.pointer.press_origin(), i.pointer.latest_pos(), i.unstable_dt));
+    let dots = |p: Option<egui::Pos2>| p.map_or([0; 2], |p| [p.x as i32, p.y as i32]);
+    let going = app.turn.active();
+    if !down {
+        app.turn.release();
+    } else if video.is_pointer_button_down_on() {
+        app.turn.press(dots(from));
+    }
+    if !app.turn.active() {
+        return [0.0; 2];
+    }
+    ui.ctx().request_repaint();
+    // it starts now, however long ago the last frame was
+    if going { app.turn.go(f64::from(dt), dots(at.or(from))) } else { [0.0; 2] }
 }
 
 pub fn empty(ui: &mut Ui, app: &mut App) {

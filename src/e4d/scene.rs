@@ -3,31 +3,30 @@
 use super::anim::{self, At, Moves, frame_at};
 use super::assets::{Assets, Key, Thing, eighth, quarter};
 use super::cache::{Got, here};
+use super::camera::{CYCLE, Camera, distance, least_pitch};
 use super::defs::Sequence;
 use super::flat::Piece;
 use super::flat::Sign;
 use super::ground::{self, SCENE, Terrain, Tile};
+use super::maps;
 use super::model::{UNSEEN, rgb};
 use super::recording::{Afloat, Boat, Look, Object, Recording, Sample, Scene, Seen, last_by};
 use super::screen::{Canvas, Show};
 use super::signs::{self, Person};
-use super::{maps, old};
 use std::collections::{HashMap, HashSet};
-use std::f64::consts::PI;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// The game's units along a tile.
 pub const TILE: f64 = 128.;
-/// How far away people, and shots and spells, are shown, in tiles.
-const PEOPLE_FAR: f64 = 32.;
-const EFFECTS_FAR: f64 = 24.;
-/// How much of what's ahead fits in the picture: at a distance of this, something as high as half of it.
+/// How far away what isn't scenery is shown, in tiles.
+const FAR: f64 = 32.;
 /// How high the game's picture is taken to be when a recording doesn't have its window, in dots.
 const GAME_HEIGHT: f32 = 540.;
-const FOCAL: f32 = 840. / 198.;
-const MOST_PEOPLE: usize = 160;
-const MOST_EFFECTS: usize = 64;
+/// More than the game has at once.
+const MOST: usize = 2048;
+/// For how many of its cycles where the camera was before still tells where it is.
+const CYCLES: i32 = 400;
 /// Tiles along a side of the squares the ground and scenery are kept in, and how many of those are shown
 /// each way.
 const SQUARE: i32 = 8;
@@ -63,8 +62,6 @@ pub struct Mesh {
     pub clear: Vec<Vertex>,
     /// what's drawn over what, for people: by triangle, of the solid ones and then the clear ones
     pub order: Vec<u8>,
-    /// how far its farthest corner is
-    pub reach: f32,
 }
 
 #[derive(Clone)]
@@ -79,7 +76,7 @@ pub struct Placed {
 /// Everything at a moment, in the order it's drawn.
 #[derive(Default)]
 pub struct Picture {
-    /// what the camera turns around
+    /// what the camera looks at
     pub focus: [f64; 3],
     pub sky: [u8; 3],
     pub floor: Vec<Placed>,
@@ -87,10 +84,6 @@ pub struct Picture {
     pub under: Vec<Placed>,
     pub people: Vec<Placed>,
     pub things: Vec<Placed>,
-    /// which of `things` are scenery on the ground
-    pub scenery: std::ops::Range<usize>,
-    /// scenery in front of the player, drawn so they can be seen
-    pub faded: Vec<Placed>,
     /// what's flat, over everything else
     pub signs: Vec<Sign>,
     /// the game's interface, over that
@@ -119,33 +112,6 @@ impl Shown {
     }
 }
 
-/// Where someone looks from. Kept while a recording plays.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Camera {
-    pub yaw: f64,
-    pub pitch: f64,
-    pub distance: f64,
-}
-
-impl Default for Camera {
-    fn default() -> Self {
-        Self { yaw: 0., pitch: 290., distance: 2300. }
-    }
-}
-
-impl Camera {
-    /// Turns it by a drag of so many pixels.
-    pub fn drag(&mut self, dx: f64, dy: f64) {
-        self.yaw = (self.yaw - dx * 3.).rem_euclid(2048.);
-        self.pitch = (self.pitch + dy * 2.).clamp(64., 500.);
-    }
-
-    /// Moves it closer by so many steps of the wheel, or away.
-    pub fn zoom(&mut self, steps: f64) {
-        self.distance = (self.distance * 1.14f64.powf(-steps)).clamp(490., 4800.);
-    }
-}
-
 /// A recording and the game's data, with what's been made of them so far.
 pub struct Stage {
     pub rec: Arc<Recording>,
@@ -159,8 +125,8 @@ pub struct Stage {
     placed: HashMap<(usize, usize), Option<Placed>>,
     meshes: HashMap<Pose, Arc<Mesh>>,
     decks: HashMap<usize, Arc<Mesh>>,
-    /// the ground worked out for an older recording
-    old: Option<Arc<Terrain>>,
+    /// how high the highest ground around a tile is
+    highs: HashMap<(i32, i32, i32), f32>,
     /// what the game's maps add: which of them are of the same build, scenery under bridges, and what
     /// shows from the planes above another, by square
     maps: HashMap<u32, bool>,
@@ -219,7 +185,7 @@ impl Stage {
             placed: HashMap::new(),
             meshes: HashMap::new(),
             decks: HashMap::new(),
-            old: None,
+            highs: HashMap::new(),
             maps: HashMap::new(),
             added: vec![],
             above: HashMap::new(),
@@ -239,7 +205,7 @@ impl Stage {
         self.floors.clear();
         self.placed.clear();
         self.decks.clear();
-        self.old = None;
+        self.highs.clear();
         self.maps.clear();
         self.added.clear();
         self.above.clear();
@@ -255,17 +221,7 @@ impl Stage {
         let sky = rec.sky_at(t).to_be_bytes();
         let mut out = Picture { sky: [sky[1], sky[2], sky[3]], tick: (t * 50. + 1e-7).floor(), ..Picture::default() };
         let Some((scene, centre)) = rec.scenes.get(self.scene).and_then(|s| Some((s, s.centre(t)?))) else { return out };
-        if self.old.is_none() && scene.terrain.is_empty() && !scene.cells.is_empty() {
-            let assets = &mut self.assets;
-            match old::ground(&scene.cells, |over, id| if over { assets.over(id) } else { assets.under(id) }) {
-                Got::Here(t) => self.old = Some(Arc::new(t)),
-                Got::Later => out.partial = true,
-                Got::Never => {}
-            }
-        }
-        let old = self.old.clone();
-        let terrain = old.as_deref().unwrap_or(&scene.terrain);
-        let mut now = Moment { terrain, t, centre, scene, boats: vec![] };
+        let mut now = Moment { terrain: &scene.terrain, t, centre, scene, boats: vec![] };
         for (index, boat) in scene.boats.iter().enumerate() {
             let Some(at) = boat.at(t).filter(|p| p.plane == centre.plane && now.near(p.x, p.y, 48.)) else { continue };
             let sea = now.terrain.height(at.x, at.y, at.plane).unwrap_or(0.);
@@ -273,7 +229,7 @@ impl Stage {
             now.boats.push(Moored { index, boat, at, base: f64::from(sea - deck) });
         }
         out.seen = scene.seen(t);
-        out.focus = [centre.x * TILE, centre.y * TILE, now.height(centre.x, centre.y) + 90.];
+        out.focus = [centre.x * TILE, centre.y * TILE, now.height(centre.x, centre.y)];
 
         self.people(&now, &rec, &mut out);
         self.drops(&now, &mut out);
@@ -308,6 +264,50 @@ impl Stage {
         }
         let rings = if clicks { rec.screen.rings(t) } else { vec![] };
         out.screen = Some(Shown { canvas: rec.screen.canvas(t), pieces, rings });
+    }
+
+    /// Where a picture of a moment is seen from: the game's own camera if `recorded` and there is one, or
+    /// one that turns around the player as the game's does.
+    pub fn eye(&mut self, p: &mut Picture, t: f64, camera: &Camera, recorded: bool, size: (u32, u32)) -> Eye {
+        let eye = if let Some(s) = p.seen.filter(|_| recorded) {
+            p.focus = [s.at[0] * TILE, s.at[1] * TILE, s.at[2]];
+            Eye::new(s.yaw, s.pitch, 0., s.zoom)
+        } else {
+            let least = self.least_pitch(t);
+            let height = self.rec.screen.view_height();
+            p.focus = p.looked_at(camera, height).unwrap_or([p.focus[0], p.focus[1], p.focus[2] + camera.above()]);
+            let pitch = if least > least_pitch(0.) { camera.pitch.max(least) } else { camera.pitch };
+            Eye::new(camera.yaw, pitch, distance(pitch, height), camera.scale())
+        };
+        match &p.screen {
+            Some(s) => eye.behind(s, size),
+            None => eye,
+        }
+    }
+
+    /// How far down the camera has to look at least, near high ground. It follows the player a little behind,
+    /// by some of the way each cycle.
+    fn least_pitch(&mut self, t: f64) -> f64 {
+        let rec = self.rec.clone();
+        let Some(scene) = rec.scenes.get(self.scene) else { return 0. };
+        let mut least = None;
+        for i in (0..CYCLES).rev() {
+            let Some(p) = scene.centre(t - f64::from(i) * CYCLE) else { continue };
+            let high = self.high(&scene.terrain, p.x.floor() as i32, p.y.floor() as i32, p.plane);
+            let ground = scene.terrain.height(p.x, p.y, p.plane).unwrap_or(high);
+            let need = least_pitch(f64::from(high - ground));
+            least = Some(least.map_or(need, |v| v + (need - v) / if need > v { 24. } else { 80. }));
+        }
+        least.unwrap_or(0.)
+    }
+
+    /// How high the highest ground is, up to four tiles away.
+    fn high(&mut self, terrain: &Terrain, x: i32, y: i32, plane: i32) -> f32 {
+        *self.highs.entry((x, y, plane)).or_insert_with(|| {
+            let near = (x - 4..=x + 4).flat_map(|x| (y - 4..=y + 4).map(move |y| (x, y)));
+            let all = near.filter_map(|(x, y)| terrain.corner_height(x, y, terrain.stored_plane(x, y, plane)));
+            all.fold(f32::MIN, f32::max)
+        })
     }
 
     /// Asks for what's in the recording from `t` on, a little at a time, without waiting for it. Returns
@@ -373,13 +373,12 @@ impl Stage {
     fn people(&mut self, now: &Moment, rec: &Recording, out: &mut Picture) {
         let mut all = vec![];
         for (i, a) in now.scene.actors.iter().enumerate() {
-            let Some(mut s) = a.sample(now.t).filter(|s| s.plane == now.centre.plane && now.near(s.x, s.y, PEOPLE_FAR)) else { continue };
-            // whoever stands on the same tile as others is hidden by one of them, as in the game
-            let stays = a.sample(now.t + 0.6).is_some_and(|n| (n.x, n.y) == (s.x, s.y));
+            let Some(mut s) = a.sample(now.t).filter(|s| s.plane == now.centre.plane && now.near(s.x, s.y, FAR)) else { continue };
             let look = rec.look(&a.name, now.t);
             let npc = look.map(|l| l.npc).filter(|n| *n >= 0).unwrap_or(if s.npc >= 0 { s.npc } else { a.npc });
-            if npc >= 0 && !s.fine {
-                let off = f64::from(self.size(npc) - 1) / 2.;
+            let (size, first) = if npc < 0 { (1, false) } else { self.assets.npc(npc).here().map_or((1, false), |d| (d.size, d.first)) };
+            if !s.fine {
+                let off = f64::from(size - 1) / 2.;
                 (s.x, s.y) = (s.x + off, s.y + off);
             }
             let person = Person {
@@ -390,15 +389,17 @@ impl Stage {
                 icons: a.icons_at(now.t),
             };
             signs::over(&mut self.assets, &person, out);
-            let player = a.name == "player";
-            all.push((i, s, npc, look, player, stays && !player));
+            let order = match () {
+                () if first && look.is_none() => 0,
+                () if a.name == "player" => 1,
+                () if npc < 0 || look.is_some() => 2,
+                () => 3,
+            };
+            let middle = |v: f64| (v * TILE).round() as i32;
+            let tile = Some((middle(s.x), middle(s.y))).filter(|(x, y)| size == 1 && x & 127 == 64 && y & 127 == 64);
+            all.push(((order, s.slot, i), tile, (s, npc, look)));
         }
-        let far = |s: &Sample| (s.x - now.centre.x).hypot(s.y - now.centre.y);
-        all.sort_by(|a, b| (!a.4, a.1.slot).cmp(&(!b.4, b.1.slot)).then(far(&a.1).total_cmp(&far(&b.1))));
-        let mut taken = std::collections::HashSet::new();
-        all.retain(|(_, s, _, _, _, stays)| !stays || taken.insert(((s.x * 2.) as i32, (s.y * 2.) as i32)));
-        all.truncate(MOST_PEOPLE);
-        for (_, s, npc, look, ..) in all {
+        for (_, _, (s, npc, look)) in one_to_a_tile(all).into_iter().take(MOST) {
             let at = [s.x * TILE, s.y * TILE, now.height(s.x, s.y)];
             match self.person(&s, npc, look, now.t) {
                 Got::Here(mesh) => out.people.push(Placed { mesh, at, yaw: s.orientation, pitch: 0 }),
@@ -451,7 +452,7 @@ impl Stage {
     fn drops(&mut self, now: &Moment, out: &mut Picture) {
         for d in now.scene.drops.iter().filter(|d| now.t >= d.start && now.t < d.end && d.plane == now.centre.plane) {
             let (x, y) = (f64::from(d.x) + 0.5, f64::from(d.y) + 0.5);
-            if now.near(x, y, EFFECTS_FAR) {
+            if now.near(x, y, FAR) {
                 let mesh = self.mesh(&Key::Item(d.id, d.quantity), None, None);
                 out.put(mesh, [x * TILE, y * TILE, now.height(x, y)], 0, 0);
             }
@@ -459,10 +460,10 @@ impl Stage {
     }
 
     fn effects(&mut self, now: &Moment, out: &mut Picture) {
-        let mut left = MOST_EFFECTS;
+        let mut left = MOST;
         for e in &now.scene.effects {
             let Some(p) = e.at(now.scene, now.centre.plane, now.t, |npc| self.size(npc)) else { continue };
-            if !now.near(p.x, p.y, EFFECTS_FAR) || left == 0 {
+            if !now.near(p.x, p.y, FAR) || left == 0 {
                 continue;
             }
             left -= 1;
@@ -560,7 +561,6 @@ impl Stage {
 
     fn scenery(&mut self, now: &Moment, out: &mut Picture) {
         self.read_maps(now, out);
-        let from = out.things.len();
         for key in Self::around(now) {
             let mut tracks = self.squares.get(&key).cloned().unwrap_or_default();
             if key.0 == now.centre.plane {
@@ -603,7 +603,6 @@ impl Stage {
                 }
             }
         }
-        out.scenery = from..out.things.len();
     }
 
     /// A piece of scenery in its place, and whether it moves.
@@ -669,23 +668,21 @@ impl Stage {
 }
 
 impl Picture {
-    /// Where it's seen from: the game's own camera if `recorded` and there is one, or one that
-    /// turns around the player.
-    pub fn eye(&mut self, camera: &Camera, recorded: bool) -> Eye {
-        let seen = self.seen.filter(|_| recorded);
-        let Some(s) = seen else { return Eye::new(camera) };
-        self.focus = [s.at[0] * TILE, s.at[1] * TILE, s.at[2]];
-        Eye { focal: 2. * s.zoom as f32, ..Eye::new(&Camera { yaw: s.yaw, pitch: s.pitch, distance: 0. }) }
+    /// What the game's own camera looks at, a little behind the player as they move, for a camera with
+    /// another zoom. `None` if it's somewhere else, as in a scene that moves it.
+    fn looked_at(&self, camera: &Camera, height: f64) -> Option<[f64; 3]> {
+        let (s, own) = (self.seen?, self.orbit()?);
+        let ((sin_yaw, cos_yaw), (sin_pitch, cos_pitch)) = (Camera::radians(s.yaw).sin_cos(), Camera::radians(s.pitch).sin_cos());
+        let far = distance(s.pitch, height);
+        let (x, y) = (s.at[0] * TILE - far * cos_pitch * sin_yaw, s.at[1] * TILE + far * cos_pitch * cos_yaw);
+        let up = s.at[2] - far * sin_pitch;
+        let near = (x - self.focus[0]).hypot(y - self.focus[1]) < 500. && (up - self.focus[2] - own.above()).abs() < 250.;
+        near.then_some([x, y, up + camera.above() - own.above()])
     }
 
-    /// The camera that turns around the player, from about where the game's own is.
+    /// The game's own camera as one that turns around the player.
     pub fn orbit(&self) -> Option<Camera> {
-        let s = self.seen?;
-        let [x, y, z] = [s.at[0] * TILE - self.focus[0], s.at[1] * TILE - self.focus[1], s.at[2] - self.focus[2]];
-        let mut c = Camera { yaw: s.yaw.rem_euclid(2048.), pitch: s.pitch, distance: x.hypot(y).hypot(z) };
-        c.drag(0., 0.);
-        c.zoom(0.);
-        Some(c)
+        self.seen.map(|s| Camera { yaw: s.yaw.rem_euclid(2048.), pitch: s.pitch, zoom: Camera::zoom_of(s.zoom) })
     }
 
     fn put(&mut self, mesh: Got<Arc<Mesh>>, at: [f64; 3], yaw: i32, pitch: i32) {
@@ -696,87 +693,23 @@ impl Picture {
         }
     }
 
-    /// Sets apart the scenery between the camera and the player. Only for a camera that turns around them:
-    /// the game's own shows what the game did.
-    pub fn fade(&mut self, eye: &Eye, assets: &mut Assets) {
-        let focus = self.focus;
-        for i in self.scenery.clone().rev() {
-            if hides(&self.things[i], focus, eye, assets) {
-                self.faded.push(self.things.swap_remove(i));
-            }
-        }
-        for i in (0..self.under.len()).rev() {
-            if hides(&self.under[i], focus, eye, assets) {
-                self.faded.push(self.under.swap_remove(i));
-            }
-        }
-    }
-
     /// The textures it needs, as one more than each's number.
     pub fn textures(&self) -> std::collections::HashSet<u32> {
-        let all = [&self.floor, &self.under, &self.people, &self.things, &self.faded].into_iter().flatten();
+        let all = [&self.floor, &self.under, &self.people, &self.things].into_iter().flatten();
         all.flat_map(|p| p.mesh.solid.iter().chain(&p.mesh.clear).step_by(3)).map(|v| v.texture).filter(|t| *t > 0).collect()
     }
 }
 
-fn length(v: [f32; 3]) -> f32 {
-    v.iter().map(|v| v * v).sum::<f32>().sqrt()
-}
+/// Someone: what they're ordered by, and the tile they're in the middle of.
+type Standing<K, T> = (K, Option<(i32, i32)>, T);
 
-fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
-    a.iter().zip(b).map(|(a, b)| a * b).sum()
-}
-
-fn cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
-    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
-}
-
-fn less(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
-    std::array::from_fn(|i| a[i] - b[i])
-}
-
-/// Whether a piece of scenery is in front of at least two of three points up the player's middle.
-fn hides(p: &Placed, focus: [f64; 3], eye: &Eye, assets: &mut Assets) -> bool {
-    /// Their heights, from the point the camera turns around.
-    const POINTS: [f32; 3] = [-45., 10., 65.];
-    let at: [f32; 3] = std::array::from_fn(|i| (p.at[i] - focus[i]) as f32);
-    let from = less(eye.at(), at);
-    let mut seen = 0;
-    for z in POINTS {
-        let way = less(less([0., 0., z], at), from);
-        // the nearest the line comes to the middle of the mesh
-        let t = (-dot(from, way) / dot(way, way)).clamp(0., 1.);
-        if length(std::array::from_fn(|i| from[i] + way[i] * t)) > p.mesh.reach {
-            continue;
-        }
-        let all = p.mesh.solid.as_chunks::<3>().0.iter().chain(p.mesh.clear.as_chunks::<3>().0);
-        for tri in all.filter(|t| t[0].colour[3] >= 128) {
-            let (a, b) = (less(tri[1].at, tri[0].at), less(tri[2].at, tri[0].at));
-            // only from its front
-            let p = cross(way, b);
-            let det = dot(a, p);
-            if det <= 1e-3 {
-                continue;
-            }
-            let to = less(from, tri[0].at);
-            let q = cross(to, a);
-            let (u, v, t) = (dot(to, p) / det, dot(way, q) / det, dot(b, q) / det);
-            if u < 0. || v < 0. || u + v > 1. || t <= 0. || t >= 0.98 {
-                continue;
-            }
-            // leaves have holes
-            let uv = |i: usize| tri[0].uv[i] * (1. - u - v) + tri[1].uv[i] * u + tri[2].uv[i] * v;
-            if tri[0].texture > 0
-                && let Got::Here(tex) = assets.texture(tri[0].texture as i32 - 1)
-                && tex.clear(uv(0), uv(1))
-            {
-                continue;
-            }
-            seen += 1;
-            break;
-        }
-    }
-    seen >= 2
+/// Everyone in the order the game draws them in. Of those in the middle of the same tile it only shows the
+/// first.
+fn one_to_a_tile<K: Ord + Copy, T>(mut all: Vec<Standing<K, T>>) -> Vec<Standing<K, T>> {
+    all.sort_by_key(|p| p.0);
+    let mut taken = HashSet::new();
+    all.retain(|p| p.1.is_none_or(|tile| taken.insert(tile)));
+    all
 }
 
 /// Which square a piece of scenery is in, and the plane it's shown with.
@@ -793,7 +726,7 @@ fn under_bridge(scene: &Scene, o: &Object) -> bool {
 fn new_mesh(still: bool) -> Mesh {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
-    Mesh { id, still, solid: vec![], clear: vec![], order: vec![], reach: 0. }
+    Mesh { id, still, solid: vec![], clear: vec![], order: vec![] }
 }
 
 /// Lightness of a textured face as a grey to multiply its texture by.
@@ -858,8 +791,6 @@ fn build(thing: &Thing, posed: &anim::Posed, still: bool, lift: f32, ground: imp
         }
     }
     mesh.order.extend(clear_order);
-    let all = mesh.solid.iter().chain(&mesh.clear);
-    mesh.reach = all.map(|v| length(v.at)).fold(0., f32::max);
     mesh
 }
 
@@ -880,21 +811,22 @@ pub struct Eye {
 }
 
 impl Eye {
-    pub fn new(c: &Camera) -> Self {
-        let ((sin_yaw, cos_yaw), (sin_pitch, cos_pitch)) = ((c.yaw * PI / 1024.).sin_cos(), (c.pitch * PI / 1024.).sin_cos());
+    /// `scale` is how large something is at a distance of 1, as a part of the picture's height.
+    pub fn new(yaw: f64, pitch: f64, distance: f64, scale: f64) -> Self {
+        let [(sin_yaw, cos_yaw), (sin_pitch, cos_pitch)] = [yaw, pitch].map(|a| Camera::radians(a).sin_cos());
         Self {
-            focal: FOCAL,
+            focal: 2. * scale as f32,
             sin_yaw: sin_yaw as f32,
             cos_yaw: cos_yaw as f32,
             sin_pitch: sin_pitch as f32,
             cos_pitch: cos_pitch as f32,
-            distance: c.distance as f32,
+            distance: distance as f32,
             shift: [0.; 2],
             dot: 1. / GAME_HEIGHT,
         }
     }
 
-    /// Lines what it sees up with the game's window, for the game's own camera.
+    /// Lines what it sees up with the game's window.
     pub fn behind(self, s: &Shown, size: (u32, u32)) -> Self {
         let (scale, _) = s.fit(size);
         let (w, h) = (size.0 as f32, size.1 as f32);
@@ -905,12 +837,6 @@ impl Eye {
             dot: scale / h,
             ..self
         }
-    }
-
-    /// Where it is, from what it turns around.
-    pub fn at(&self) -> [f32; 3] {
-        let back = self.distance * self.cos_pitch;
-        [back * self.sin_yaw, -back * self.cos_yaw, self.distance * self.sin_pitch]
     }
 
     /// How far a point, from the focus, is to the right, up, and away.
@@ -966,27 +892,35 @@ mod tests {
     }
 
     #[test]
-    fn a_wall_in_front_of_the_player_fades() {
-        use super::super::cache::{Cache, tests::Fake};
-        let mut assets = Assets::new(Cache::new(Fake::default()));
-        // a wall facing south, a tile south of the player or north of them
-        let wall = |north: f64| {
-            let mut m = new_mesh(true);
-            let c = |x: f32, z: f32| Vertex { at: [x, 0., z], colour: [255; 4], ..Vertex::default() };
-            m.solid = vec![c(-64., 0.), c(64., 0.), c(64., 250.), c(-64., 0.), c(64., 250.), c(-64., 250.)];
-            m.reach = 260.;
-            Placed { mesh: Arc::new(m), at: [1000., 1000. + north, 0.], yaw: 0, pitch: 0 }
+    fn one_of_those_on_a_tile_is_shown() {
+        let shown = |all: &[Standing<i32, &'static str>]| one_to_a_tile(all.to_vec()).iter().map(|p| p.2).collect::<Vec<_>>();
+        let (here, there) = (Some((64, 64)), Some((192, 64)));
+        assert_eq!(shown(&[(3, here, "cat"), (1, here, "player"), (2, there, "other")]), ["player", "other"]);
+        assert_eq!(shown(&[(1, here, "player"), (0, here, "banker"), (3, None, "giant")]), ["banker", "giant"]);
+    }
+
+    #[test]
+    fn turning_starts_from_the_recorded_camera() {
+        let seen = Seen { t: 0., at: [3201., 3190., 1100.], yaw: 100., pitch: 420., zoom: 2. };
+        let from = |up| Picture {
+            seen: Some(Seen { at: [seen.at[0], seen.at[1], up], ..seen }),
+            focus: [3200. * TILE, 3200. * TILE, 0.],
+            ..Picture::default()
         };
-        let mut from = |yaw: f64| {
-            let things = vec![wall(-64.), wall(64.), wall(-64.)];
-            let mut p = Picture { focus: [1000., 1000., 90.], things, scenery: 0..2, ..Picture::default() };
-            p.fade(&Eye::new(&Camera { yaw, pitch: 200., distance: 1500. }), &mut assets);
-            (p.faded.iter().map(|f| f.at[1]).collect::<Vec<_>>(), p.things.len())
-        };
-        assert_eq!(from(0.), (vec![936.], 2), "only scenery, only in front");
-        assert_eq!(from(1024.), (vec![], 3), "from the back it isn't drawn at all");
-        let eye = Eye::new(&Camera { yaw: 700., pitch: 300., distance: 1000. });
-        assert!(eye.see(eye.at()).iter().all(|v| v.abs() < 1e-2), "{:?}", eye.see(eye.at()));
+        // where that camera looks, put back as far away as the game has it
+        let mut p = from(0.);
+        let own = p.orbit().unwrap();
+        assert!((own.scale() - 2.).abs() < 1e-9 && own.pitch == 420., "past the game's limit, and kept");
+        assert!(p.looked_at(&own, 540.).is_none(), "it's far from the player");
+        let far = distance(420., 540.);
+        let (pitch, yaw) = (Camera::radians(420.), Camera::radians(100.));
+        let back = far * pitch.cos();
+        p.seen = Some(Seen { at: [3200. + back * yaw.sin() / TILE, 3200. - back * yaw.cos() / TILE, far * pitch.sin() + 80.], ..seen });
+        let at = p.looked_at(&own, 540.).unwrap();
+        assert!(at.iter().zip([3200. * TILE, 3200. * TILE, 80.]).all(|(a, b)| (a - b).abs() < 1e-6), "{at:?}");
+        let mut closer = own;
+        closer.zoom -= 256.;
+        assert!((p.looked_at(&closer, 540.).unwrap()[2] - 55.).abs() < 1e-6, "zoomed out it looks lower");
     }
 
     #[test]
@@ -994,7 +928,7 @@ mod tests {
         let at = |canvas: [i32; 2], view, size| {
             let canvas = super::super::screen::Screen::default().canvas(0.).with(canvas, view);
             let s = Shown { canvas, pieces: Arc::default(), rings: vec![] };
-            let e = Eye { focal: 2., ..Eye::new(&Camera::default()) }.behind(&s, size);
+            let e = Eye::new(0., 290., 1000., 1.).behind(&s, size);
             (s.fit(size), e.focal, e.shift)
         };
         // the whole window, narrower than the picture and then wider
@@ -1006,19 +940,8 @@ mod tests {
     }
 
     #[test]
-    fn the_camera_stays_within_reach() {
-        let mut c = Camera::default();
-        c.drag(0., 1000.);
-        c.zoom(100.);
-        assert_eq!((c.pitch, c.distance), (500., 490.));
-        c.drag(10., -1000.);
-        c.zoom(-100.);
-        assert_eq!((c.yaw, c.pitch, c.distance), (2018., 64., 4800.));
-    }
-
-    #[test]
     fn the_camera_looks_north_and_down() {
-        let eye = Eye::new(&Camera { yaw: 0., pitch: 256., distance: 1000. });
+        let eye = Eye::new(0., 256., 1000., 1.);
         assert_eq!(eye.see([0.; 3]), [0., 0., 1000.]);
         assert!(eye.see([0., 100., 0.])[2] > 1000., "north is farther");
         assert!(eye.see([0., 0., 100.])[2] < 1000., "up is nearer");

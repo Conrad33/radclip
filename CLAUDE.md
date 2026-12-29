@@ -59,6 +59,8 @@ An `.e4d` file has no video: it says what was where in the game, and is drawn wi
 `draw.rs` draws it; `play.rs` is what the engine and clips use. `engine.rs` takes its frames in place of
 decoded ones.
 
+- What the game does is what counts, not what the plugin's own viewer does. `camera.rs` has the game's
+  speeds, limits and distances, by its 20 ms cycles; turning starts from exactly where the recorded camera was.
 - The game's files come through `cache.rs`, on its own thread: from RuneLite's folder, which is only
   read, and what's missing from archive.openrs2.org (`online.rs`), never before the person says yes.
   Downloads are checked against the checksums in the game's own tables, and kept in

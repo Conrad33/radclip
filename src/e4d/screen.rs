@@ -254,6 +254,11 @@ impl Screen {
         }
     }
 
+    /// How high the world's part of the window is. One too high for it to matter if that isn't known.
+    pub fn view_height(&self) -> f64 {
+        f64::from(if self.view.1 > 0 { self.view.1 } else { 540 })
+    }
+
     fn canvas_of(&self, p: &Json) -> Option<Canvas> {
         let size = array(p, "canvas");
         let side = |i: usize| unsigned(size.get(i), MAX_SIDE).filter(|n| *n > 0);
