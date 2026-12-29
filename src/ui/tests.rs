@@ -498,6 +498,28 @@ fn recording_of(name: &str, rows: &[serde_json::Value]) -> (Harness<'static, App
     (h, dir)
 }
 
+/// Clicks a row of the settings menu, which stays open.
+fn setting(h: &mut Harness<'_, App>, name: &str) {
+    h.state_mut().show(Open::Settings);
+    h.run_steps(2);
+    h.get_by_label(name).click();
+    h.run_steps(2);
+}
+
+/// Picks from the video's right-click menu.
+fn menu(h: &mut Harness<'_, App>, name: &str) {
+    let at = egui::pos2(300.0, 400.0);
+    let button =
+        |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Secondary, pressed, modifiers: egui::Modifiers::NONE };
+    h.state_mut().show(Open::None);
+    h.event(egui::Event::PointerMoved(at));
+    h.event(button(true));
+    h.event(button(false));
+    h.run_steps(2);
+    h.get_by_label(name).click();
+    h.run_steps(2);
+}
+
 fn wheel_at(h: &mut Harness<'_, App>, at: egui::Pos2, lines: f32) {
     h.event(egui::Event::PointerMoved(at));
     h.run_steps(2);
@@ -521,13 +543,36 @@ fn a_recording_plays_seeks_and_steps() {
     until(&mut h, "the seek", |a| !a.engine.seeking());
     assert!((h.state().shown_t() - 2.0).abs() < 0.02, "{}", h.state().shown_t());
     let t = h.state().shown_t();
+    // steps go to the game's ticks, which are half a second apart in it
+    let mut go = |by, to: f64| {
+        h.state_mut().step(by);
+        until(&mut h, "a step", |a| !a.engine.seeking() && (a.engine.now().t - to).abs() < 0.002);
+        assert!(!h.state().playing && (h.state().shown_t() - to).abs() < 0.002);
+    };
+    go(1, t + 0.5);
+    go(-1, t);
+    go(-1, t - 0.5);
+    go(-3, 0.0);
+    go(-1, 0.0);
+    h.state_mut().seek_to(1.7);
+    until(&mut h, "a time between ticks", |a| !a.engine.seeking());
+    h.state_mut().step(-1);
+    until(&mut h, "the tick before", |a| (a.engine.now().t - 1.5).abs() < 0.002);
+    h.state_mut().seek_to(3.9);
+    until(&mut h, "the end", |a| !a.engine.seeking());
     h.state_mut().step(1);
-    until(&mut h, "a step", |a| a.shown_t() > t + 0.01);
-    assert!((h.state().shown_t() - t - 1.0 / 60.0).abs() < 0.002);
+    until(&mut h, "the last frame", |a| a.engine.now().t > 3.95);
+    h.state_mut().step(1);
+    h.run_steps(3);
+    assert!(h.state().shown_t() > 3.95);
+    // a clip's steps stay in it
+    h.state_mut().show(Open::Clip);
+    h.state_mut().clip.s = 1.2;
+    h.state_mut().seek_to(1.5);
+    until(&mut h, "the clip", |a| !a.engine.seeking());
     h.state_mut().step(-1);
-    until(&mut h, "a step back", |a| (a.shown_t() - t).abs() < 0.002);
-    h.state_mut().step(-1);
-    until(&mut h, "another", |a| (a.shown_t() - t + 1.0 / 60.0).abs() < 0.002);
+    h.run_steps(3);
+    assert!((h.state().shown_t() - 1.5).abs() < 0.002);
     drop(h);
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -582,30 +627,15 @@ fn a_recording_starts_from_the_games_own_camera() {
     let (mut h, dir) = recording_of("own-camera", &[serde_json::json!({"type": "osrs.camera", "elapsed_s": 0.1, "payload": camera})]);
     h.state_mut().set_playing(false);
     until(&mut h, "a frame", |a| a.recorded_view() == Some(true));
-    let menu = |h: &mut Harness<'_, App>, name: &str| {
-        let at = egui::pos2(300.0, 400.0);
-        let button = |pressed| egui::Event::PointerButton {
-            pos: at,
-            button: egui::PointerButton::Secondary,
-            pressed,
-            modifiers: egui::Modifiers::NONE,
-        };
-        h.event(egui::Event::PointerMoved(at));
-        h.event(button(true));
-        h.event(button(false));
-        h.run_steps(2);
-        h.get_by_label(name).click();
-        h.run_steps(2);
-    };
     // the wheel moves on from where it was
     wheel_at(&mut h, egui::pos2(300.0, 400.0), 3.0);
     let v = h.state().engine.view();
     assert!(!v.recorded && v.camera.yaw < 1e-6 && (v.camera.pitch - 200.0).abs() < 1e-6);
     // 1026 of 513 is 2, which the game has at a zoom of 610
     assert!((v.camera.zoom - 635.0).abs() < 1.0, "{}", v.camera.zoom);
-    menu(&mut h, "Recorded camera");
+    setting(&mut h, "Recorded camera");
     assert_eq!(h.state().recorded_view(), Some(true));
-    menu(&mut h, "Recorded camera");
+    setting(&mut h, "Recorded camera");
     assert_eq!(h.state().recorded_view(), Some(false));
     menu(&mut h, "Reset camera");
     assert_eq!(h.state().engine.view().camera, crate::e4d::Camera::default());
@@ -614,36 +644,42 @@ fn a_recording_starts_from_the_games_own_camera() {
 }
 
 #[test]
-fn a_recordings_interface_can_be_hidden() {
+fn whats_shown_of_a_recording_is_in_the_settings() {
     let click = serde_json::json!({"action": "walk", "at": [100, 100], "canvas": [765, 503]});
+    let upstairs = serde_json::json!({"x": 3202, "y": 3202, "plane": 1, "id": 10, "type": 10, "orientation": 0});
     let rows = [
         serde_json::json!({"type": "osrs.click", "elapsed_s": 0.1, "payload": click}),
         serde_json::json!({"type": "osrs.chatbox", "elapsed_s": 0.1, "payload": {"kind": "game", "text": "Hello"}}),
+        serde_json::json!({"type": "osrs.object", "elapsed_s": 0.1, "payload": {"scope": "baseline", "objects": [upstairs]}}),
     ];
     let (mut h, dir) = recording_of("interface", &rows);
     h.state_mut().set_playing(false);
-    let press = |h: &mut Harness<'_, App>, name: &str| {
-        let at = egui::pos2(300.0, 400.0);
-        let button = |pressed| egui::Event::PointerButton {
-            pos: at,
-            button: egui::PointerButton::Secondary,
-            pressed,
-            modifiers: egui::Modifiers::NONE,
-        };
-        h.event(egui::Event::PointerMoved(at));
-        h.event(button(true));
-        h.event(button(false));
-        h.run_steps(2);
-        h.get_by_label(name).click();
-        h.run_steps(2);
+    let show = |h: &Harness<'_, App>| {
+        let s = h.state().engine.view().show;
+        [s.screen, s.clicks, s.roofs]
     };
-    let show = |h: &Harness<'_, App>| h.state().engine.view().show;
-    assert_eq!(show(&h), crate::e4d::Show { screen: true, clicks: true });
-    press(&mut h, "Game interface");
-    assert_eq!(show(&h), crate::e4d::Show { screen: false, clicks: true });
-    press(&mut h, "Mouse clicks");
-    assert_eq!(show(&h), crate::e4d::Show { screen: false, clicks: false });
-    assert!(!h.state().set.get("gameInterface", true) && !h.state().set.get("gameClicks", true));
+    assert_eq!(show(&h), [true; 3]);
+    setting(&mut h, "Game interface");
+    assert_eq!(show(&h), [false, true, true]);
+    setting(&mut h, "Mouse clicks");
+    assert_eq!(show(&h), [false, false, true]);
+    setting(&mut h, "Roofs");
+    assert_eq!(show(&h), [false; 3]);
+    for key in ["gameInterface", "gameClicks", "gameRoofs"] {
+        assert!(!h.state().set.get(key, true));
+    }
+    // it has no camera of the game's
+    assert!(h.query_by_label("Recorded camera").is_none());
+    drop(h);
+    std::fs::remove_dir_all(dir).unwrap();
+    // without any of it, or with an ordinary video, there's nothing to switch
+    let (mut h, dir) = recording("no-interface");
+    h.state_mut().show(Open::Settings);
+    h.run_steps(2);
+    h.get_by_label("Always on top");
+    for name in ["Recorded camera", "Game interface", "Mouse clicks", "Roofs"] {
+        assert!(h.query_by_label(name).is_none(), "{name}");
+    }
     drop(h);
     std::fs::remove_dir_all(dir).unwrap();
 }

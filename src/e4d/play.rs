@@ -42,7 +42,7 @@ pub struct View {
 
 impl Default for View {
     fn default() -> Self {
-        Self { camera: Camera::default(), recorded: true, show: Show { screen: true, clicks: true }, size: (1280, 720) }
+        Self { camera: Camera::default(), recorded: true, show: Show::default(), size: (1280, 720) }
     }
 }
 
@@ -106,9 +106,21 @@ impl Player {
         if rec.voice.is_empty() { usize::from(!rec.sounds.is_empty()) } else { TRACKS.len() }
     }
 
-    /// What there is of the game's interface.
+    /// What there is to show or hide.
     pub fn has(&self) -> Show {
-        self.stage.rec.screen.has()
+        let rec = &self.stage.rec;
+        let (screen, clicks) = rec.screen.has();
+        Show { screen, clicks, roofs: rec.has_roofs() }
+    }
+
+    /// The frames the game's ticks are first seen in, with the first and last frame.
+    pub fn ticks(&self) -> Vec<i64> {
+        let own = self.stage.rec.ticks();
+        let ticks = own.iter().map(|t| ((t * FPS - 1e-3).ceil() as i64).clamp(0, self.last()));
+        let mut all: Vec<i64> = ticks.chain([0, self.last()]).collect();
+        all.sort_unstable();
+        all.dedup();
+        all
     }
 
     /// The number of the sample after the last.

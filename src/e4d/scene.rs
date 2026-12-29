@@ -15,6 +15,7 @@ use super::screen::{Drawn, Fit, Show};
 use super::signs::{self, Person};
 use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::ops::RangeInclusive;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -32,6 +33,10 @@ const CYCLES: i32 = 400;
 /// each way.
 const SQUARE: i32 = 8;
 const SQUARES: i32 = 4;
+/// Tiles along a side of what the game has loaded.
+const LOADED: i32 = 104;
+/// Looking down this far or more, the game only minds a roof over the player.
+const STEEP: f64 = 310.;
 /// How many meshes to keep that may not be needed again.
 const KEEP: usize = 4096;
 /// The game's sprites on the minimap: the compass, dots (for items, creatures and players, in that order),
@@ -208,7 +213,13 @@ struct Moment<'a> {
     boats: Vec<Moored<'a>>,
 }
 
-impl Moment<'_> {
+impl<'a> Moment<'a> {
+    /// A moment in a scene, without its boats.
+    fn new(rec: &'a Recording, scene: usize, t: f64) -> Option<Self> {
+        let scene = rec.scenes.get(scene)?;
+        Some(Self { terrain: &scene.terrain, t, centre: scene.centre(t)?, scene, boats: vec![] })
+    }
+
     /// How high someone stands.
     fn height(&self, x: f64, y: f64) -> f64 {
         let deck = self.boats.iter().find_map(|b| b.boat.deck_height(b.at, self.t, x, y).map(|h| b.base + f64::from(h)));
@@ -236,7 +247,7 @@ impl Stage {
             maps: HashMap::new(),
             added: vec![],
             above: HashMap::new(),
-            show: Show { screen: true, clicks: true },
+            show: Show::default(),
             screen: None,
             chart: None,
         };
@@ -268,8 +279,8 @@ impl Stage {
         self.enter(rec.scene_at(t));
         let sky = rec.sky_at(t).to_be_bytes();
         let mut out = Picture { sky: [sky[1], sky[2], sky[3]], tick: (t * 50. + 1e-7).floor(), ..Picture::default() };
-        let Some((scene, centre)) = rec.scenes.get(self.scene).and_then(|s| Some((s, s.centre(t)?))) else { return out };
-        let mut now = Moment { terrain: &scene.terrain, t, centre, scene, boats: vec![] };
+        let Some(mut now) = Moment::new(&rec, self.scene, t) else { return out };
+        let (scene, centre) = (now.scene, now.centre);
         for (index, boat) in scene.boats.iter().enumerate() {
             let Some(at) = boat.at(t).filter(|p| p.plane == centre.plane && now.near(p.x, p.y, 48.)) else { continue };
             let sea = now.terrain.height(at.x, at.y, at.plane).unwrap_or(0.);
@@ -282,8 +293,8 @@ impl Stage {
         self.people(&now, &rec, &mut out);
         self.drops(&now, &mut out);
         self.effects(&now, &mut out);
-        self.ground(&now, &mut out);
-        self.scenery(&now, &mut out);
+        self.ground(&now, 0..=centre.plane, &mut out);
+        self.scenery(&now, 0..=centre.plane, &mut out);
         self.on_boats(&now, &mut out);
         self.interface(&rec, &now, &mut out);
         // the game's windows have a bar of their own
@@ -295,7 +306,7 @@ impl Stage {
 
     fn interface(&mut self, rec: &Recording, now: &Moment, out: &mut Picture) {
         let has = rec.screen.has();
-        let (screen, clicks) = (self.show.screen && has.screen, self.show.clicks && has.clicks);
+        let (screen, clicks) = (self.show.screen && has.0, self.show.clicks && has.1);
         if !screen && !clicks {
             return;
         }
@@ -437,19 +448,65 @@ impl Stage {
     /// Where a picture of a moment is seen from: the game's own camera if `recorded` and there is one, or
     /// one that turns around the player as the game's does.
     pub fn eye(&mut self, p: &mut Picture, t: f64, camera: &Camera, recorded: bool) -> Eye {
-        let (yaw, eye) = if let Some(s) = p.seen.filter(|_| recorded) {
+        let (yaw, pitch, eye) = if let Some(s) = p.seen.filter(|_| recorded) {
             p.focus = [s.at[0] * TILE, s.at[1] * TILE, s.at[2]];
-            (s.yaw, Eye::new(s.yaw, s.pitch, 0., s.zoom))
+            (s.yaw, s.pitch, Eye::new(s.yaw, s.pitch, 0., s.zoom))
         } else {
             let least = self.least_pitch(t);
             let height = self.rec.screen.view_height();
             p.focus = p.looked_at(camera, height).unwrap_or([p.focus[0], p.focus[1], p.focus[2] + camera.above()]);
             let pitch = if least > least_pitch(0.) { camera.pitch.max(least) } else { camera.pitch };
-            (camera.yaw, Eye::new(camera.yaw, pitch, distance(pitch, height), camera.scale()))
+            (camera.yaw, pitch, Eye::new(camera.yaw, pitch, distance(pitch, height), camera.scale()))
         };
+        // where the camera is, on the ground
+        let [x, y] = eye.ground();
+        let from = [(p.focus[0] + f64::from(x)) / TILE, (p.focus[1] + f64::from(y)) / TILE];
+        self.roofs(p, t, from, pitch);
         let Some(s) = &mut p.screen else { return eye };
         s.look(yaw);
         eye.behind(&s.fit, self.size)
+    }
+
+    /// Adds what's above the player, unless there's a roof over them or in the camera's way: the game shows
+    /// all of it or none.
+    fn roofs(&mut self, p: &mut Picture, t: f64, from: [f64; 2], pitch: f64) {
+        let rec = self.rec.clone();
+        let Some(now) = Moment::new(&rec, self.scene, t) else { return };
+        if self.show.roofs && !self.covered(&now, from, pitch, p) {
+            self.upstairs(&now, p);
+        }
+    }
+
+    fn upstairs(&mut self, now: &Moment, out: &mut Picture) {
+        self.ground(now, now.centre.plane + 1..=3, out);
+        self.scenery(now, now.centre.plane + 1..=3, out);
+    }
+
+    /// Whether the player is under a roof, or the camera would see one on the way to them. It is where
+    /// that isn't known.
+    fn covered(&mut self, now: &Moment, from: [f64; 2], pitch: f64, out: &mut Picture) -> bool {
+        let to = [now.centre.x, now.centre.y].map(|v| v.floor() as i32);
+        let mut way = vec![to];
+        if pitch < STEEP {
+            let from = from.map(|v| v.floor() as i32);
+            let ([x, y], base) = (from, now.terrain.base);
+            let loaded = |v: i32, base: i32| (0..LOADED).contains(&(v - base));
+            if !loaded(x, base.0) || !loaded(y, base.1) {
+                return true;
+            }
+            way = line(from, to);
+        }
+        way.into_iter().any(|[x, y]| {
+            let Some(n) = maps::number(x, y).filter(|n| self.maps.get(n) == Some(&true)) else { return true };
+            match self.assets.map(n) {
+                Got::Here(m) => m.roofed(now.centre.plane, x, y),
+                Got::Later => {
+                    out.partial = true;
+                    true
+                }
+                Got::Never => true,
+            }
+        })
     }
 
     /// How far down the camera has to look at least, near high ground. It follows the player a little behind,
@@ -481,7 +538,14 @@ impl Stage {
     /// when to go on from, or None at the end, and whether something there isn't here yet.
     pub fn look_ahead(&mut self, t: f64) -> (Option<f64>, bool) {
         self.assets.cache.wait = std::time::Instant::now();
-        let picture = self.at(t);
+        let mut picture = self.at(t);
+        if self.show.roofs {
+            // the camera can be moved until then
+            let rec = self.rec.clone();
+            if let Some(now) = Moment::new(&rec, self.scene, t) {
+                self.upstairs(&now, &mut picture);
+            }
+        }
         let mut later = picture.partial;
         for id in picture.textures() {
             later |= matches!(self.assets.texture(id as i32), Got::Later);
@@ -651,21 +715,25 @@ impl Stage {
         }
     }
 
-    /// The squares around the camera's middle, on the planes up to the player's.
-    fn around(now: &Moment) -> impl Iterator<Item = (i32, i32, i32)> + use<> {
+    /// The squares around the camera's middle, on some planes.
+    fn around(now: &Moment, planes: RangeInclusive<i32>) -> impl Iterator<Item = (i32, i32, i32)> + use<> {
         let square = |v: f64| (v as i32).div_euclid(SQUARE);
         let (x, y) = (square(now.centre.x), square(now.centre.y));
         let each = -SQUARES..=SQUARES;
-        (0..=now.centre.plane).flat_map(move |p| each.clone().flat_map(move |dx| (-SQUARES..=SQUARES).map(move |dy| (p, x + dx, y + dy))))
+        planes.flat_map(move |p| each.clone().flat_map(move |dx| (-SQUARES..=SQUARES).map(move |dy| (p, x + dx, y + dy))))
     }
 
-    fn ground(&mut self, now: &Moment, out: &mut Picture) {
+    fn ground(&mut self, now: &Moment, planes: RangeInclusive<i32>, out: &mut Picture) {
         let terrain = now.terrain;
-        for key @ (plane, sx, sy) in Self::around(now) {
+        for key @ (plane, sx, sy) in Self::around(now, planes) {
             let (x0, y0) = (sx * SQUARE, sy * SQUARE);
             let mesh = self.floors.entry(key).or_insert_with(|| {
                 let mut tiles = vec![];
                 for (x, y) in (x0..x0 + SQUARE).flat_map(|x| (y0..y0 + SQUARE).map(move |y| (x, y))) {
+                    // a bridge's planes are each kept one higher
+                    if plane == 3 && terrain.is_bridge(x, y) {
+                        continue;
+                    }
                     if plane == 0 && terrain.is_bridge(x, y) {
                         tiles.extend(terrain.tile(x, y, 0));
                     }
@@ -685,7 +753,7 @@ impl Stage {
         if now.scene.terrain.instance {
             return;
         }
-        let numbers: HashSet<u32> = Self::around(now).filter_map(|(_, x, y)| maps::number(x * SQUARE, y * SQUARE)).collect();
+        let numbers: HashSet<u32> = Self::around(now, 0..=0).filter_map(|(_, x, y)| maps::number(x * SQUARE, y * SQUARE)).collect();
         for n in numbers {
             if self.maps.contains_key(&n) {
                 continue;
@@ -732,12 +800,18 @@ impl Stage {
         self.above.entry(key).or_insert_with(find).clone()
     }
 
-    fn scenery(&mut self, now: &Moment, out: &mut Picture) {
+    fn scenery(&mut self, now: &Moment, planes: RangeInclusive<i32>, out: &mut Picture) {
         self.read_maps(now, out);
-        for key in Self::around(now) {
+        for key @ (plane, x, y) in Self::around(now, planes) {
             let mut tracks = self.squares.get(&key).cloned().unwrap_or_default();
-            if key.0 == now.centre.plane {
-                tracks.extend(self.above(now, key));
+            if plane >= now.centre.plane {
+                let above = self.above(now, (now.centre.plane, x, y));
+                if plane == now.centre.plane {
+                    tracks.extend(above);
+                } else {
+                    // it's there already
+                    tracks.retain(|i| !above.contains(i));
+                }
             }
             for i in tracks {
                 let added;
@@ -885,6 +959,30 @@ fn one_to_a_tile<K: Ord + Copy, T>(mut all: Vec<Standing<K, T>>) -> Vec<Standing
     all
 }
 
+/// The tiles from one to another, the way the game looks for roofs between them.
+fn line(from: [i32; 2], to: [i32; 2]) -> Vec<[i32; 2]> {
+    let (mut at, mut out) = (from, vec![from]);
+    let by = [to[0] - from[0], to[1] - from[1]];
+    let far = by.map(i32::abs);
+    let (long, short) = if far[0] > far[1] { (0, 1) } else { (1, 0) };
+    if far[long] == 0 {
+        return out;
+    }
+    let step = far[short] * 65_536 / far[long];
+    let mut part = 32_768;
+    while at[long] != to[long] {
+        at[long] += by[long].signum();
+        out.push(at);
+        part += step;
+        if part >= 65_536 {
+            part -= 65_536;
+            at[short] += (to[short] - at[short]).signum();
+            out.push(at);
+        }
+    }
+    out
+}
+
 /// Which square a piece of scenery is in, and the plane it's shown with.
 fn square(scene: &Scene, o: &Object) -> (i32, i32, i32) {
     let plane = if under_bridge(scene, o) { 0 } else { o.plane };
@@ -1010,6 +1108,12 @@ impl Eye {
             dot: scale / h,
             ..self
         }
+    }
+
+    /// Where it is from the focus, east and north.
+    fn ground(&self) -> [f32; 2] {
+        let back = self.distance * self.cos_pitch;
+        [back * self.sin_yaw, -back * self.cos_yaw]
     }
 
     /// How far a point, from the focus, is to the right, up, and away.
@@ -1169,6 +1273,13 @@ mod tests {
         // the player is in the middle of a tile, so the east side of the next one is 5 to the right
         assert_eq!((dot(10, 10), dot(15, 10), dot(10, 2)), ([255; 3], [0xee; 3], [255, 0, 0]), "and an item to the north");
         assert_eq!(pieces[1].sprite.dots[0], [0, 0, 200, 255]);
+    }
+
+    #[test]
+    fn roofs_are_looked_for_along_a_line() {
+        assert_eq!(line([5, 5], [5, 5]), [[5, 5]]);
+        assert_eq!(line([0, 0], [3, 1]), [[0, 0], [1, 0], [2, 0], [2, 1], [3, 1]]);
+        assert_eq!(line([2, 2], [0, 0]), [[2, 2], [2, 1], [1, 1], [1, 0], [0, 0]]);
     }
 
     #[test]

@@ -1614,6 +1614,25 @@ mod tests {
         app.set_playing(false);
         app.seek_to(1.0);
         shoot(&mut app, &mut u, "game-files", &|a| !a.engine.seeking() && a.engine.supply().missing);
+
+        // one with everything that can be switched off
+        app.game_downloads(false);
+        let row = |kind: &str, p| serde_json::json!({"type": kind, "elapsed_s": 0.1, "payload": p});
+        let upstairs = serde_json::json!({"x": 3202, "y": 3202, "plane": 1, "id": 10, "type": 10, "orientation": 0});
+        let rows = [
+            row("osrs.object", serde_json::json!({"scope": "baseline", "objects": [upstairs]})),
+            row("osrs.camera", serde_json::json!({"camera": [3200.5, 3192.5, 600, 0, 200, 1026, 765, 513]})),
+            row("osrs.click", serde_json::json!({"action": "walk", "at": [100, 100], "canvas": [765, 503]})),
+            row("osrs.chatbox", serde_json::json!({"kind": "game", "text": "Hello"})),
+        ];
+        let file = recordings.join("switches.e4d");
+        std::fs::write(&file, crate::e4d::read::tests::file(4, &rows)).unwrap();
+        app.open_path(&file.to_string_lossy());
+        until(&mut app, "the other recording", |a| a.ready() && a.starting.is_none() && a.recorded_view().is_some());
+        app.set_playing(false);
+        app.seek_to(1.0);
+        app.show(Open::Settings);
+        shoot(&mut app, &mut u, "settings-recording", &|a| !a.engine.seeking());
     }
 
     /// The window's own loop, on a hidden window: when egui asks to draw again later, it has to,

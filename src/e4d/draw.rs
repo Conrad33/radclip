@@ -816,7 +816,8 @@ mod tests {
     }
 
     /// Draws `RADCLIP_E4D`'s first recording at each of `RADCLIP_AT`'s times (as time, yaw, pitch and
-    /// zoom, separated by ;) into `RADCLIP_SHOTS`, as large as `RADCLIP_SHAPE` says (1280x720).
+    /// zoom, separated by ;) into `RADCLIP_SHOTS`, as large as `RADCLIP_SHAPE` says (1280x720),
+    /// without roofs if `RADCLIP_NO_ROOFS` is set.
     #[test]
     #[ignore = "needs a recording, and downloads from the archive"]
     fn pictures_of_a_recording() {
@@ -835,6 +836,7 @@ mod tests {
         let shape = std::env::var("RADCLIP_SHAPE").unwrap_or("1280x720".into());
         let size = shape.split_once('x').map(|(w, h)| (w.parse().unwrap(), h.parse().unwrap())).unwrap();
         stage.size = size;
+        stage.show.roofs = std::env::var_os("RADCLIP_NO_ROOFS").is_none();
         for (n, at) in var("RADCLIP_AT").split(';').enumerate() {
             let v: Vec<f64> = at.split(',').map(|v| v.parse().unwrap()).collect();
             let camera = Camera { yaw: v[1], pitch: v[2], zoom: v[3] };

@@ -72,6 +72,8 @@ decoded ones.
 - `screen.rs` lays out the game's interface from what was recorded of it, `layout.rs` keeps it at the
   edges of a picture of another shape, by the game's own files, and `minimap.rs` draws the minimap. What
   wasn't recorded is left out, never made up. `icons.rs` draws items, `flat.rs` has sprites and text.
+- The planes above the player are all drawn or none (`Stage::covered`), as the game does with its roofs
+  shown. Which tiles have a roof comes from the game's maps, so where there's no map they're left out.
 - `ffmpeg.exe` has no raw video input, so `film.rs` sends a clip's frames as uncompressed H.264 blocks.
 - Never commit recordings, the game's files, or pictures made from them. Tests make their own small
   recordings and never use this PC's files or the network. To try real ones, set `RADCLIP_E4D` to

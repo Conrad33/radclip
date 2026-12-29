@@ -101,6 +101,8 @@ struct Shared {
     orbit: Mutex<Option<e4d::Camera>>,
     /// what the open recording has of the game's interface
     has: Mutex<Option<e4d::Show>>,
+    /// the frames the game's ticks start at in the open recording
+    ticks: Mutex<Vec<i64>>,
     supply: SharedSupply,
 }
 
@@ -139,6 +141,7 @@ impl Engine {
             view: Mutex::default(),
             orbit: Mutex::default(),
             has: Mutex::default(),
+            ticks: Mutex::default(),
             supply: SharedSupply::default(),
         });
         let s2 = sh.clone();
@@ -233,6 +236,17 @@ impl Engine {
             }
         }
         self.send(Cmd::Seek(t));
+    }
+
+    /// When the game tick before or after the frame on screen starts in the open recording, if there's one.
+    pub fn tick(&self, dir: i32) -> Option<f64> {
+        let at = {
+            let st = self.sh.lock();
+            (st.frames.get(st.cur)?.pts * e4d::FPS).round() as i64
+        };
+        let all = self.sh.ticks.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let i = if dir > 0 { all.partition_point(|t| *t <= at) } else { all.partition_point(|t| *t < at).checked_sub(1)? };
+        all.get(i).map(|t| *t as f64 / e4d::FPS)
     }
 
     /// Moves one frame. False when it has to wait for the decoder, or there's nowhere to go.
@@ -1032,6 +1046,7 @@ impl Worker {
             video: true,
         };
         *self.sh.has.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(p.has());
+        *self.sh.ticks.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = p.ticks();
         self.recording = Some(p);
         {
             let mut st = self.sh.lock();

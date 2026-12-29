@@ -9,14 +9,17 @@ use std::collections::HashSet;
 const SIDE: i32 = 64;
 const PLANE: usize = (SIDE * SIDE) as usize;
 /// A tile with this setting is shown whichever plane the player is on.
-const SHOWN: i32 = 8;
+const SHOWN: u8 = 8;
+/// A tile with this setting is under a roof.
+const ROOFED: u8 = 4;
 const MOST: usize = 65_536;
 /// How much of what's recorded has to be on the map for it to be of the same build of the game.
 const SAME: f64 = 0.9;
 
 /// A map: 64 by 64 tiles, on four planes.
 pub struct Map {
-    shown: Vec<bool>,
+    /// what's special about each tile
+    settings: Vec<u8>,
     /// what's laid over the ground: one more than the number of a floor, or 0
     floors: Vec<u16>,
     things: Vec<Object>,
@@ -36,12 +39,20 @@ impl Map {
     /// Reads a map from its two files: the settings of its tiles, and what's on them.
     pub fn read(number: u32, tiles: &[u8], things: &[u8]) -> Res<Self> {
         let corner = ((number >> 8) as i32 * SIDE, (number & 255) as i32 * SIDE);
-        let (shown, floors) = ground(tiles)?;
-        Ok(Self { shown, floors, things: scenery(things, corner)? })
+        let (settings, floors) = ground(tiles)?;
+        Ok(Self { settings, floors, things: scenery(things, corner)? })
     }
 
     pub fn shown(&self, plane: i32, x: i32, y: i32) -> bool {
-        (0..4).contains(&plane) && self.shown[within(plane, x, y)]
+        self.set(plane, x, y, SHOWN)
+    }
+
+    pub fn roofed(&self, plane: i32, x: i32, y: i32) -> bool {
+        self.set(plane, x, y, ROOFED)
+    }
+
+    fn set(&self, plane: i32, x: i32, y: i32, setting: u8) -> bool {
+        (0..4).contains(&plane) && self.settings[within(plane, x, y)] & setting != 0
     }
 
     /// The floor of a tile, by the plane it's stored on.
@@ -71,10 +82,10 @@ impl Map {
     }
 }
 
-/// Which tiles are shown from below, and their floors.
-fn ground(data: &[u8]) -> Res<(Vec<bool>, Vec<u16>)> {
+/// The settings of a map's tiles, and their floors.
+fn ground(data: &[u8]) -> Res<(Vec<u8>, Vec<u16>)> {
     let mut b = Bytes::new(data);
-    let (mut out, mut floors) = (vec![false; 4 * PLANE], vec![0; 4 * PLANE]);
+    let (mut out, mut floors) = (vec![0; 4 * PLANE], vec![0; 4 * PLANE]);
     for (tile, floor) in out.iter_mut().zip(&mut floors) {
         loop {
             match b.u16()? {
@@ -84,7 +95,7 @@ fn ground(data: &[u8]) -> Res<(Vec<bool>, Vec<u16>)> {
                     break;
                 }
                 2..=49 => *floor = b.u16()? as u16,
-                n @ 50..=81 => *tile = (n - 49) & SHOWN != 0,
+                n @ 50..=81 => *tile = (n - 49) as u8,
                 _ => {}
             }
         }
@@ -141,10 +152,19 @@ pub mod tests {
 
     /// A map's settings, with one tile shown from below that has floor 8.
     pub fn tiles(plane: i32, x: i32, y: i32) -> Vec<u8> {
+        with(plane, x, y, SHOWN)
+    }
+
+    /// A map's settings, with one roofed tile that has floor 8.
+    pub fn roofed(plane: i32, x: i32, y: i32) -> Vec<u8> {
+        with(plane, x, y, ROOFED)
+    }
+
+    fn with(plane: i32, x: i32, y: i32, setting: u8) -> Vec<u8> {
         let mut out = vec![];
         for i in 0..4 * PLANE {
             if i == within(plane, x, y) {
-                out.extend([0, 2, 0, 9, 0, 49 + 8]);
+                out.extend([0, 2, 0, 9, 0, 49 + setting]);
             }
             out.extend([0, 0]);
         }
@@ -161,6 +181,8 @@ pub mod tests {
         let seen: Vec<_> = m.things.iter().map(|o| (o.id, o.x, o.y, o.plane, o.kind, o.orientation)).collect();
         assert_eq!(seen, [(300, 3201, 3266, 1, 10, 1), (301, 3200, 3264, 0, 0, 0), (301, 3200, 3265, 0, 22, 0)]);
         assert!(m.shown(1, 5, 6) && !m.shown(0, 5, 6) && !m.shown(1, 6, 5) && !m.shown(4, 5, 6));
+        let roof = Map::read(NUMBER, &roofed(0, 5, 6), &things).unwrap();
+        assert!(roof.roofed(0, 5, 6) && !roof.shown(0, 5, 6) && !roof.roofed(0, 6, 6) && !m.roofed(1, 5, 6));
         for i in 0..things.len() {
             assert!(scenery(&things[..i], (0, 0)).is_err());
         }
@@ -222,5 +244,49 @@ pub mod tests {
         let mut moved = recorded(10, true);
         moved.scenes[0].objects.iter_mut().take(5).for_each(|t| t[0].y += 1);
         assert_eq!(found(moved), (vec![], vec![]), "a map of another build isn't used");
+    }
+
+    #[test]
+    fn roofs_go_when_theyre_in_the_way() {
+        use super::super::cache::tests::{Fake, later};
+        use super::super::{assets::Assets, cache, camera::Camera, read, scene::Stage};
+        use serde_json::json;
+        // ten pieces of scenery in a row
+        let mut things = vec![11];
+        (0..10).for_each(|i| things.extend([if i == 0 { 1 } else { 65 }, 10 << 2]));
+        things.extend([0, 0]);
+        let object = |i: i32| json!({"x": 3200 + i, "y": 3264, "plane": 0, "id": 10, "type": 10, "orientation": 0});
+        let row = |kind: &str, p| json!({"type": kind, "elapsed_s": 0., "payload": p});
+        // the only ground is upstairs
+        let ground = json!({"base_x": 3200, "base_y": 3264, "plane": 1, "x": 0,
+            "tiles": vec![vec![json!([23_484, 0, 0, 0]); 104]; 20], "heights": vec![vec![0; 105]; 21]});
+        let rows = [
+            row("osrs.region", json!({"base_x": 3200, "base_y": 3264})),
+            row("osrs.ground", ground),
+            row("osrs.object", json!({"objects": (0..10).map(object).collect::<Vec<_>>()})),
+        ];
+        // the player is at 3200, 3270
+        let text = String::from_utf8(read::tests::file(1, &rows)).unwrap().replace("\"world_y\":3200", "\"world_y\":3270");
+        let rec = std::sync::Arc::new(read::recording(text.as_bytes(), || true).unwrap());
+        let shown = |roof: i32, [yaw, pitch]: [f64; 2], on: bool| {
+            let mut fake = Fake::default();
+            fake.add(cache::MAPS, &[(NUMBER as u16, &[&roofed(0, 0, roof), &things])]);
+            let mut c = cache::Cache::new(fake);
+            c.wait = later();
+            let mut s = Stage::new(rec.clone(), Assets::new(c));
+            s.show.roofs = on;
+            let mut p = s.at(0.5);
+            assert!(p.floor.is_empty());
+            s.eye(&mut p, 0.5, &Camera { yaw, pitch, zoom: 512. }, false);
+            !p.floor.is_empty()
+        };
+        // from the north, 8 tiles or so away
+        let (low, high) = ([1024., 290.], [1024., 383.]);
+        assert!(shown(30, low, true) && shown(30, high, true));
+        assert!(!shown(30, low, false), "switched off");
+        assert!(!shown(6, low, true) && !shown(6, high, true), "over the player");
+        assert!(!shown(10, low, true), "on the way to them");
+        assert!(shown(10, high, true), "only what's over them counts from high up");
+        assert!(!shown(30, [0., 290.], true), "the camera is outside what the game has loaded");
     }
 }

@@ -225,6 +225,17 @@ impl Recording {
         last_by(&self.scenes, t, |s| s.start).unwrap_or(0)
     }
 
+    /// When the game's ticks were, from where the player was at each.
+    pub fn ticks(&self) -> Vec<f64> {
+        self.scenes.iter().filter_map(|s| s.actor("player")).flat_map(|a| a.ticks.iter().map(|s| s.t)).collect()
+    }
+
+    /// Whether there's anything above the ground floor. An instance's roofs aren't known.
+    pub fn has_roofs(&self) -> bool {
+        let above = |s: &Scene, o: &Object| o.plane > 0 && !s.terrain.is_bridge(o.x, o.y);
+        self.scenes.iter().any(|s| !s.terrain.instance && s.objects.iter().flatten().any(|o| above(s, o)))
+    }
+
     pub fn boss_at(&self, t: f64) -> Option<&Boss> {
         last(&self.bosses, t)?.1.as_ref()
     }

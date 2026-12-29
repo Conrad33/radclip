@@ -72,11 +72,19 @@ const LINE: i32 = 9;
 const INVENTORY: i32 = 3;
 const EQUIPMENT: i32 = 4;
 
-/// What's shown of the interface, or what there is of it.
+/// What's shown of a recording, or what there is of it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Show {
     pub screen: bool,
     pub clicks: bool,
+    /// shown where the game shows them
+    pub roofs: bool,
+}
+
+impl Default for Show {
+    fn default() -> Self {
+        Self { screen: true, clicks: true, roofs: true }
+    }
 }
 
 /// The game's window.
@@ -475,9 +483,10 @@ impl Screen {
     }
 
     /// What there is to show.
-    pub fn has(&self) -> Show {
+    /// Whether there's something of the game's windows, and of clicks.
+    pub fn has(&self) -> (bool, bool) {
         let screen = self.windowed || !self.inventory.is_empty() || !self.equipment.is_empty() || !self.chat.is_empty();
-        Show { screen, clicks: !self.clicks.is_empty() }
+        (screen, !self.clicks.is_empty())
     }
 
     /// Whether the game's own windows are there at a time, with what they say about it.
@@ -848,7 +857,7 @@ mod tests {
             &json!({"group": 7, "whole": true, "parent": 548 << 16, "c": [{"k": 0, "type": 3, "at": [1, 1, 5, 5]}]}),
         );
         s.read("osrs.widgets", 3., &json!({"group": 548, "closed": true}));
-        assert_eq!(s.has(), Show { screen: true, clicks: false });
+        assert_eq!(s.has(), (true, false));
         assert_eq!((s.canvas(1.).view, s.state(0.5), s.state(2.2)), (FIXED_VIEW, None, Some(1)));
         let mut a = assets();
         let mut at = |t| {
@@ -944,7 +953,7 @@ mod tests {
         s.read("osrs.click", 2., &json!({"action": "walk"}));
         s.read("osrs.click", 2., &click([1, 1], "cc_op"));
         s.read("osrs.click", 3., &click([400, 300], "npc_first_option"));
-        assert_eq!(s.has(), Show { screen: false, clicks: true });
+        assert_eq!(s.has(), (false, true));
         s.read("osrs.widgets", 0., &json!({"canvas": [800, 600], "resizable": true, "rel": true}));
         let mut a = assets();
         let all = a.sprites(CROSSES).here().unwrap();

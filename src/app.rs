@@ -415,7 +415,11 @@ impl App {
         };
         a.engine.audio().set_rate(a.prefs.rate);
         a.apply_volume();
-        let show = e4d::Show { screen: a.set.get("gameInterface", true), clicks: a.set.get("gameClicks", true) };
+        let show = e4d::Show {
+            screen: a.set.get("gameInterface", true),
+            clicks: a.set.get("gameClicks", true),
+            roofs: a.set.get("gameRoofs", true),
+        };
         a.engine.look(|v| v.show = show);
         a.engine.allow_download(a.set.get("gameDownloads", false).then_some(true));
         let found: Option<UpdateInfo> = a.set.get("updFound", None);
@@ -616,15 +620,16 @@ impl App {
         self.engine.look(|v| (v.camera, v.recorded) = (from.unwrap_or(v.camera), yes));
     }
 
-    /// What's shown of the game's interface in the open recording, and what there is of it.
-    pub fn game_interface(&self) -> Option<(e4d::Show, e4d::Show)> {
+    /// What's shown of the game in the open recording, and what there is of it.
+    pub fn game_shown(&self) -> Option<(e4d::Show, e4d::Show)> {
         self.engine.has().filter(|_| self.recording() && self.ready()).map(|has| (self.engine.view().show, has))
     }
 
-    pub fn show_game_interface(&mut self, show: e4d::Show) {
+    pub fn show_game(&mut self, show: e4d::Show) {
         self.engine.look(|v| v.show = show);
         self.keep("gameInterface", show.screen);
         self.keep("gameClicks", show.clicks);
+        self.keep("gameRoofs", show.roofs);
     }
 
     /// What a clip of the open recording needs to know.
@@ -830,9 +835,23 @@ impl App {
         self.run_steps();
     }
 
+    /// Steps go to the next frame, or a recording's next game tick.
     fn run_steps(&mut self) {
         while self.step_q != 0 && !self.engine.seeking() {
             let dir = self.step_q.signum();
+            if self.recording() {
+                let kept = |t: &f64| self.clip_range().is_none_or(|(s, e)| *t >= s - 0.0005 && *t <= e + 0.0005);
+                let Some(t) = self.engine.tick(dir).filter(kept) else {
+                    self.step_q = 0;
+                    return;
+                };
+                self.step_q -= dir;
+                self.stepped = true;
+                self.pos = Some(t);
+                self.engine.seek(t);
+                self.dirty = true;
+                return;
+            }
             if let Some((s, e)) = self.clip_range()
                 && ((dir < 0 && self.t <= s + 0.0005) || (dir > 0 && self.t + self.fd() > e + 0.0005))
             {

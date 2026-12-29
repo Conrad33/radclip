@@ -94,21 +94,8 @@ pub fn video(resp: &Response, app: &mut App) {
         }
         on_top(ui, app);
         let recorded = app.recorded_view();
-        if let Some(on) = recorded
-            && entry(ui, "Recorded camera", "", Some(on), off)
-        {
-            app.see_as_recorded(!on);
-        }
         if app.recording() && entry(ui, "Reset camera", "", None, off || recorded == Some(true)) {
             app.engine.look(|v| v.camera = crate::e4d::Camera::default());
-        }
-        if let Some((show, has)) = app.game_interface() {
-            if has.screen && entry(ui, "Game interface", "", Some(show.screen), false) {
-                app.show_game_interface(crate::e4d::Show { screen: !show.screen, ..show });
-            }
-            if has.clicks && entry(ui, "Mouse clicks", "", Some(show.clicks), false) {
-                app.show_game_interface(crate::e4d::Show { clicks: !show.clicks, ..show });
-            }
         }
         line(ui);
         if entry(ui, "Copy frame", "", None, off) {
