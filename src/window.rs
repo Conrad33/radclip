@@ -1635,7 +1635,7 @@ mod tests {
         shoot(&mut app, &mut u, "settings-subtitles", &|a| !a.engine.seeking() && a.subs.shown.is_empty());
 
         // a recording of a game whose files aren't here: tests never have them
-        app.show_about(false);
+        app.show(Open::None);
         let recordings = std::env::temp_dir().join("radplayer-screens-e4d");
         std::fs::create_dir_all(&recordings).unwrap();
         let file = recordings.join("recording.e4d");

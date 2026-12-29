@@ -198,7 +198,10 @@ fn progress(ui: &Ui, app: &App, part: Option<f32>) {
         w.value = part.map(f64::from);
         w
     });
-    ui.ctx().request_repaint_after(std::time::Duration::from_millis(if part.is_some() { 100 } else { 16 }));
+    // otherwise the engine says when there's more
+    if part.is_none() {
+        ui.ctx().request_repaint();
+    }
 }
 
 /// The notice in the bottom left, with its buttons.

@@ -70,6 +70,11 @@ decoded ones.
 - All of these files are untrusted: keep the limits on sizes and counts, and return `Bad` for what's wrong.
 - Drawing never waits long for a file: what isn't here is left out and drawn once it is. A clip waits for
   everything, or fails and says why.
+- A scene is only shown whole: `Player::draw` gives no frame until everything in it is here. Meanwhile the
+  last picture stays, then it's black with a bar (`Player::wait`), and the clock is held. What's needed now
+  is fetched before what's asked for ahead of time (`Cache::ahead`).
+- The game draws people up to a few tiles behind where they are. A step goes to a game tick and shows them
+  on that tick's tile (`still`); playing shows them as the game drew them.
 - `screen.rs` lays out the game's interface from what was recorded of it, `layout.rs` keeps it at the
   edges of a picture of another shape, by the game's own files, and `minimap.rs` draws the minimap. What
   wasn't recorded is left out, never made up. `icons.rs` draws items, `flat.rs` has sprites and text.

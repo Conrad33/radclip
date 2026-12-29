@@ -1297,8 +1297,15 @@ impl Worker {
 impl Worker {
     /// Something to show isn't here yet. False, as there's nothing to do until it is.
     fn waiting(&mut self) -> bool {
-        let had = self.sh.supply.lock().unwrap_or_else(std::sync::PoisonError::into_inner).bar;
-        if self.recording.as_mut().is_some_and(e4d::Player::wait) && !had {
+        let bar = |s: &Mutex<Supply>| {
+            let s = s.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            (s.bar, s.part)
+        };
+        let had = bar(&self.sh.supply);
+        if let Some(p) = &mut self.recording {
+            p.wait();
+        }
+        if bar(&self.sh.supply) != had {
             (self.sh.wake)();
         }
         false
