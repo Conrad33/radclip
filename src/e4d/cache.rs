@@ -23,6 +23,7 @@ pub const SOUNDS: u8 = 4;
 pub const MODELS: u8 = 7;
 pub const SPRITES: u8 = 8;
 pub const TEXTURES: u8 = 9;
+pub const FONTS: u8 = 13;
 /// Holds a table for each other archive: which groups it has, and the files in each.
 pub const INDEX: u8 = 255;
 

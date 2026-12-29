@@ -2,8 +2,9 @@
 
 use super::anim::{Library, Moves};
 use super::bytes::{Bad, Bytes, Res, check};
-use super::cache::{CONFIG, Cache, Got, MODELS, SOUNDS, SPRITES, TEXTURES, here};
-use super::defs::{self, FigureDef, ItemDef, KitDef, ObjectDef, Sequence};
+use super::cache::{CONFIG, Cache, FONTS, Got, MODELS, SOUNDS, SPRITES, TEXTURES, here};
+use super::defs::{self, BarDef, FigureDef, HitDef, ItemDef, KitDef, ObjectDef, Sequence};
+use super::flat::{self, Font, Sprite};
 use super::model::{Lit, Model};
 use super::recording::{Look, Object};
 use super::{synth, vorbis};
@@ -129,6 +130,10 @@ pub struct Assets {
     sequences: Kept<i32, Sequence>,
     things: Kept<Key, Thing>,
     textures: Kept<i32, Texture>,
+    hitsplats: Kept<i32, HitDef>,
+    bars: Kept<i32, BarDef>,
+    sprites: Kept<i32, Vec<Arc<Sprite>>>,
+    fonts: Kept<i32, Font>,
     library: Library,
     /// sound effects, ready to be mixed
     sounds: Kept<i32, Vec<f32>>,
@@ -159,6 +164,10 @@ impl Assets {
             sequences: Kept::default(),
             things: Kept::default(),
             textures: Kept::default(),
+            hitsplats: Kept::default(),
+            bars: Kept::default(),
+            sprites: Kept::default(),
+            fonts: Kept::default(),
             library: Library::default(),
             sounds: Kept::default(),
             setups: HashMap::new(),
@@ -171,6 +180,9 @@ impl Assets {
     definition!(item, items, defs::ITEM, defs::item, ItemDef);
     definition!(kit, kits, defs::KIT, defs::kit, KitDef);
     definition!(sequence, sequences, defs::SEQUENCE, defs::sequence, Sequence);
+
+    definition!(hitsplat, hitsplats, defs::HITSPLAT, defs::hitsplat, HitDef);
+    definition!(bar, bars, defs::BAR, defs::bar, BarDef);
 
     pub fn moves(&mut self, id: i32, s: &Sequence) -> Got<Moves> {
         self.library.moves(&self.cache, id as u32, s)
@@ -327,6 +339,32 @@ impl Assets {
         self.textures.keep(id, got)
     }
 
+    /// All of a sprite's pictures.
+    pub fn sprites(&mut self, id: i32) -> Got<Arc<Vec<Arc<Sprite>>>> {
+        if let Some(s) = self.sprites.get(&id) {
+            return s;
+        }
+        let got = u32::try_from(id).map_or(Got::Never, |g| self.cache.group(SPRITES, g)).then(|g| {
+            let first = g.numbers().min().and_then(|n| g.file(n));
+            Got::from(first.ok_or(Bad("no picture")).and_then(flat::sprites))
+        });
+        self.sprites.keep(id, got)
+    }
+
+    pub fn font(&mut self, id: i32) -> Got<Arc<Font>> {
+        if let Some(f) = self.fonts.get(&id) {
+            return f;
+        }
+        let letters = self.sprites(id);
+        let sizes = u32::try_from(id).map_or(Got::Never, |g| self.cache.group(FONTS, g));
+        let got = sizes.then(|g| {
+            let letters = here!(letters);
+            let first = g.numbers().min().and_then(|n| g.file(n));
+            Got::from(first.ok_or(Bad("no font")).and_then(|s| Font::new(s, letters)))
+        });
+        self.fonts.keep(id, got)
+    }
+
     /// A sound effect. Older ones are a recipe, and newer ones a recording that comes with its tables.
     pub fn sound(&mut self, id: i32) -> Got<Arc<Vec<f32>>> {
         if let Some(s) = self.sounds.get(&id) {
@@ -448,34 +486,16 @@ fn texture(data: &[u8]) -> Res<(u32, [f32; 2])> {
 
 /// A picture as a texture.
 fn picture(data: &[u8]) -> Res<Vec<[u8; 4]>> {
-    let mut b = Bytes::from(data, data.len().saturating_sub(2))?;
-    let n = b.u16()? as usize;
-    let sizes = data.len().checked_sub(7 + n * 8).filter(|_| n > 0).ok_or(Bad("a short picture"))?;
-    let mut b = Bytes::from(data, sizes)?;
-    let (width, height) = (b.u16()? as usize, b.u16()? as usize);
-    let colours = b.u8()? as usize;
-    // of the first of the pictures: where it is in the whole, and its size
-    let mut first = || {
-        let v = b.u16()? as usize;
-        b.skip((n - 1) * 2).map(|()| v)
-    };
-    let (left, top, w, h) = (first()?, first()?, first()?, first()?);
+    let all = flat::sprites(data)?;
+    let s = &all[0];
+    let (width, height) = (s.size.0 as usize, s.size.1 as usize);
     check((1..=512).contains(&width) && (1..=512).contains(&height), "a picture's size")?;
-    check(left + w <= width && top + h <= height, "a picture's size")?;
-    let mut b = Bytes::from(data, sizes.checked_sub(colours * 3).ok_or(Bad("a short picture"))?)?;
-    let mut palette = vec![[0; 4]];
-    for _ in 0..colours {
-        palette.push([b.u8()? as u8, b.u8()? as u8, b.u8()? as u8, 255]);
-    }
-    let mut b = Bytes::new(data);
-    let columns = b.u8()? & 1 == 1;
-    let dots = b.take(w * h)?;
-    let mut whole = vec![[0; 4]; width * height];
-    for (i, dot) in dots.iter().enumerate() {
-        let (x, y) = if columns { (i / h, i % h) } else { (i % w, i / w) };
-        whole[(top + y) * width + left + x] = palette.get(usize::from(*dot)).copied().unwrap_or_default();
-    }
-    Ok((0..SIDE * SIDE).map(|i| whole[i / SIDE * height / SIDE * width + i % SIDE * width / SIDE]).collect())
+    let dot = |x: usize, y: usize| {
+        let (x, y) = (x.checked_sub(s.left as usize)?, y.checked_sub(s.top as usize)?);
+        let [r, g, b, _] = *s.dots.get(y * s.w + x).filter(|d| x < s.w && d[3] > 0)?;
+        Some([r, g, b, 255])
+    };
+    Ok((0..SIDE * SIDE).map(|i| dot(i % SIDE * width / SIDE, i / SIDE * height / SIDE).unwrap_or_default()).collect())
 }
 
 #[cfg(test)]

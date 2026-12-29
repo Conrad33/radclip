@@ -14,6 +14,8 @@ pub const NPC: u32 = 9;
 pub const ITEM: u32 = 10;
 pub const SEQUENCE: u32 = 12;
 pub const SPOT: u32 = 13;
+pub const HITSPLAT: u32 = 32;
+pub const BAR: u32 = 33;
 
 /// Colours and textures changed on a model.
 #[derive(Clone, Default, Debug, PartialEq)]
@@ -45,6 +47,7 @@ pub struct ObjectDef {
 /// A creature or an effect.
 #[derive(Clone, Default, Debug)]
 pub struct FigureDef {
+    pub name: String,
     pub paint: Paint,
     pub models: Vec<u32>,
     pub ambient: i32,
@@ -73,6 +76,83 @@ pub struct ItemDef {
     pub scale: [i32; 3],
     pub ambient: i32,
     pub contrast: i32,
+}
+
+/// How damage looks.
+#[derive(Clone, Debug)]
+pub struct HitDef {
+    /// the sprite behind the number, and the font, or -1
+    pub back: i32,
+    pub font: i32,
+    pub colour: i32,
+    /// with `%1` for the damage, and how much lower than usual it is
+    pub text: String,
+    pub lower: i32,
+    /// looks like another, by one of the game's settings: the last is for any other value
+    pub varies: Option<(i32, Vec<i32>)>,
+}
+
+/// The sprites of a health bar, full and empty.
+#[derive(Clone, Debug)]
+pub struct BarDef {
+    pub front: i32,
+    pub back: i32,
+}
+
+/// The number of a sprite or a font, or -1.
+fn picture(b: &mut Bytes) -> Res<i32> {
+    b.big_smart().map(|n| if n == 0x7fff { -1 } else { n })
+}
+
+pub fn hitsplat(data: &[u8]) -> Res<HitDef> {
+    let mut b = Bytes::new(data);
+    let mut d = HitDef { back: -1, font: -1, colour: 0xff_ffff, text: String::new(), lower: 0, varies: None };
+    loop {
+        match b.u8()? {
+            0 => return Ok(d),
+            1 => d.font = picture(&mut b)?,
+            2 => d.colour = b.u24()?,
+            // sprites beside the one behind the number, which none have
+            3 | 4 | 6 => drop(picture(&mut b)?),
+            5 => d.back = picture(&mut b)?,
+            // how it moves and for how long: the recording says when it goes
+            7 | 9 | 10 | 14 => b.skip(2)?,
+            8 => {
+                b.skip(1)?;
+                d.text = b.text()?;
+            }
+            11 => {}
+            12 => b.skip(1)?,
+            13 => d.lower = b.i16()?,
+            op @ (17 | 18) => {
+                let setting = b.u16()?;
+                b.skip(2)?;
+                let id = |b: &mut Bytes| b.u16().map(|n| if n == 0xffff { -1 } else { n });
+                let other = if op == 18 { id(&mut b)? } else { -1 };
+                let n = b.u8()? + 1;
+                let mut kinds = (0..n).map(|_| id(&mut b)).collect::<Res<Vec<_>>>()?;
+                kinds.push(other);
+                d.varies = Some((setting, kinds));
+            }
+            _ => return Err(Bad("an unknown field of a hit")),
+        }
+    }
+}
+
+pub fn bar(data: &[u8]) -> Res<BarDef> {
+    let mut b = Bytes::new(data);
+    let mut d = BarDef { front: -1, back: -1 };
+    loop {
+        match b.u8()? {
+            0 => return Ok(d),
+            1 | 5 | 11 => b.skip(2)?,
+            2 | 3 | 6 | 14 | 15 => b.skip(1)?,
+            4 => {}
+            7 => d.front = picture(&mut b)?,
+            8 => d.back = picture(&mut b)?,
+            _ => return Err(Bad("an unknown field of a health bar")),
+        }
+    }
 }
 
 #[derive(Clone, Default, Debug)]
@@ -119,7 +199,7 @@ fn next(b: &mut Bytes, paint: &mut Paint) -> Res<i32> {
 fn next_named(b: &mut Bytes, paint: &mut Paint, action: i32, all: i32) -> Res<i32> {
     loop {
         match next(b, paint)? {
-            2 | 30..=34 => b.skip_text()?,
+            30..=34 => b.skip_text()?,
             249 => {
                 for _ in 0..b.u8()? {
                     let kind = b.u8()?;
@@ -161,6 +241,7 @@ pub fn object(data: &[u8]) -> Res<ObjectDef> {
     let mut d = ObjectDef { size: (1, 1), animation: -1, scale: [128; 3], ..ObjectDef::default() };
     loop {
         match next_named(&mut b, &mut d.paint, 100, 42)? {
+            2 => b.skip_text()?,
             0 => return Ok(d),
             op @ (1 | 5 | 6 | 7) => {
                 let count = b.u8()?;
@@ -235,6 +316,7 @@ pub fn npc(data: &[u8]) -> Res<FigureDef> {
         match next_named(&mut b, &mut d.paint, 251, 42)? {
             0 => return Ok(d),
             op @ (1 | 61) => d.models = models(&mut b, op == 61)?,
+            2 => d.name = b.text()?,
             12 => d.size = b.u8()?.max(1),
             13..=16 | 18 | 74..=79 | 95 | 103 | 114 | 116 | 124 | 126 | 146 => b.skip(2)?,
             17 | 115 | 117 => b.skip(8)?,
@@ -273,7 +355,7 @@ pub fn item(data: &[u8]) -> Res<ItemDef> {
             0 => return Ok(d),
             op @ (1 | 44) => d.model = model(&mut b, op == 44)?,
             4..=8 | 75 | 90..=95 | 97 | 98 | 139 | 140 | 148 | 149 => b.skip(2)?,
-            3 | 9 | 35..=39 => b.skip_text()?,
+            2 | 3 | 9 | 35..=39 => b.skip_text()?,
             11 | 15 | 16 | 65 | 160 | 251 => {}
             12 | 51..=54 => b.skip(4)?,
             13 | 14 | 27 | 42 | 115 => b.skip(1)?,

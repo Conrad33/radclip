@@ -24,6 +24,39 @@ pub struct Recording {
     pub sounds: Vec<Heard>,
     /// the game's volumes: everything, effects, and effects from a place
     pub volumes: Vec<(f64, [i32; 3])>,
+    /// the health bar at the top, or none
+    pub bosses: Vec<(f64, Option<Boss>)>,
+}
+
+/// A boss, as the bar at the top of the game shows it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Boss {
+    pub npc: i32,
+    pub hp: i32,
+    pub max: i32,
+}
+
+/// Damage shown over someone.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Hit {
+    pub start: f64,
+    pub end: f64,
+    pub amount: i32,
+    /// the game's number for how it looks, or -1
+    pub kind: i32,
+    /// settings that change that
+    pub no_tint: i32,
+    pub no_max: i32,
+    /// which of the places for hits it takes
+    pub place: usize,
+}
+
+/// Something said, shown over whoever said it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Said {
+    pub start: f64,
+    pub end: f64,
+    pub text: String,
 }
 
 /// A sound effect that was played.
@@ -101,6 +134,10 @@ pub struct Actor {
     pub moves: Vec<Sample>,
     pub present: Vec<(f64, bool)>,
     pub npcs: Vec<(f64, i32)>,
+    pub hits: Vec<Hit>,
+    pub said: Vec<Said>,
+    /// sprites over them, and which of their pictures
+    pub icons: Vec<(f64, Vec<(i32, i32)>)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -118,6 +155,9 @@ pub struct Sample {
     /// where they are in the game's list of who's on a tile, which is who it draws; -1 if unknown
     pub slot: i32,
     pub graphic: Option<Graphic>,
+    /// how tall they are, and how much of their health bar is left, out of how much, if it shows
+    pub height: i32,
+    pub health: Option<(i32, i32)>,
     pub frame_start: f64,
     pub pose_start: f64,
     /// from `moves`
@@ -164,6 +204,10 @@ impl Recording {
         last_by(&self.scenes, t, |s| s.start).unwrap_or(0)
     }
 
+    pub fn boss_at(&self, t: f64) -> Option<&Boss> {
+        last(&self.bosses, t)?.1.as_ref()
+    }
+
     pub fn look(&self, name: &str, t: f64) -> Option<&Look> {
         last(self.looks.get(name)?, t).map(|l| &l.1)
     }
@@ -205,7 +249,37 @@ impl Actor {
         let mut s = fine.map_or_else(|| self.between(&self.ticks, i, t), |m| self.between(&self.moves, m, t));
         s.npc = shown.map_or(tick.npc, |(_, npc)| *npc);
         (s.graphic, s.slot, s.fine) = (tick.graphic, tick.slot, fine.is_some());
+        (s.height, s.health) = (tick.height, tick.health);
         Some(s)
+    }
+
+    pub fn hits_at(&self, t: f64) -> Vec<&Hit> {
+        self.hits.iter().filter(|h| t >= h.start && t < h.end).collect()
+    }
+
+    pub fn says_at(&self, t: f64) -> Option<&str> {
+        self.said.iter().rfind(|s| t >= s.start).filter(|s| t < s.end).map(|s| &s.text[..])
+    }
+
+    pub fn icons_at(&self, t: f64) -> &[(i32, i32)] {
+        // those from before they last left don't count
+        let since = last(&self.present, t).map_or(0., |p| p.0);
+        last(&self.icons, t).filter(|i| i.0 >= since).map_or(&[], |i| &i.1)
+    }
+
+    /// Gives each hit a place. If all are taken, it goes where one would leave first.
+    pub fn place_hits(&mut self) {
+        let mut places = [None::<usize>; 4];
+        for i in 0..self.hits.len() {
+            let start = self.hits[i].start;
+            let end = |p: &Option<usize>| p.map_or(f64::MIN, |h| self.hits[h].end);
+            let free = places.iter().position(|p| end(p) <= start);
+            let place = free.unwrap_or_else(|| (0..4).min_by(|a, b| end(&places[*a]).total_cmp(&end(&places[*b]))).unwrap_or(0));
+            if let Some(old) = places[place].replace(i) {
+                self.hits[old].end = self.hits[old].end.min(start);
+            }
+            self.hits[i].place = place;
+        }
     }
 
     /// Place `i` of `list`, moved towards the next by how far `t` is to it.
@@ -417,6 +491,8 @@ mod tests {
             npc: -1,
             slot: -1,
             graphic: None,
+            height: 200,
+            health: None,
             frame_start: t,
             pose_start: t,
             fine: false,

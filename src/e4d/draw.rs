@@ -2,6 +2,7 @@
 
 use super::assets::{Assets, SIDE};
 use super::cache::Got;
+use super::flat::{Anchor, Sign, Sprite};
 use super::scene::{Camera, Eye, Mesh, Picture, Placed, Vertex, painter};
 use crate::gpu::{Gpu, shader};
 use std::collections::{HashMap, HashSet};
@@ -20,6 +21,10 @@ const MIPS: u32 = 8;
 /// Drop meshes from the graphics card once they've gone this many pictures without being drawn.
 const FORGET: u64 = 600;
 /// A shadow's size east and north in tiles, how dark it is, and how it's kept above bumps in the ground.
+/// The side of the texture with all flat pictures.
+const SHEET: u32 = 2048;
+/// How high the game's own picture is taken to be: flat pictures are made larger with the frame.
+const GAME_HEIGHT: f32 = 540.;
 const SHADOW: (f32, f32, u8) = (0.48, 0.38, 100);
 const SHADOW_LIFT: f32 = 24.;
 
@@ -48,6 +53,36 @@ struct Stored {
     used: u64,
 }
 
+/// A corner of a flat picture: in pixels, and in the sheet's dots.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Corner {
+    at: [f32; 2],
+    dot: [f32; 2],
+    colour: [u8; 4],
+}
+
+/// All flat pictures in use, in one texture, in rows.
+struct Sheet {
+    texture: ID3D11Texture2D,
+    view: ID3D11ShaderResourceView,
+    places: HashMap<u64, [u32; 2]>,
+    /// where the next goes, and the height of its row
+    next: [u32; 2],
+    row: u32,
+}
+
+/// What draws flat pictures.
+struct Flat {
+    vs: ID3D11VertexShader,
+    ps: ID3D11PixelShader,
+    layout: ID3D11InputLayout,
+    sampler: ID3D11SamplerState,
+    blend: ID3D11BlendState,
+    sheet: Sheet,
+    corners: Option<(ID3D11Buffer, usize)>,
+}
+
 pub struct Painter {
     gpu: Gpu,
     /// records what to draw, so the window's drawing isn't held up
@@ -74,6 +109,7 @@ pub struct Painter {
     meshes: HashMap<u64, Stored>,
     /// holds what moves, made again for each picture
     moving: Option<(ID3D11Buffer, usize)>,
+    flat: Option<Flat>,
     pictures: u64,
 }
 // SAFETY: D3D11 objects are free-threaded except the context, which only its owner uses.
@@ -215,6 +251,7 @@ impl Painter {
             target: None,
             meshes: HashMap::new(),
             moving: None,
+            flat: None,
             pictures: 0,
             gpu,
         })
@@ -365,6 +402,7 @@ impl Painter {
         }
         self.state(false, Some(&self.blend));
         self.run(clear);
+        self.signs(&p.signs, focus, &eye, size)?;
 
         let mut list = None;
         // SAFETY: `to` is the caller's, of the same size and format; the list is played once, on the
@@ -385,27 +423,51 @@ impl Painter {
 
     /// Copies what moves to the graphics card.
     fn fill(&mut self, all: &[Vertex]) -> Result<()> {
-        if self.moving.as_ref().is_none_or(|m| m.1 < all.len()) {
-            let room = all.len().next_power_of_two().max(4096);
-            let d = D3D11_BUFFER_DESC {
-                ByteWidth: (room * size_of::<Vertex>()) as u32,
-                Usage: D3D11_USAGE_DYNAMIC,
-                BindFlags: D3D11_BIND_VERTEX_BUFFER.0 as u32,
-                CPUAccessFlags: D3D11_CPU_ACCESS_WRITE.0 as u32,
-                ..Default::default()
-            };
-            let mut b = None;
-            // SAFETY: the descriptor and the out pointer are live locals.
-            unsafe { self.gpu.dev.CreateBuffer(&raw const d, None, Some(&raw mut b))? };
-            self.moving = Some((made(b)?, room));
+        copied(&self.gpu, &self.ctx, &mut self.moving, all)
+    }
+
+    /// Draws what's flat, over everything.
+    fn signs(&mut self, signs: &[Sign], focus: [f64; 3], eye: &Eye, size: (u32, u32)) -> Result<()> {
+        if signs.is_empty() {
+            return Ok(());
         }
-        let Some((buffer, _)) = &self.moving else { return Ok(()) };
-        let mut m = D3D11_MAPPED_SUBRESOURCE::default();
-        // SAFETY: the buffer has room for `all`, and is unmapped before it's used.
+        if self.flat.is_none() {
+            self.flat = Some(Flat::new(&self.gpu)?);
+        }
+        let Some(f) = &mut self.flat else { return Ok(()) };
+        let placed = f.sheet.fit(&self.gpu.ctx, signs);
+        let mut corners = vec![];
+        let scale = size.1 as f32 / GAME_HEIGHT;
+        for (at, sign) in in_order(signs, focus, eye, size) {
+            for (p, [shown, dots]) in sign.pieces.iter().filter_map(|p| Some((p, p.shown()?))) {
+                let Some(place) = placed(&p.sprite) else { continue };
+                let corner = |x: usize, y: usize| Corner {
+                    at: [at[0] + shown[x] * scale, at[1] + shown[y] * scale],
+                    dot: [place[0] + dots[x], place[1] + dots[y]],
+                    colour: p.colour,
+                };
+                let (a, b, c, d) = (corner(0, 1), corner(0, 3), corner(2, 3), corner(2, 1));
+                corners.extend([a, b, c, a, c, d]);
+            }
+        }
+        copied(&self.gpu, &self.ctx, &mut f.corners, &corners)?;
+        let to = [2. / size.0 as f32, 2. / size.1 as f32, 1. / SHEET as f32, 0.];
+        let (stride, offset, bound) = (size_of::<Corner>() as u32, 0, f.corners.as_ref().map(|c| c.0.clone()));
+        self.state(false, None);
+        let (Some(f), c) = (&self.flat, &self.ctx) else { return Ok(()) };
+        // SAFETY: every object is alive until the commands are handed over, `to` is as long as the
+        // constants, and the buffer holds `corners`.
         unsafe {
-            self.ctx.Map(buffer, 0, D3D11_MAP_WRITE_DISCARD, 0, Some(&raw mut m))?;
-            std::ptr::copy_nonoverlapping(all.as_ptr(), m.pData.cast::<Vertex>(), all.len());
-            self.ctx.Unmap(buffer, 0);
+            c.UpdateSubresource(&self.place, 0, None, to.as_ptr().cast(), 0, 0);
+            c.OMSetBlendState(&f.blend, None, u32::MAX);
+            c.IASetInputLayout(&f.layout);
+            c.IASetVertexBuffers(0, 1, Some(&raw const bound), Some(&raw const stride), Some(&raw const offset));
+            c.VSSetShader(&f.vs, None);
+            c.PSSetShader(&f.ps, None);
+            c.PSSetConstantBuffers(1, Some(&[Some(self.place.clone())]));
+            c.PSSetShaderResources(1, Some(&[Some(f.sheet.view.clone())]));
+            c.PSSetSamplers(1, Some(&[Some(f.sampler.clone())]));
+            c.Draw(corners.len() as u32, 0);
         }
         Ok(())
     }
@@ -467,6 +529,168 @@ impl Painter {
         unsafe { self.gpu.dev.CreateBuffer(&raw const d, Some(&raw const data), Some(&raw mut b))? };
         Ok(Stored { buffer: made(b)?, count: mesh.solid.len() as u32, used: self.pictures })
     }
+}
+
+/// Copies a list to a buffer on the graphics card that has room for it, made anew if it hasn't.
+fn copied<T: Copy>(gpu: &Gpu, ctx: &ID3D11DeviceContext, to: &mut Option<(ID3D11Buffer, usize)>, all: &[T]) -> Result<()> {
+    if to.as_ref().is_none_or(|m| m.1 < all.len()) {
+        let room = all.len().next_power_of_two().max(4096);
+        let d = D3D11_BUFFER_DESC {
+            ByteWidth: (room * size_of::<T>()) as u32,
+            Usage: D3D11_USAGE_DYNAMIC,
+            BindFlags: D3D11_BIND_VERTEX_BUFFER.0 as u32,
+            CPUAccessFlags: D3D11_CPU_ACCESS_WRITE.0 as u32,
+            ..Default::default()
+        };
+        let mut b = None;
+        // SAFETY: the descriptor and the out pointer are live locals.
+        unsafe { gpu.dev.CreateBuffer(&raw const d, None, Some(&raw mut b))? };
+        *to = Some((made(b)?, room));
+    }
+    let Some((buffer, _)) = to else { return Ok(()) };
+    let mut m = D3D11_MAPPED_SUBRESOURCE::default();
+    // SAFETY: the buffer has room for `all`, and is unmapped before it's used.
+    unsafe {
+        ctx.Map(&*buffer, 0, D3D11_MAP_WRITE_DISCARD, 0, Some(&raw mut m))?;
+        std::ptr::copy_nonoverlapping(all.as_ptr(), m.pData.cast::<T>(), all.len());
+        ctx.Unmap(&*buffer, 0);
+    }
+    Ok(())
+}
+
+impl Flat {
+    fn new(gpu: &Gpu) -> Result<Self> {
+        let vs_code = shader(include_bytes!(concat!(env!("OUT_DIR"), "/flat_vs.cso")), HLSL, "flat_vs", "vs_4_0");
+        let ps_code = shader(include_bytes!(concat!(env!("OUT_DIR"), "/flat_ps.cso")), HLSL, "flat_ps", "ps_4_0");
+        let element = |name: PCSTR, format, at| D3D11_INPUT_ELEMENT_DESC {
+            SemanticName: name,
+            SemanticIndex: 0,
+            Format: format,
+            InputSlot: 0,
+            AlignedByteOffset: at,
+            InputSlotClass: D3D11_INPUT_PER_VERTEX_DATA,
+            InstanceDataStepRate: 0,
+        };
+        let elements = [
+            element(s!("POSITION"), DXGI_FORMAT_R32G32_FLOAT, 0),
+            element(s!("TEXCOORD"), DXGI_FORMAT_R32G32_FLOAT, 8),
+            element(s!("COLOR"), DXGI_FORMAT_R8G8B8A8_UNORM, 16),
+        ];
+        let sampler = D3D11_SAMPLER_DESC {
+            Filter: D3D11_FILTER_MIN_MAG_LINEAR_MIP_POINT,
+            AddressU: D3D11_TEXTURE_ADDRESS_CLAMP,
+            AddressV: D3D11_TEXTURE_ADDRESS_CLAMP,
+            AddressW: D3D11_TEXTURE_ADDRESS_CLAMP,
+            ComparisonFunc: D3D11_COMPARISON_NEVER,
+            ..Default::default()
+        };
+        // colours are multiplied by their opacity already
+        let mut blend = D3D11_BLEND_DESC::default();
+        blend.RenderTarget[0] = D3D11_RENDER_TARGET_BLEND_DESC {
+            BlendEnable: true.into(),
+            SrcBlend: D3D11_BLEND_ONE,
+            DestBlend: D3D11_BLEND_INV_SRC_ALPHA,
+            BlendOp: D3D11_BLEND_OP_ADD,
+            SrcBlendAlpha: D3D11_BLEND_ONE,
+            DestBlendAlpha: D3D11_BLEND_INV_SRC_ALPHA,
+            BlendOpAlpha: D3D11_BLEND_OP_ADD,
+            RenderTargetWriteMask: D3D11_COLOR_WRITE_ENABLE_ALL.0 as u8,
+        };
+        let texture = texture(
+            gpu,
+            &D3D11_TEXTURE2D_DESC {
+                Width: SHEET,
+                Height: SHEET,
+                MipLevels: 1,
+                ArraySize: 1,
+                Format: DXGI_FORMAT_R8G8B8A8_UNORM,
+                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                Usage: D3D11_USAGE_DEFAULT,
+                BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+                ..Default::default()
+            },
+        )?;
+        let (mut vs, mut ps, mut layout, mut samp, mut mix, mut view) = (None, None, None, None, None, None);
+        // SAFETY: COM calls on a live device; every descriptor, slice and out pointer outlives its call.
+        unsafe {
+            gpu.dev.CreateVertexShader(&vs_code, None, Some(&raw mut vs))?;
+            gpu.dev.CreatePixelShader(&ps_code, None, Some(&raw mut ps))?;
+            gpu.dev.CreateInputLayout(&elements, &vs_code, Some(&raw mut layout))?;
+            gpu.dev.CreateSamplerState(&raw const sampler, Some(&raw mut samp))?;
+            gpu.dev.CreateBlendState(&raw const blend, Some(&raw mut mix))?;
+            gpu.dev.CreateShaderResourceView(&texture, None, Some(&raw mut view))?;
+        }
+        let sheet = Sheet { texture, view: made(view)?, places: HashMap::new(), next: [0; 2], row: 0 };
+        Ok(Self { vs: made(vs)?, ps: made(ps)?, layout: made(layout)?, sampler: made(samp)?, blend: made(mix)?, sheet, corners: None })
+    }
+}
+
+impl Sheet {
+    /// Puts all sprites of a picture in the sheet, and gives where each is. Starts over once it's full.
+    fn fit(&mut self, ctx: &ID3D11DeviceContext, signs: &[Sign]) -> impl Fn(&Sprite) -> Option<[f32; 2]> + use<> {
+        let all = || signs.iter().flat_map(|s| &s.pieces).map(|p| &p.sprite);
+        if !all().all(|s| self.add(ctx, s)) {
+            (self.next, self.row) = ([0; 2], 0);
+            self.places.clear();
+            // one picture never has more than fits: what's left over then isn't shown
+            for s in all() {
+                self.add(ctx, s);
+            }
+        }
+        let places = self.places.clone();
+        move |s: &Sprite| places.get(&s.id).map(|p| p.map(|v| v as f32))
+    }
+
+    fn add(&mut self, ctx: &ID3D11DeviceContext, s: &Sprite) -> bool {
+        if self.places.contains_key(&s.id) || s.dots.is_empty() {
+            return true;
+        }
+        // with its edges repeated around it, so neighbours don't show
+        let (w, h) = (s.w as u32 + 2, s.h as u32 + 2);
+        if self.next[0] + w > SHEET {
+            self.next = [0, self.next[1] + self.row];
+            self.row = 0;
+        }
+        if w > SHEET || self.next[1] + h > SHEET {
+            return false;
+        }
+        let dot = |i: u32| {
+            let within = |v: u32, n: usize| (v as usize).clamp(1, n) - 1;
+            let [r, g, b, a] = s.dots[within(i / w, s.h) * s.w + within(i % w, s.w)];
+            let by = |c: u8| (u16::from(c) * u16::from(a) / 255) as u8;
+            [by(r), by(g), by(b), a]
+        };
+        let dots: Vec<[u8; 4]> = (0..w * h).map(dot).collect();
+        let [x, y] = self.next;
+        let part = D3D11_BOX { left: x, top: y, front: 0, right: x + w, bottom: y + h, back: 1 };
+        // SAFETY: the box is inside the texture, and `dots` has its rows of `w` dots.
+        unsafe { ctx.UpdateSubresource(&self.texture, 0, Some(&raw const part), dots.as_ptr().cast(), w * 4, 0) };
+        self.places.insert(s.id, [x + 1, y + 1]);
+        self.next[0] += w;
+        self.row = self.row.max(h);
+        true
+    }
+}
+
+/// Where on the picture each sign goes, in pixels, those farthest away first.
+fn in_order<'a>(signs: &'a [Sign], focus: [f64; 3], eye: &Eye, (w, h): (u32, u32)) -> Vec<([f32; 2], &'a Sign)> {
+    let (w, h) = (w as f32, h as f32);
+    let mut all = vec![];
+    for s in signs {
+        match s.anchor {
+            Anchor::Top => all.push((0., [(w / 2.).round(), 0.], s)),
+            Anchor::Over(at, up) => {
+                let foot: [f32; 3] = std::array::from_fn(|i| (at[i] - focus[i]) as f32);
+                let [x, y, far] = eye.see([foot[0], foot[1], foot[2] + up as f32]);
+                if far > NEAR {
+                    let to = FOCAL * h / 2. / far;
+                    all.push((eye.see(foot)[2], [(w / 2. + x * to).round(), (h / 2. - y * to).round()], s));
+                }
+            }
+        }
+    }
+    all.sort_by(|a, b| b.0.total_cmp(&a.0));
+    all.into_iter().map(|(_, at, s)| (at, s)).collect()
 }
 
 fn moves(p: &Placed) -> bool {
@@ -574,6 +798,35 @@ mod tests {
     fn smaller_copies_reach_one_dot() {
         let all = smaller(&vec![[10, 20, 30, 255]; SIDE * SIDE]);
         assert_eq!((all.len(), all[7].clone()), (MIPS as usize, vec![[10, 20, 30, 255]]));
+    }
+
+    #[test]
+    fn flat_pictures_go_where_they_belong() {
+        use super::super::cache::tests::Fake;
+        use super::super::flat::Piece;
+        let gpu = Gpu::new().unwrap();
+        let mut painter = Painter::new(gpu.clone()).unwrap();
+        let mut assets = Assets::new(Cache::new(Fake::default()));
+        let size = (64, 1080);
+        let over = Anchor::Over([0., 100., 0.], 0.);
+        let signs = vec![
+            Sign { anchor: Anchor::Top, pieces: vec![Piece::area(-2, 1, 4, 2, 0xff_8000)] },
+            Sign { anchor: over, pieces: vec![Piece::area(-2, 0, 4, 2, 0x00_00ff)] },
+        ];
+        let p = Picture { focus: [0., 100., 0.], sky: [0; 3], signs, ..Picture::default() };
+        let mut dots = vec![];
+        Uploader::new(gpu.clone())
+            .drawn(size, 0., 0., |to| {
+                painter.draw(&p, &Camera::default(), &mut assets, to, size)?;
+                dots = gpu.read(to, size.0, size.1)?;
+                Ok(())
+            })
+            .unwrap();
+        let at = |x: usize, y: usize| <[u8; 3]>::try_from(&dots[(y * 64 + x) * 4..][..3]).unwrap();
+        // twice as large as the game's own
+        let (black, orange, blue) = ([0; 3], [0, 0x80, 0xff], [0xff, 0, 0]);
+        assert_eq!([at(32, 1), at(28, 2), at(35, 5), at(36, 5), at(32, 6)], [black, orange, orange, black, black]);
+        assert_eq!([at(32, 539), at(28, 540), at(35, 543), at(32, 544)], [black, blue, blue, black]);
     }
 
     /// Draws `RADCLIP_E4D`'s first recording at each of `RADCLIP_AT`'s times (as time, yaw, pitch and

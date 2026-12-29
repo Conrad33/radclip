@@ -62,3 +62,37 @@ float4 scene_depth(V i) : SV_Target {
     clip(c.a - 0.999);
     return c;
 }
+
+// The flat pictures over it, from one texture with all of them. Places are in pixels, and in that texture's
+// dots; `place` has what turns those into the screen's and the texture's own.
+Texture2D dots : register(t1);
+SamplerState smooth : register(s1);
+
+struct F {
+    float4 pos : SV_Position;
+    float4 colour : COLOR;
+    float2 uv : TEXCOORD0;
+};
+
+F flat_vs(float2 at : POSITION, float2 uv : TEXCOORD0, float4 colour : COLOR) {
+    F o;
+    o.pos = float4(at.x * place.x - 1, 1 - at.y * place.y, 1, 1);
+    o.uv = uv;
+    o.colour = colour;
+    return o;
+}
+
+// Dots made larger stay sharp, with only the pixels between two of them mixed.
+float4 dot_at(float2 uv, float2 width) {
+    float2 middle = floor(uv + 0.5);
+    float2 at = middle + clamp((uv - middle) / max(width, 0.0001), -0.5, 0.5);
+    return dots.Sample(smooth, (width < 1 ? at : uv) * place.z);
+}
+
+float4 flat_ps(F i) : SV_Target {
+    float2 x = ddx(i.uv), y = ddy(i.uv), width = abs(x) + abs(y);
+    // four in each pixel, for when they're made smaller
+    float4 c = dot_at(i.uv + (x + y) / 4, width) + dot_at(i.uv + (x - y) / 4, width)
+        + dot_at(i.uv - (x + y) / 4, width) + dot_at(i.uv - (x - y) / 4, width);
+    return c / 4 * float4(i.colour.rgb * i.colour.a, i.colour.a);
+}

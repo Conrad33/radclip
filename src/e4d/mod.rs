@@ -9,6 +9,7 @@ mod cache;
 mod defs;
 mod draw;
 mod film;
+mod flat;
 mod ground;
 mod json;
 mod mix;
@@ -19,6 +20,7 @@ pub mod read;
 mod recording;
 mod rows;
 mod scene;
+mod signs;
 mod synth;
 mod vorbis;
 

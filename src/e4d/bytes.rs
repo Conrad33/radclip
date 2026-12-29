@@ -99,6 +99,17 @@ impl<'a> Bytes<'a> {
         if self.peek()? < 128 { self.u16() } else { Ok(self.i32()? & 0x7fff_ffff) }
     }
 
+    /// Text that ends with a zero, in the letters all of the game's fonts have.
+    pub fn text(&mut self) -> Res<String> {
+        let mut out = String::new();
+        loop {
+            match self.u8()? {
+                0 => return Ok(out),
+                c => out.push(char::from(c as u8)),
+            }
+        }
+    }
+
     /// Skips text that ends with a zero.
     pub fn skip_text(&mut self) -> Res<()> {
         while self.u8()? != 0 {}

@@ -4,9 +4,11 @@ use super::anim::{self, At, Moves, frame_at};
 use super::assets::{Assets, Key, Thing, eighth, quarter};
 use super::cache::{Got, here};
 use super::defs::Sequence;
+use super::flat::Sign;
 use super::ground::{self, SCENE, Tile};
 use super::model::{UNSEEN, rgb};
 use super::recording::{Afloat, Boat, Look, Object, Recording, Sample, Scene, last_by};
+use super::signs::{self, Person};
 use std::collections::HashMap;
 use std::f64::consts::PI;
 use std::sync::Arc;
@@ -76,6 +78,8 @@ pub struct Picture {
     pub under: Vec<Placed>,
     pub people: Vec<Placed>,
     pub things: Vec<Placed>,
+    /// what's flat, over everything else
+    pub signs: Vec<Sign>,
     /// something isn't here yet
     pub partial: bool,
     /// where animated textures are, in 50ths of a second
@@ -213,6 +217,9 @@ impl Stage {
         self.ground(&now, &mut out);
         self.scenery(&now, &mut out);
         self.on_boats(&now, &mut out);
+        if let Some(b) = rec.boss_at(t) {
+            signs::boss(&mut self.assets, b, &mut out);
+        }
         out
     }
 
@@ -288,6 +295,14 @@ impl Stage {
                 let off = f64::from(self.size(npc) - 1) / 2.;
                 (s.x, s.y) = (s.x + off, s.y + off);
             }
+            let person = Person {
+                at: [s.x * TILE, s.y * TILE, now.height(s.x, s.y)],
+                sample: s,
+                hits: a.hits_at(now.t),
+                says: a.says_at(now.t),
+                icons: a.icons_at(now.t),
+            };
+            signs::over(&mut self.assets, &person, out);
             let player = a.name == "player";
             all.push((i, s, npc, look, player, stays && !player));
         }

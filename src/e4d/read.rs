@@ -6,6 +6,7 @@ use super::ground;
 use super::json::{Json, array, at, flag, float, int, number, text, unsigned};
 use super::recording::*;
 use super::rows::{self, Move};
+use super::signs;
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
 
@@ -23,6 +24,8 @@ const MAX_OPEN_DROPS: usize = 256;
 const MAX_SHOTS: usize = 20_000;
 const MAX_SPOTS: usize = 10_000;
 const MAX_SOUNDS: usize = 100_000;
+/// how many hits, lines said and changes of icons there can be
+const MAX_SIGNS: usize = 200_000;
 const MAX_BOATS: usize = 64;
 
 /// Reads a whole recording. `go_on` is asked now and then, and stops it by saying no.
@@ -59,6 +62,7 @@ struct Reader {
     drops: usize,
     shots: usize,
     spots: usize,
+    signs: usize,
     /// for the scene now: pieces of scenery by what tells them apart, drops that are still there, effects
     /// that haven't ended by their numbers, boats by name, and who was in the last batch
     placed: HashMap<[i32; 7], usize>,
@@ -153,6 +157,13 @@ impl Reader {
                 let n = |k| int(p, k, 0);
                 self.out.volumes.push((t, [n("master")?, n("sounds")?, n("area_sounds")?]));
             }
+            "osrs.hit" => self.hit(t, text(p, "target", who), p)?,
+            "chat.message" => self.said(t, who, p)?,
+            "osrs.head_icons" => array(p, "icons").iter().try_for_each(|i| self.icons(t, i))?,
+            "osrs.boss_hp" => {
+                let boss = Boss { npc: int(p, "npc_id", -1)?, hp: int(p, "hp", 0)?, max: int(p, "max", 0)? };
+                self.out.bosses.push((t, Some(boss).filter(|b| flag(p, "shown") && b.max > 0)));
+            }
             "osrs.boat" => self.boat(t, p)?,
             _ => {}
         }
@@ -241,6 +252,7 @@ impl Reader {
         let n = |k: &str| int(o, k, -1);
         let state = [int(o, "orientation", 0)?, n("animation")?, n("animation_frame")?, n("pose_animation")?, int(o, "npc_id", npc)?];
         let mut s = sample(t, at, plane(int(p, "plane", 0)?)?, state);
+        (s.height, s.health) = tall(int(o, "logical_height", 200)?, n("health_ratio")?, n("health_scale")?);
         self.graphic(a, &mut s, n("graphic")?, int(o, "graphic_height", 0)?);
         self.add(a, s, true)
     }
@@ -258,6 +270,7 @@ impl Reader {
             let or = |i: usize, or| if e.get(i).is_none_or(Json::is_null) { Ok(or) } else { n(i) };
             let mut s = sample(t, [at(e, 1)? + 0.5, at(e, 2)? + 0.5], plane(n(3)?)?, [n(5)?, n(6)?, n(8)?, n(7)?, n(10)?]);
             s.slot = or(12, -1)?;
+            (s.height, s.health) = tall(or(13, 200)?, or(14, -1)?, or(15, -1)?);
             self.graphic(a, &mut s, or(9, -1)?, or(11, 0)?);
             self.add(a, s, true)?;
         }
@@ -378,6 +391,55 @@ impl Reader {
         self.out.sounds.push(Heard { t, id, from });
     }
 
+    /// Counts something shown over someone. False once there's been too much.
+    fn sign(&mut self) -> bool {
+        self.signs += 1;
+        self.signs <= MAX_SIGNS
+    }
+
+    fn hit(&mut self, t: f64, who: &str, p: &Json) -> Res<()> {
+        if !self.sign() {
+            return Ok(());
+        }
+        let n = |k, or| int(p, k, or);
+        let hit = Hit {
+            start: t,
+            end: t + float(p, "hitsplat_remaining", 1.4)?.clamp(0., 5.),
+            amount: n("amount", 0)?,
+            kind: n("hitsplat_type", -1)?,
+            no_tint: n("hitsplat_tint_disabled", 0)?,
+            no_max: n("hitsplat_maxhit_disabled", 0)?,
+            place: 0,
+        };
+        let a = self.actor(who)?;
+        self.scene().actors[a].hits.push(hit);
+        Ok(())
+    }
+
+    fn said(&mut self, t: f64, who: &str, p: &Json) -> Res<()> {
+        let text = plain(text(p, "text", ""));
+        if !text.is_empty() && self.sign() {
+            let end = t + float(p, "overhead_remaining", 3.)?.clamp(0., 10.);
+            let a = self.actor(who)?;
+            self.scene().actors[a].said.push(Said { start: t, end, text });
+        }
+        Ok(())
+    }
+
+    /// An actor, a prayer and a skull, and then sprites with which of their pictures.
+    fn icons(&mut self, t: f64, i: &Json) -> Res<()> {
+        let Some((Some(who), rest)) = i.as_array().and_then(|i| i.split_first()).map(|(w, r)| (w.as_str(), r)) else { return Ok(()) };
+        let all = (0..rest.len().min(32)).map(|i| at(rest, i).map(|n| n as i32)).collect::<Res<Vec<i32>>>()?;
+        if let [prayer, skull, others @ ..] = &all[..]
+            && self.sign()
+        {
+            let others: Vec<_> = others.as_chunks::<2>().0.iter().map(|[a, b]| (*a, *b)).collect();
+            let a = self.actor(who)?;
+            self.scene().actors[a].icons.push((t, signs::icons(*skull, *prayer, &others)));
+        }
+        Ok(())
+    }
+
     fn graphics(&mut self, t: f64, p: &Json) {
         let ran = array(p, "ran");
         for (i, e) in array(p, "spawn").iter().enumerate() {
@@ -488,6 +550,7 @@ impl Reader {
 
     fn finish(mut self) -> Recording {
         for scene in &mut self.out.scenes {
+            scene.actors.iter_mut().for_each(Actor::place_hits);
             for track in &mut scene.objects {
                 track.sort_by(|a, b| a.t.total_cmp(&b.t));
                 for i in 1..track.len() {
@@ -504,7 +567,53 @@ impl Reader {
 /// `state` is orientation, animation, frame, pose and creature.
 fn sample(t: f64, [x, y]: [f64; 2], plane: i32, [orientation, animation, frame, pose, npc]: [i32; 5]) -> Sample {
     let (graphic, frame_start, pose_start) = (None, t, t);
-    Sample { t, x, y, plane, orientation, animation, frame, pose, npc, slot: -1, graphic, frame_start, pose_start, fine: false }
+    Sample {
+        t,
+        x,
+        y,
+        plane,
+        orientation,
+        animation,
+        frame,
+        pose,
+        npc,
+        slot: -1,
+        graphic,
+        frame_start,
+        pose_start,
+        fine: false,
+        height: 200,
+        health: None,
+    }
+}
+
+/// How tall someone is, and their health bar if they have one.
+fn tall(height: i32, left: i32, whole: i32) -> (i32, Option<(i32, i32)>) {
+    (height.clamp(0, 10_000), (left >= 0 && whole > 0).then_some((left, whole)))
+}
+
+/// Text without the tags that colour it.
+pub fn plain(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(i) = rest.find('<') {
+        out.push_str(&rest[..i]);
+        rest = &rest[i..];
+        let Some(end) = rest.find('>').filter(|e| !rest[1..*e].contains('<')) else {
+            out.push('<');
+            rest = &rest[1..];
+            continue;
+        };
+        out.push_str(match &rest[1..end] {
+            "lt" => "<",
+            "gt" => ">",
+            "br" => " ",
+            _ => "",
+        });
+        rest = &rest[end + 1..];
+    }
+    out.push_str(rest);
+    out.replace('\u{a0}', " ").trim().chars().take(200).collect()
 }
 
 fn object(o: &Json, t: f64, present: bool) -> Res<Object> {
@@ -622,6 +731,29 @@ pub mod tests {
         assert!(recording(&b""[..], || true).is_err());
         assert!(recording(&br#"{"type": "mccr.header", "game": "osrs", "format": "mccr/0.1"}"#[..], || true).is_err(), "no one in it");
         assert_eq!(recording(&file(2, &[])[..], || false).err(), Some(Bad("stopped")));
+    }
+
+    #[test]
+    fn hits_take_places_and_words_replace_others() {
+        let hit = |t, amount: i32| {
+            row("osrs.hit", t, json!({"target": "player", "amount": amount, "hitsplat_type": 16, "hitsplat_remaining": 1.}))
+        };
+        let mut rows: Vec<Json> = (0..5).map(|i| hit(0.5 + f64::from(i) / 10., i)).collect();
+        rows.push(hit(1.75, 9));
+        rows.push(row("chat.message", 0.5, json!({"text": "<col=ff0000>one</col> <lt>3 <3", "overhead_remaining": 1.})));
+        rows.push(row("chat.message", 1., json!({"text": "two", "overhead_remaining": 0.5})));
+        rows.push(row("osrs.head_icons", 0.5, json!({"icons": [["player", 2, -1, 9, 1], [5], ["player"]]})));
+        rows.push(row("osrs.boss_hp", 0.5, json!({"shown": true, "npc_id": 3, "hp": 5, "max": 10})));
+        rows.push(row("osrs.boss_hp", 1., json!({"shown": false, "npc_id": 3, "hp": 5, "max": 10})));
+        let r = read(&rows).unwrap();
+        let a = r.scenes[0].actor("player").unwrap();
+        let shown = |t| a.hits_at(t).iter().map(|h| (h.amount, h.place)).collect::<Vec<_>>();
+        assert_eq!(shown(0.85), [(0, 0), (1, 1), (2, 2), (3, 3)]);
+        assert_eq!(shown(0.95), [(1, 1), (2, 2), (3, 3), (4, 0)], "the fifth goes where the first was");
+        assert_eq!(shown(1.8), [(4, 0), (9, 1)]);
+        assert_eq!([0.6, 1.2, 1.5].map(|t| a.says_at(t)), [Some("one <3 <3"), Some("two"), None]);
+        assert_eq!((a.icons_at(0.4), a.icons_at(0.6)), (&[][..], &[(440, 2), (9, 1)][..]));
+        assert_eq!([0.6, 1.].map(|t| r.boss_at(t).map(|b| b.hp)), [Some(5), None]);
     }
 
     #[test]
