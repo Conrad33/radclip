@@ -1614,6 +1614,8 @@ mod tests {
         app.set_subs(None);
         app.show(Open::None);
         shoot(&mut app, &mut u, "subtitles-off", &|a| !a.engine.seeking() && a.subs.shown.is_empty());
+        app.show(Open::Settings);
+        shoot(&mut app, &mut u, "settings-subtitles", &|a| !a.engine.seeking() && a.subs.shown.is_empty());
     }
 
     /// The window's own loop, on a hidden window: when egui asks to draw again later, it has to,

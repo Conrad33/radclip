@@ -1,5 +1,5 @@
-//! The settings menu (the gear): playback speed, audio tracks, subtitles and how they look, loop this
-//! video, always on top.
+//! The settings menu (the gear): loop this video, always on top, audio tracks, subtitles and how they
+//! look, playback speed.
 
 use super::icons;
 use super::style::*;
@@ -21,12 +21,24 @@ enum Row {
     OnTop,
 }
 
+/// The icon beside a row; only the first page's have one.
+fn icon(row: &Row) -> Option<icons::Icon> {
+    match row {
+        Row::Go(Page::Audio) => Some(icons::SET_AUDIO),
+        Row::Go(Page::Subs) => Some(icons::SET_CC),
+        Row::Go(Page::Speed) => Some(icons::SET_SPEED),
+        Row::LoopOne => Some(icons::SET_LOOP),
+        Row::OnTop => Some(icons::SET_PIN),
+        _ => None,
+    }
+}
+
 /// A page's title and the one Back goes to; the first page has neither.
 fn header(page: Page) -> Option<(&'static str, Page)> {
     Some(match page {
         Page::Main => return None,
         Page::Speed => ("Playback speed", Page::Main),
-        Page::Audio => ("Audio", Page::Main),
+        Page::Audio => ("Audio track", Page::Main),
         Page::Subs => ("Subtitles/CC", Page::Main),
         Page::SubLook => ("Options", Page::Subs),
         Page::SubStyle(i) => (ls::STYLES[i].name, Page::SubLook),
@@ -45,15 +57,15 @@ pub fn draw(ui: &mut Ui, app: &mut App) {
     }
     let rows: Vec<(String, Row)> = match app.page {
         Page::Main => {
-            let mut v = vec![("Playback speed".into(), Row::Go(Page::Speed))];
+            // YouTube's order: its switches first, then these
+            let mut v = vec![("Loop this video".into(), Row::LoopOne), ("Always on top".into(), Row::OnTop)];
             if names.len() > 1 {
-                v.push(("Audio".into(), Row::Go(Page::Audio)));
+                v.push(("Audio track".into(), Row::Go(Page::Audio)));
             }
             if !subs.is_empty() {
                 v.push(("Subtitles/CC".into(), Row::Go(Page::Subs)));
             }
-            v.push(("Loop this video".into(), Row::LoopOne));
-            v.push(("Always on top".into(), Row::OnTop));
+            v.push(("Playback speed".into(), Row::Go(Page::Speed)));
             v
         }
         Page::Speed => lp::RATES.iter().enumerate().map(|(i, r)| (lp::rate_label(*r), Row::Rate(i))).collect(),
@@ -78,7 +90,11 @@ pub fn draw(ui: &mut Ui, app: &mut App) {
     // a long list (a film's subtitles) scrolls
     let lh = (rows.len() as f32 * rh).min((h - 90.0 - 56.0 - 16.0 - above).max(rh * 3.0));
     // room for each option's name and its longest choice
-    let least = if page == Page::SubLook { 310.0 } else { 250.0 };
+    let least = match page {
+        Page::Main => 290.0,
+        Page::SubLook => 310.0,
+        _ => 250.0,
+    };
     let (pw, ph) = (need.clamp(least, 400.0).min(w - 28.0), 16.0 + lh + above);
     let r = rect(w - 14.0 - pw, h - 90.0 - ph, pw, ph);
     let p = ui.painter().clone();
@@ -123,8 +139,13 @@ pub fn draw(ui: &mut Ui, app: &mut App) {
             for (s, kind) in rows {
                 let b = rect(r.min.x, y, pw, rh);
                 let resp = row(ui, b, &s, Role::Button);
-                left(&p, &s, rect(r.min.x + if sub { 36.0 } else { 16.0 }, y, pw - 48.0, rh), text(14.0), INK);
-                let vx = if page == Page::SubLook { 48.0 + width(ui.ctx(), &s, text(14.0)) } else { pw / 2.0 };
+                if let Some(i) = icon(&kind) {
+                    icons::paint(&p, i, rect(b.min.x + 14.0, b.center().y - 11.0, 22.0, 22.0), INK);
+                }
+                let sx = if sub { 36.0 } else { 50.0 };
+                left(&p, &s, rect(r.min.x + sx, y, pw - sx - 12.0, rh), text(14.0), INK);
+                // a row's value has the room its name leaves
+                let vx = sx + 12.0 + width(ui.ctx(), &s, text(14.0));
                 let val = rect(r.min.x + vx, y, pw - vx - 34.0, rh);
                 match kind {
                     Row::Go(pg) => {

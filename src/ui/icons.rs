@@ -52,6 +52,19 @@ pub const GEAR: Icon = fill(
 pub const CC: Icon = fill(
     "M19 4H5c-1.11 0-2 .9-2 2v12c0 1.1.89 2 2 2h14c1.1 0 2-.9 2-2V6c0-1.1-.9-2-2-2zm-8 7H9.5v-.5h-2v3h2V13H11v1c0 .55-.45 1-1 1H7c-.55 0-1-.45-1-1v-4c0-.55.45-1 1-1h3c.55 0 1 .45 1 1v1zm7 0h-1.5v-.5h-2v3h2V13H18v1c0 .55-.45 1-1 1h-3c-.55 0-1-.45-1-1v-4c0-.55.45-1 1-1h3c.55 0 1 .45 1 1v1z",
 );
+/// The settings menu's, outlined like YouTube's: a person speaking, "CC" in a box, a gauge, arrows
+/// going round and a pin.
+pub const SET_AUDIO: Icon = line(
+    "M9 5.2a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7zM2.5 20v-1.2c0-2.2 3-3.4 6.5-3.4s6.5 1.2 6.5 3.4V20zM15.6 5.6c1.4 1.7 1.4 4.5 0 6.2M18.6 3.2c2.7 3.1 2.7 7.9 0 11",
+    1.7,
+);
+pub const SET_CC: Icon = line(
+    "M4.5 5h15A1.5 1.5 0 0 1 21 6.5v11a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5v-11A1.5 1.5 0 0 1 4.5 5zM10.4 10H8.2a1 1 0 0 0-1 1v2a1 1 0 0 0 1 1h2.2M16.8 10h-2.2a1 1 0 0 0-1 1v2a1 1 0 0 0 1 1h2.2",
+    1.7,
+);
+pub const SET_SPEED: Icon = line("M20.2 8.6A9 9 0 1 1 15.4 3.7M13.4 10.6 17.6 6.4M12 10.2a1.8 1.8 0 1 0 0 3.6 1.8 1.8 0 0 0 0-3.6z", 1.7);
+pub const SET_LOOP: Icon = line("M17 2.8 20.2 6 17 9.2M20 6H7a3 3 0 0 0-3 3v2.2M7 21.2 3.8 18 7 14.8M4 18h13a3 3 0 0 0 3-3v-2.2", 1.7);
+pub const SET_PIN: Icon = line("M7 3.2h10M8.6 3.2V9c0 2-1.4 3.6-3.1 4.3h13C16.8 12.6 15.4 11 15.4 9V3.2M12 13.5v7.6", 1.7);
 pub const PIN: Icon = fill(
     "M16 9V4h1c.55 0 1-.45 1-1s-.45-1-1-1H7c-.55 0-1 .45-1 1s.45 1 1 1h1v5c0 1.66-1.34 3-3 3v2h5.97v7l1 1 1-1v-7H19v-2c-1.66 0-3-1.34-3-3z",
 );
@@ -137,7 +150,7 @@ mod tests {
     fn every_icon_draws_something() {
         for i in [
             PLAY, PAUSE, PREV, NEXT, BACK1, FWD1, VOL, MUTED, FULL, UNFULL, LIST, INFO, X, SEARCH, SORT, CUT, GEAR, CC, CHECK, FOLDER,
-            LEFT, RIGHT, LOOP, SHUFFLE, TICK, LOGO, LOGO_PLAY,
+            LEFT, RIGHT, LOOP, SHUFFLE, TICK, LOGO, LOGO_PLAY, SET_AUDIO, SET_CC, SET_SPEED, SET_LOOP, SET_PIN,
         ] {
             let img = draw(i, 24);
             assert!(img.as_raw().chunks(4).any(|p| p[3] > 0), "{} drew nothing", i.path);
