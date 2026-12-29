@@ -15,6 +15,10 @@ pub enum Action {
     SeekFrac(f64),
     Info,
     Clip,
+    /// subtitles on or off
+    Subs,
+    /// subtitles a size larger or smaller
+    SubSize(i32),
     ClipSet(Edge),
     Escape,
     OnTop,
@@ -45,7 +49,7 @@ pub fn named(k: Key) -> Action {
 }
 
 /// The action for a typed character: letters in either case; 0–9 jump to that tenth of the video.
-/// Next and previous video need Shift, as on YouTube.
+/// Next and previous video need Shift, and C is for subtitles, as on YouTube.
 pub fn typed(c: char, shift: bool) -> Option<Action> {
     Some(match c.to_ascii_lowercase() {
         ' ' | 'k' => Action::Toggle,
@@ -60,7 +64,10 @@ pub fn typed(c: char, shift: bool) -> Option<Action> {
         'f' => Action::Fullscreen,
         'm' => Action::Mute,
         'i' => Action::Info,
-        'c' => Action::Clip,
+        'c' => Action::Subs,
+        'x' => Action::Clip,
+        '+' | '=' => Action::SubSize(1),
+        '-' | '_' => Action::SubSize(-1),
         't' => Action::OnTop,
         '[' => Action::ClipSet(Edge::Start),
         ']' => Action::ClipSet(Edge::End),
@@ -80,6 +87,7 @@ mod tests {
         assert_eq!(typed('7', false), Some(Action::SeekFrac(0.7)));
         assert_eq!((typed('n', false), typed('N', true)), (None, Some(Action::Go(1))));
         assert_eq!(typed('T', false), Some(Action::OnTop));
+        assert_eq!((typed('c', false), typed('X', true)), (Some(Action::Subs), Some(Action::Clip)));
         assert_eq!(typed('z', false), None);
         assert_eq!(named(Key::End), Action::SeekFrac(1.0));
     }

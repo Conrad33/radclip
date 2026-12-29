@@ -7,6 +7,7 @@ pub const AV_LOG_QUIET: i32 = -8;
 pub const AV_LOG_ERROR: u32 = 16;
 pub const AV_PKT_FLAG_KEY: u32 = 1;
 pub const AV_DISPOSITION_DEFAULT: u32 = 1;
+pub const AV_DISPOSITION_FORCED: u32 = 64;
 pub const AV_DISPOSITION_ATTACHED_PIC: u32 = 1024;
 pub const AVSEEK_FLAG_BACKWARD: u32 = 1;
 pub const AVSEEK_FLAG_BYTE: u32 = 2;

@@ -9,3 +9,4 @@ pub mod keys;
 pub mod player;
 pub mod playlist;
 pub mod range;
+pub mod subs;

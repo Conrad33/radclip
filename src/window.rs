@@ -1519,6 +1519,7 @@ mod tests {
     fn ui_screens() {
         use crate::app::Open;
         use crate::logic::range::Edge;
+        use crate::logic::subs as ls;
         let dir = std::path::PathBuf::from(std::env::var_os("RADPLAYER_SCREENS").expect("set RADPLAYER_SCREENS to a folder"));
         std::fs::create_dir_all(&dir).unwrap();
         let media = std::env::var("RADPLAYER_SCREENS_MEDIA").unwrap_or_else(|_| format!("{}/test/media", env!("CARGO_MANIFEST_DIR")));
@@ -1602,6 +1603,36 @@ mod tests {
 
         app.show_diag(true);
         shoot(&mut app, &mut u, "diagnostics", &|a| still(a) && a.list.thumb_jobs == 0 && a.enc.is_some() && a.about.cache.is_some());
+
+        app.show_about(false);
+        app.open_path(&std::path::Path::new(&media).join("subs").join("inside.mkv").to_string_lossy());
+        until(&mut app, "the video with subtitles", |a| a.ready() && a.starting.is_none());
+        app.set_playing(false);
+        // in the first subtitle, after the keyframe it follows: subtitles are read from there on
+        app.seek_to(0.9);
+        app.set_subs(Some(0));
+        let still = |a: &App| !a.engine.seeking() && (a.t - 0.9).abs() < 0.05 && !a.subs.shown.is_empty();
+        shoot(&mut app, &mut u, "subtitles", &still);
+        app.show(Open::Settings);
+        app.page = crate::app::Page::Subs;
+        shoot(&mut app, &mut u, "subtitles-menu", &still);
+        app.page = crate::app::Page::SubLook;
+        shoot(&mut app, &mut u, "subtitles-options", &still);
+        let mut look = app.prefs.sub_look;
+        // Proportional Serif, a blue window at 50% and an outline
+        for (i, choice) in
+            [(ls::FAMILY, 1), (ls::COLOUR, 1), (ls::BACK_OPACITY, 0), (ls::WINDOW_COLOUR, 4), (ls::WINDOW_OPACITY, 2), (ls::EDGE, 4)]
+        {
+            look[i] = choice;
+        }
+        app.set_sub_look(look);
+        let font = |a: &App| still(a) && a.subs.fonts.iter().any(|f| f.1.is_some());
+        shoot(&mut app, &mut u, "subtitles-styled", &font);
+        app.set_subs(None);
+        app.show(Open::None);
+        shoot(&mut app, &mut u, "subtitles-off", &|a| !a.engine.seeking() && a.subs.shown.is_empty());
+        app.show(Open::Settings);
+        shoot(&mut app, &mut u, "settings-subtitles", &|a| !a.engine.seeking() && a.subs.shown.is_empty());
 
         // a recording of a game whose files aren't here: tests never have them
         app.show_about(false);

@@ -26,6 +26,7 @@ mod report;
 mod settings;
 mod shell;
 mod stretch;
+mod subs;
 mod thumbs;
 mod timing;
 mod ui;
