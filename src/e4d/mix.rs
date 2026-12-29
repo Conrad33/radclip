@@ -1,4 +1,5 @@
-//! A recording's sound: the game's effects, when and as loud as they were heard. Music isn't recorded.
+//! A recording's sound: the game's effects, when and as loud as they were heard, and the microphone.
+//! Music isn't recorded.
 
 use super::assets::Assets;
 use super::cache::Got;
@@ -7,8 +8,8 @@ use crate::audio::RATE;
 use crate::stretch::Sample;
 use std::sync::Arc;
 
-/// A recording's audio tracks.
-pub const TRACKS: [&str; 1] = ["Game sounds"];
+/// A recording's audio tracks: the effects, and what's in `voice.rs`.
+pub const TRACKS: [&str; 2] = ["Game sounds", "Microphone"];
 /// The longest any effect is, so how far back one still being heard can have started.
 const LONGEST: f64 = 30.;
 /// How long before an effect is heard it's asked for.

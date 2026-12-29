@@ -647,6 +647,24 @@ fn a_recordings_interface_can_be_hidden() {
 }
 
 #[test]
+fn a_recordings_microphone_can_be_left_out_of_a_clip() {
+    let voice = crate::e4d::voice(0.1, 1000, 1600);
+    let (mut h, dir) = recording_of("microphone", &[serde_json::json!({"type": "osrs.microphone", "elapsed_s": 0.3, "payload": voice})]);
+    assert_eq!(h.state().track_names(), ["Game sounds", "Microphone"]);
+    assert_eq!(h.state().heard_tracks(), [0, 1]);
+    h.state_mut().show(Open::Clip);
+    h.run_steps(3);
+    assert_eq!(h.state().clip_tracks(), [0, 1]);
+    h.get_by_label_contains("Audio:").click();
+    h.run_steps(2);
+    h.get_by_label("Track 2 · Microphone").click();
+    h.run_steps(2);
+    assert_eq!(h.state().clip_tracks(), [0]);
+    drop(h);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn a_video_has_no_camera() {
     let mut h = opened("alpha.mp4");
     let before = h.state().engine.view();

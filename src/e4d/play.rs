@@ -4,7 +4,7 @@ use super::assets::Assets;
 use super::cache::Cache;
 use super::draw::Painter;
 use super::film::Film;
-use super::mix::Mixer;
+use super::mix::{Mixer, TRACKS};
 use super::online::{Files, Shared, Supply};
 use super::read;
 use super::scene::{Camera, Stage};
@@ -97,9 +97,10 @@ impl Player {
         self.stage.rec.duration
     }
 
-    /// The number of audio tracks: the game's effects, if there are any.
+    /// How many of the audio tracks there are: a recording with a microphone has both.
     pub fn tracks(&self) -> usize {
-        usize::from(!self.stage.rec.sounds.is_empty())
+        let rec = &self.stage.rec;
+        if rec.voice.is_empty() { usize::from(!rec.sounds.is_empty()) } else { TRACKS.len() }
     }
 
     /// What there is of the game's interface.
@@ -112,10 +113,13 @@ impl Player {
         (self.duration() * f64::from(RATE)) as i64
     }
 
-    /// The next `n` samples of the sound. What hasn't arrived isn't waited for.
-    pub fn sound(&mut self, n: usize) -> Vec<Sample> {
+    /// The next `n` samples of each track. What hasn't arrived isn't waited for.
+    pub fn sound(&mut self, n: usize) -> Vec<Vec<Sample>> {
         self.stage.assets.cache.wait = Instant::now();
-        let (out, _) = self.mixer.mix(&mut self.stage.assets, self.heard, n);
+        let mut out = vec![self.mixer.mix(&mut self.stage.assets, self.heard, n).0];
+        if self.tracks() > 1 {
+            out.push(self.stage.rec.voice.mix(self.heard, n));
+        }
         self.heard += n as i64;
         self.mixer.ask(&mut self.stage.assets, self.heard);
         out
@@ -282,9 +286,12 @@ impl Filmed {
         Ok(())
     }
 
-    /// The sound of a part of the recording, with everything in it.
-    pub fn sound(&mut self, start: f64, seconds: f64, go_on: &dyn Fn() -> bool) -> Result<Vec<Sample>, String> {
+    /// A track of a part of the recording, with everything in it.
+    pub fn sound(&mut self, track: u32, start: f64, seconds: f64, go_on: &dyn Fn() -> bool) -> Result<Vec<Sample>, String> {
         let (from, n) = ((start * f64::from(RATE)).round() as i64, (seconds * f64::from(RATE)).round() as usize);
+        if track > 0 {
+            return Ok(self.player.stage.rec.voice.mix(from, n));
+        }
         while go_on() {
             let assets = &mut self.player.stage.assets;
             assets.cache.wait = Instant::now() + Duration::from_millis(200);

@@ -159,6 +159,7 @@ impl Reader {
                 array(p, "objects").iter().try_for_each(|o| self.object(t, scope, o))?;
             }
             "osrs.sound" => self.sound(t, p),
+            "osrs.microphone" => self.out.voice.read(t, p),
             "osrs.audio" => {
                 let n = |k| int(p, k, 0);
                 self.out.volumes.push((t, [n("master")?, n("sounds")?, n("area_sounds")?]));

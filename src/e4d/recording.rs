@@ -3,6 +3,7 @@
 use super::ground::Terrain;
 use super::old::Cells;
 use super::screen::Screen;
+use super::voice::Voice;
 use std::collections::HashMap;
 use std::f64::consts::{PI, TAU};
 
@@ -24,6 +25,7 @@ pub struct Recording {
     /// how each player looks, by name
     pub looks: HashMap<String, Vec<(f64, Look)>>,
     pub sounds: Vec<Heard>,
+    pub voice: Voice,
     /// the game's volumes: everything, effects, and effects from a place
     pub volumes: Vec<(f64, [i32; 3])>,
     /// the health bar at the top, or none

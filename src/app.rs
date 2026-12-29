@@ -709,7 +709,7 @@ impl App {
         self.sheet_at = Some(Instant::now() + Duration::from_millis(400));
         self.audio_apply();
         // track names and default flags come from the file's details
-        if self.n_tracks() > 1 {
+        if self.n_tracks() > 1 && !self.recording() {
             self.load_probe();
         }
         if self.open == Open::Clip && !self.clip.busy {

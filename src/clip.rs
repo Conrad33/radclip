@@ -290,7 +290,7 @@ impl ClipState {
         let mut film = Filmed::new(&o.path, shot, go_on)?;
         for i in &o.audio {
             let file = work.join(format!("sound{i}.wav"));
-            let sound = e4d::wav(&film.sound(o.start, dur, &go_on)?);
+            let sound = e4d::wav(&film.sound(*i, o.start, dur, &go_on)?);
             std::fs::write(&file, sound).map_err(|e| format!("Couldn't write the clip's sound: {e}"))?;
             o.sounds.push(file.to_string_lossy().into_owned());
         }

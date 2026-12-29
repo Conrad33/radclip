@@ -24,7 +24,8 @@ Models and textures come from RuneLite's files. Without RuneLite, RadPlayer asks
 ones a recording needs from [archive.openrs2.org](https://archive.openrs2.org).
 
 The game's interface and mouse clicks show where they were recorded, and can be hidden in the right-click
-menu. Music and the minimap aren't in recordings.
+menu. The microphone, where it was recorded, is an audio track of its own that a clip can leave out.
+Music and the minimap aren't in recordings.
 
 Created using intellectual property belonging to Jagex Limited under the terms of Jagex's Fan Content Policy.
 This content is not endorsed by or affiliated with Jagex.

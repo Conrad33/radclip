@@ -1069,7 +1069,9 @@ impl Worker {
         while p.heard < p.heard_end() && self.sh.audio.buffered() < SOUND_AHEAD {
             let n = (p.heard_end() - p.heard).min(i64::from(RATE) / 10) as usize;
             let at = p.heard;
-            self.sh.audio.push(0, at, &p.sound(n));
+            for (i, track) in p.sound(n).iter().enumerate() {
+                self.sh.audio.push(i, at, track);
+            }
             if p.heard >= p.heard_end() {
                 self.sh.audio.set_eof();
             }

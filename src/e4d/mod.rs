@@ -26,6 +26,7 @@ mod scene;
 mod screen;
 mod signs;
 mod synth;
+mod voice;
 mod vorbis;
 
 pub use mix::{TRACKS, wav};
@@ -33,3 +34,5 @@ pub use online::{SITE, Shared as SharedSupply, Supply};
 pub use play::{FPS, Filmed, Player, SIZE, Shot, View, is_recording};
 pub use scene::Camera;
 pub use screen::Show;
+#[cfg(test)]
+pub use voice::tests::piece as voice;

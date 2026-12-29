@@ -292,7 +292,7 @@ impl<R: Read> Rows<R> {
 }
 
 /// Base64 without padding.
-fn base64(s: &str) -> Res<Vec<u8>> {
+pub fn base64(s: &str) -> Res<Vec<u8>> {
     let mut out = Vec::with_capacity(s.len() * 3 / 4);
     let (mut held, mut bits) = (0u32, 0);
     for c in s.bytes() {
