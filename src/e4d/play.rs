@@ -19,6 +19,8 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+/// What an export says when it needs game files nobody has said yes to downloading.
+pub const NEEDS_FILES: &str = "Export needs the game files.";
 pub const FPS: f64 = 60.;
 /// The size clips are made from.
 pub const SIZE: (u32, u32) = (1920, 1080);
@@ -300,10 +302,10 @@ impl Filmed {
     fn complete(&self) -> Result<(), String> {
         let s = self.supply.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
         if s.missing && s.allowed != Some(true) {
-            return Err("Some of the game's files aren't on this computer. Download them first.".into());
+            return Err(NEEDS_FILES.into());
         }
         if s.failed {
-            return Err("Some of the game's files couldn't be downloaded. Check the internet connection, then try again.".into());
+            return Err("Download failed".into());
         }
         Ok(())
     }

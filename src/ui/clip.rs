@@ -101,6 +101,14 @@ fn form(ui: &mut Ui, app: &mut App, x: f32, mut y: f32, iw: f32, has_err: bool, 
         };
         para(&p, a, pos2(x + 14.0, y + 8.0), iw - 28.0, bold(20.0), rgba(0xff8a80ff), 1, 0.0);
         para(&p, &c, pos2(x + 14.0, y + 38.0), iw - 28.0, text(12.5), rgba(0xe0b4b0ff), 1, 0.0);
+        if !no_ff && app.clip.err == crate::e4d::NEEDS_FILES {
+            let bw = width(ui.ctx(), "Download", bold(13.5)) + 32.0;
+            let d = rect(b.max.x - 14.0 - bw, b.min.y + 15.0, bw, 36.0);
+            if pill_at(ui, d, "Download", bold(13.5), LIGHT, false).clicked() {
+                app.clip.err.clear();
+                app.game_downloads(true);
+            }
+        }
         y += 76.0;
     }
     max_size(ui, app, rect(x, y, iw, 40.0));

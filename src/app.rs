@@ -641,7 +641,13 @@ impl App {
         }
         self.engine.allow_download(Some(yes));
         if yes && self.recording() {
+            // it's the same recording, so the clip being made of it stays
+            let clip = (self.open == Open::Clip).then(|| std::mem::take(&mut self.clip));
             self.reopen();
+            if let Some(clip) = clip {
+                self.clip = clip;
+                self.show(Open::Clip);
+            }
         }
         self.dirty = true;
     }
@@ -719,7 +725,7 @@ impl App {
         if self.open == Open::Clip && !self.clip.busy {
             if self.audio_only() {
                 self.show(Open::None);
-            } else {
+            } else if self.clip.file != self.cur().map_or("", |f| &f.path) {
                 self.clip_new_file();
             }
         }

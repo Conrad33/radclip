@@ -123,21 +123,13 @@ pub fn game_files(ui: &mut Ui, app: &mut App) {
     }
     let (title, about, buttons): (&str, String, &[&str]) = match s.allowed {
         None => (
-            "Download the game's files?",
-            format!(
-                "This recording needs models and textures from Old School RuneScape that aren't on this computer. RadPlayer can download \
-                 the ones it needs from {}, about 5 MB, and keep them for other recordings. The site sees your internet address.",
-                crate::e4d::SITE
-            ),
-            &["Download", "Not now"],
+            "Game files needed",
+            format!("This recording uses Old School RuneScape models and textures from {}.", crate::e4d::SITE),
+            &["Download (5 MB)", "Not now"],
         ),
-        Some(false) => ("Some of the game's files are missing", "The recording isn't drawn fully.".into(), &["Download"]),
-        Some(true) if s.failed => (
-            "Some of the game's files couldn't be downloaded",
-            "The recording isn't drawn fully. Check the internet connection, then try again.".into(),
-            &["Try again"],
-        ),
-        Some(true) if s.loading => ("Downloading the game's files", String::new(), &[]),
+        Some(false) => ("Missing game files", String::new(), &["Download"]),
+        Some(true) if s.failed => ("Download failed", String::new(), &["Try again"]),
+        Some(true) if s.loading => ("Downloading game files", String::new(), &[]),
         Some(true) => return,
     };
     let ctx = ui.ctx().clone();

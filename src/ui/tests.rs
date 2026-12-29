@@ -703,7 +703,19 @@ fn a_clip_of_a_recording_is_not_made_without_the_games_files() {
     if !h.state().no_ffmpeg() {
         h.get_by_label("Export").click();
         until(&mut h, "the export", |a| !a.clip.busy && !a.clip.err.is_empty());
-        assert!(h.state().clip.err.contains("game's files"), "{}", h.state().clip.err);
+        assert_eq!(h.state().clip.err, crate::e4d::NEEDS_FILES);
+        // they can be downloaded from there, and the clip stays as it was
+        h.state_mut().clip.s = 0.5;
+        h.get_by_label("Download").click();
+        h.run_steps(2);
+        assert_eq!(h.state().engine.supply().allowed, Some(true));
+        assert!(h.state().clip.err.is_empty() && h.state().open == Open::Clip);
+        until(&mut h, "the failure", |a| a.ready() && a.engine.supply().failed);
+        assert!((h.state().clip.s - 0.5).abs() < 1e-6, "{}", h.state().clip.s);
+        h.get_by_label("Export").click();
+        until(&mut h, "the second export", |a| !a.clip.busy && !a.clip.err.is_empty());
+        assert_eq!(h.state().clip.err, "Download failed");
+        assert!(h.query_by_label("Download").is_none());
     }
     drop(h);
     std::fs::remove_dir_all(dir).unwrap();
