@@ -99,6 +99,8 @@ struct Shared {
     view: Mutex<View>,
     /// the recorded camera at the frame drawn last
     orbit: Mutex<Option<e4d::Camera>>,
+    /// what the open recording has of the game's interface
+    has: Mutex<Option<e4d::Show>>,
     supply: SharedSupply,
 }
 
@@ -136,6 +138,7 @@ impl Engine {
             want_early: std::sync::atomic::AtomicBool::new(true),
             view: Mutex::default(),
             orbit: Mutex::default(),
+            has: Mutex::default(),
             supply: SharedSupply::default(),
         });
         let s2 = sh.clone();
@@ -175,6 +178,11 @@ impl Engine {
     /// isn't recorded.
     pub fn orbit(&self) -> Option<e4d::Camera> {
         *self.sh.orbit.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// What the open recording has of the game's interface.
+    pub fn has(&self) -> Option<e4d::Show> {
+        *self.sh.has.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     pub fn view(&self) -> View {
@@ -1023,6 +1031,7 @@ impl Worker {
             on_card: true,
             video: true,
         };
+        *self.sh.has.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(p.has());
         self.recording = Some(p);
         {
             let mut st = self.sh.lock();

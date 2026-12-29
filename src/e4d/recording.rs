@@ -2,6 +2,7 @@
 
 use super::ground::Terrain;
 use super::old::Cells;
+use super::screen::Screen;
 use std::collections::HashMap;
 use std::f64::consts::{PI, TAU};
 
@@ -27,6 +28,8 @@ pub struct Recording {
     pub volumes: Vec<(f64, [i32; 3])>,
     /// the health bar at the top, or none
     pub bosses: Vec<(f64, Option<Boss>)>,
+    /// the game's interface
+    pub screen: Screen,
 }
 
 /// A boss, as the bar at the top of the game shows it.

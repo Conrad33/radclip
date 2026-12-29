@@ -4,10 +4,12 @@ use super::anim::{self, At, Moves, frame_at};
 use super::assets::{Assets, Key, Thing, eighth, quarter};
 use super::cache::{Got, here};
 use super::defs::Sequence;
+use super::flat::Piece;
 use super::flat::Sign;
 use super::ground::{self, SCENE, Terrain, Tile};
 use super::model::{UNSEEN, rgb};
 use super::recording::{Afloat, Boat, Look, Object, Recording, Sample, Scene, Seen, last_by};
+use super::screen::{Canvas, Show};
 use super::signs::{self, Person};
 use super::{maps, old};
 use std::collections::{HashMap, HashSet};
@@ -21,6 +23,8 @@ pub const TILE: f64 = 128.;
 const PEOPLE_FAR: f64 = 32.;
 const EFFECTS_FAR: f64 = 24.;
 /// How much of what's ahead fits in the picture: at a distance of this, something as high as half of it.
+/// How high the game's picture is taken to be when a recording doesn't have its window, in dots.
+const GAME_HEIGHT: f32 = 540.;
 const FOCAL: f32 = 840. / 198.;
 const MOST_PEOPLE: usize = 160;
 const MOST_EFFECTS: usize = 64;
@@ -89,12 +93,30 @@ pub struct Picture {
     pub faded: Vec<Placed>,
     /// what's flat, over everything else
     pub signs: Vec<Sign>,
+    /// the game's interface, over that
+    pub screen: Option<Shown>,
     /// something isn't here yet
     pub partial: bool,
     /// the game's own camera
     pub seen: Option<Seen>,
     /// where animated textures are, in 50ths of a second
     pub tick: f64,
+}
+
+/// The game's interface at a moment, in the dots of its window.
+pub struct Shown {
+    pub canvas: Canvas,
+    pub pieces: Arc<Vec<Piece>>,
+    pub rings: Vec<Piece>,
+}
+
+impl Shown {
+    /// How large the window's dots are on a picture, and where its corner is: as large as fits.
+    pub fn fit(&self, (w, h): (u32, u32)) -> (f32, [f32; 2]) {
+        let (w, h, cw, ch) = (w as f32, h as f32, self.canvas.w as f32, self.canvas.h as f32);
+        let scale = (w / cw).min(h / ch);
+        (scale, [((w - cw * scale) / 2.).round(), ((h - ch * scale) / 2.).round()])
+    }
 }
 
 /// Where someone looks from. Kept while a recording plays.
@@ -144,6 +166,9 @@ pub struct Stage {
     maps: HashMap<u32, bool>,
     added: Vec<Object>,
     above: HashMap<(i32, i32, i32), Vec<usize>>,
+    /// what's shown of the interface, and how it looked last with the state it was in
+    pub show: Show,
+    screen: Option<(usize, Arc<Vec<Piece>>)>,
 }
 
 /// A model at a moment of its animations: each sequence and its frame.
@@ -198,6 +223,8 @@ impl Stage {
             maps: HashMap::new(),
             added: vec![],
             above: HashMap::new(),
+            show: Show { screen: true, clicks: true },
+            screen: None,
         };
         s.enter(0);
         s
@@ -254,10 +281,33 @@ impl Stage {
         self.ground(&now, &mut out);
         self.scenery(&now, &mut out);
         self.on_boats(&now, &mut out);
-        if let Some(b) = rec.boss_at(t) {
+        self.interface(&rec, t, &mut out);
+        // the game's windows have a bar of their own
+        if let Some(b) = rec.boss_at(t).filter(|_| !(self.show.screen && rec.screen.windowed(t))) {
             signs::boss(&mut self.assets, b, &mut out);
         }
         out
+    }
+
+    fn interface(&mut self, rec: &Recording, t: f64, out: &mut Picture) {
+        let has = rec.screen.has();
+        let (screen, clicks) = (self.show.screen && has.screen, self.show.clicks && has.clicks);
+        if !screen && !clicks {
+            return;
+        }
+        let mut pieces = Arc::default();
+        if let Some(state) = rec.screen.state(t).filter(|_| screen) {
+            if let Some((_, p)) = self.screen.as_ref().filter(|s| s.0 == state) {
+                pieces = p.clone();
+            } else {
+                let (all, later) = rec.screen.pieces(&mut self.assets, t);
+                pieces = Arc::new(all);
+                out.partial |= later;
+                self.screen = (!later).then(|| (state, pieces.clone()));
+            }
+        }
+        let rings = if clicks { rec.screen.rings(t) } else { vec![] };
+        out.screen = Some(Shown { canvas: rec.screen.canvas(t), pieces, rings });
     }
 
     /// Asks for what's in the recording from `t` on, a little at a time, without waiting for it. Returns
@@ -823,6 +873,10 @@ pub struct Eye {
     pub sin_pitch: f32,
     pub cos_pitch: f32,
     pub distance: f32,
+    /// where its middle is, from the picture's in halves of its sides, right and up
+    pub shift: [f32; 2],
+    /// the size of one of the game's dots, as a part of the picture's height
+    pub dot: f32,
 }
 
 impl Eye {
@@ -835,6 +889,21 @@ impl Eye {
             sin_pitch: sin_pitch as f32,
             cos_pitch: cos_pitch as f32,
             distance: c.distance as f32,
+            shift: [0.; 2],
+            dot: 1. / GAME_HEIGHT,
+        }
+    }
+
+    /// Lines what it sees up with the game's window, for the game's own camera.
+    pub fn behind(self, s: &Shown, size: (u32, u32)) -> Self {
+        let (scale, _) = s.fit(size);
+        let (w, h) = (size.0 as f32, size.1 as f32);
+        let ([x, y, vw, vh], cw, ch) = (s.canvas.view.map(|v| v as f32), s.canvas.w as f32, s.canvas.h as f32);
+        Self {
+            focal: self.focal * vh * scale / h,
+            shift: [(2. * x + vw - cw) * scale / w, (ch - 2. * y - vh) * scale / h],
+            dot: scale / h,
+            ..self
         }
     }
 
@@ -918,6 +987,22 @@ mod tests {
         assert_eq!(from(1024.), (vec![], 3), "from the back it isn't drawn at all");
         let eye = Eye::new(&Camera { yaw: 700., pitch: 300., distance: 1000. });
         assert!(eye.see(eye.at()).iter().all(|v| v.abs() < 1e-2), "{:?}", eye.see(eye.at()));
+    }
+
+    #[test]
+    fn the_world_lines_up_with_the_games_window() {
+        let at = |canvas: [i32; 2], view, size| {
+            let canvas = super::super::screen::Screen::default().canvas(0.).with(canvas, view);
+            let s = Shown { canvas, pieces: Arc::default(), rings: vec![] };
+            let e = Eye { focal: 2., ..Eye::new(&Camera::default()) }.behind(&s, size);
+            (s.fit(size), e.focal, e.shift)
+        };
+        // the whole window, narrower than the picture and then wider
+        assert_eq!(at([1000, 1000], [0, 0, 1000, 1000], (2000, 1000)), ((1., [500., 0.]), 2., [0.; 2]));
+        assert_eq!(at([2000, 500], [0, 0, 2000, 500], (1000, 1000)), ((0.5, [0., 375.]), 0.5, [0.; 2]));
+        // a part of it: its middle is 100 left of the window's, and 50 above
+        let (_, focal, shift) = at([800, 400], [100, 50, 400, 200], (800, 400));
+        assert_eq!((focal, shift), (1., [-0.25, 0.25]));
     }
 
     #[test]

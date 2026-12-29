@@ -453,7 +453,7 @@ pub fn pose(lit: &Lit, vertices: Vec<[i32; 3]>, action: Option<At>, movement: Op
     p
 }
 
-fn sine(angle: i32) -> (i64, i64) {
+pub fn sine(angle: i32) -> (i64, i64) {
     let a = f64::from(angle) * std::f64::consts::PI / 1024.;
     ((65536. * a.sin()) as i64, (65536. * a.cos()) as i64)
 }

@@ -5,6 +5,7 @@ cbuffer Eye : register(b0) {
     float distance;   // from what it turns around
     float near;
     float2 scale;     // from units a unit away to the screen
+    float4 shift;     // where the middle of what it sees is on the screen
 };
 cbuffer Place : register(b1) {
     float4 place;     // where the mesh is, from what the camera turns around
@@ -38,7 +39,7 @@ V scene_vs(I i) {
     float up = away * turn.z + p.z * turn.w;
     V o;
     // depth is one over the distance, so nearer is greater
-    o.pos = float4(right * scale.x, up * scale.y, near * far / max(far - i.lift, 1), far);
+    o.pos = float4(right * scale.x + shift.x * far, up * scale.y + shift.y * far, near * far / max(far - i.lift, 1), far);
     o.colour = i.colour;
     o.uv = i.uv;
     o.tex = i.tex;

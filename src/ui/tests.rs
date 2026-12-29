@@ -599,6 +599,41 @@ fn a_recording_starts_from_the_games_own_camera() {
 }
 
 #[test]
+fn a_recordings_interface_can_be_hidden() {
+    let click = serde_json::json!({"at": [100, 100], "canvas": [765, 503]});
+    let rows = [
+        serde_json::json!({"type": "osrs.click", "elapsed_s": 0.1, "payload": click}),
+        serde_json::json!({"type": "osrs.chatbox", "elapsed_s": 0.1, "payload": {"kind": "game", "text": "Hello"}}),
+    ];
+    let (mut h, dir) = recording_of("interface", &rows);
+    h.state_mut().set_playing(false);
+    let press = |h: &mut Harness<'_, App>, name: &str| {
+        let at = egui::pos2(300.0, 400.0);
+        let button = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        h.event(egui::Event::PointerMoved(at));
+        h.event(button(true));
+        h.event(button(false));
+        h.run_steps(2);
+        h.get_by_label(name).click();
+        h.run_steps(2);
+    };
+    let show = |h: &Harness<'_, App>| h.state().engine.view().show;
+    assert_eq!(show(&h), crate::e4d::Show { screen: true, clicks: true });
+    press(&mut h, "Game interface");
+    assert_eq!(show(&h), crate::e4d::Show { screen: false, clicks: true });
+    press(&mut h, "Mouse clicks");
+    assert_eq!(show(&h), crate::e4d::Show { screen: false, clicks: false });
+    assert!(!h.state().set.get("gameInterface", true) && !h.state().set.get("gameClicks", true));
+    drop(h);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn a_video_has_no_camera() {
     let mut h = opened("alpha.mp4");
     let before = h.state().engine.view();

@@ -2,7 +2,7 @@
 
 use super::assets::{Assets, SIDE};
 use super::cache::Got;
-use super::flat::{Anchor, Sign, Sprite};
+use super::flat::{Anchor, Piece, Sign, Sprite};
 use super::scene::{Eye, Mesh, Picture, Placed, Vertex, painter};
 use crate::gpu::{Gpu, shader};
 use std::collections::{HashMap, HashSet};
@@ -21,8 +21,6 @@ const FORGET: u64 = 600;
 /// A shadow's size east and north in tiles, how dark it is, and how it's kept above bumps in the ground.
 /// The side of the texture with all flat pictures.
 const SHEET: u32 = 2048;
-/// How high the game's own picture is taken to be: flat pictures are made larger with the frame.
-const GAME_HEIGHT: f32 = 540.;
 /// The most opacity of scenery in front of the player.
 const FADED: u8 = 59;
 const SHADOW: (f32, f32, u8) = (0.48, 0.38, 100);
@@ -36,6 +34,7 @@ struct EyeConstants {
     distance: f32,
     near: f32,
     scale: [f32; 2],
+    shift: [f32; 4],
 }
 
 /// What's drawn into, for one size of picture.
@@ -353,6 +352,7 @@ impl Painter {
             distance: eye.distance,
             near: NEAR,
             scale: [eye.focal * h / w, eye.focal],
+            shift: [eye.shift[0], eye.shift[1], 0., 0.],
         };
         let mut flow = vec![[0f32; 4]; TEXTURES as usize];
         for (t, by) in self.loaded.iter().filter_map(|(t, f)| Some((*t, (*f)?))) {
@@ -401,7 +401,7 @@ impl Painter {
         }
         self.state(false, Some(&self.blend));
         self.run(clear);
-        self.signs(&p.signs, focus, eye, size)?;
+        self.signs(p, eye, size)?;
 
         let mut list = None;
         // SAFETY: `to` is the caller's, of the same size and format; the list is played once, on the
@@ -426,19 +426,28 @@ impl Painter {
     }
 
     /// Draws what's flat, over everything.
-    fn signs(&mut self, signs: &[Sign], focus: [f64; 3], eye: &Eye, size: (u32, u32)) -> Result<()> {
-        if signs.is_empty() {
+    fn signs(&mut self, p: &Picture, eye: &Eye, size: (u32, u32)) -> Result<()> {
+        // each with where it's from, and how large its dots are
+        let mut all: Vec<(&Piece, [f32; 2], f32)> = vec![];
+        for (at, sign) in in_order(&p.signs, p.focus, eye, size) {
+            all.extend(sign.pieces.iter().map(|p| (p, at, size.1 as f32 * eye.dot)));
+        }
+        if let Some(s) = &p.screen {
+            let (scale, at) = s.fit(size);
+            all.extend(s.pieces.iter().chain(&s.rings).map(|p| (p, at, scale)));
+        }
+        if all.is_empty() {
             return Ok(());
         }
         if self.flat.is_none() {
             self.flat = Some(Flat::new(&self.gpu)?);
         }
         let Some(f) = &mut self.flat else { return Ok(()) };
-        let placed = f.sheet.fit(&self.gpu.ctx, signs);
+        let sprites: Vec<&Sprite> = all.iter().map(|p| &*p.0.sprite).collect();
+        let placed = f.sheet.fit(&self.gpu.ctx, &sprites);
         let mut corners = vec![];
-        let scale = size.1 as f32 / GAME_HEIGHT;
-        for (at, sign) in in_order(signs, focus, eye, size) {
-            for (p, [shown, dots]) in sign.pieces.iter().filter_map(|p| Some((p, p.shown()?))) {
+        for (p, at, scale) in all {
+            if let Some([shown, dots]) = p.shown() {
                 let Some(place) = placed(&p.sprite) else { continue };
                 let corner = |x: usize, y: usize| Corner {
                     at: [at[0] + shown[x] * scale, at[1] + shown[y] * scale],
@@ -626,13 +635,12 @@ impl Flat {
 
 impl Sheet {
     /// Puts all sprites of a picture in the sheet, and gives where each is. Starts over once it's full.
-    fn fit(&mut self, ctx: &ID3D11DeviceContext, signs: &[Sign]) -> impl Fn(&Sprite) -> Option<[f32; 2]> + use<> {
-        let all = || signs.iter().flat_map(|s| &s.pieces).map(|p| &p.sprite);
-        if !all().all(|s| self.add(ctx, s)) {
+    fn fit(&mut self, ctx: &ID3D11DeviceContext, all: &[&Sprite]) -> impl Fn(&Sprite) -> Option<[f32; 2]> + use<> {
+        if !all.iter().all(|s| self.add(ctx, s)) {
             (self.next, self.row) = ([0; 2], 0);
             self.places.clear();
             // one picture never has more than fits: what's left over then isn't shown
-            for s in all() {
+            for s in all {
                 self.add(ctx, s);
             }
         }
@@ -674,6 +682,7 @@ impl Sheet {
 /// Where on the picture each sign goes, in pixels, those farthest away first.
 fn in_order<'a>(signs: &'a [Sign], focus: [f64; 3], eye: &Eye, (w, h): (u32, u32)) -> Vec<([f32; 2], &'a Sign)> {
     let (w, h) = (w as f32, h as f32);
+    let mid = [w / 2. * (1. + eye.shift[0]), h / 2. * (1. - eye.shift[1])];
     let mut all = vec![];
     for s in signs {
         match s.anchor {
@@ -683,7 +692,7 @@ fn in_order<'a>(signs: &'a [Sign], focus: [f64; 3], eye: &Eye, (w, h): (u32, u32
                 let [x, y, far] = eye.see([foot[0], foot[1], foot[2] + up as f32]);
                 if far > NEAR {
                     let to = eye.focal * h / 2. / far;
-                    all.push((eye.see(foot)[2], [(w / 2. + x * to).round(), (h / 2. - y * to).round()], s));
+                    all.push((eye.see(foot)[2], [(mid[0] + x * to).round(), (mid[1] - y * to).round()], s));
                 }
             }
         }
@@ -863,6 +872,10 @@ mod tests {
                 let start = std::time::Instant::now();
                 let mut p = stage.at(v[0]);
                 let eye = p.eye(&camera, v[3] == 0.);
+                let eye = match &p.screen {
+                    Some(s) if v[3] == 0. => eye.behind(s, size),
+                    _ => eye,
+                };
                 if v[3] > 0. {
                     p.fade(&eye, &mut stage.assets);
                 }

@@ -412,6 +412,8 @@ impl App {
         };
         a.engine.audio().set_rate(a.prefs.rate);
         a.apply_volume();
+        let show = e4d::Show { screen: a.set.get("gameInterface", true), clicks: a.set.get("gameClicks", true) };
+        a.engine.look(|v| v.show = show);
         a.engine.allow_download(a.set.get("gameDownloads", false).then_some(true));
         let found: Option<UpdateInfo> = a.set.get("updFound", None);
         a.about.upd = found.filter(|u| lf::ver_newer(&u.version, a.build.version));
@@ -611,10 +613,21 @@ impl App {
         self.engine.look(|v| (v.camera, v.recorded) = (from.unwrap_or(v.camera), yes));
     }
 
+    /// What's shown of the game's interface in the open recording, and what there is of it.
+    pub fn game_interface(&self) -> Option<(e4d::Show, e4d::Show)> {
+        self.engine.has().filter(|_| self.recording() && self.ready()).map(|has| (self.engine.view().show, has))
+    }
+
+    pub fn show_game_interface(&mut self, show: e4d::Show) {
+        self.engine.look(|v| v.show = show);
+        self.keep("gameInterface", show.screen);
+        self.keep("gameClicks", show.clicks);
+    }
+
     /// What a clip of the open recording needs to know.
     fn shot(&self) -> Option<e4d::Shot> {
         let v = self.engine.view();
-        self.recording().then(|| e4d::Shot { camera: v.camera, recorded: v.recorded, allowed: self.engine.supply().allowed })
+        self.recording().then(|| e4d::Shot { camera: v.camera, recorded: v.recorded, show: v.show, allowed: self.engine.supply().allowed })
     }
 
     /// The answer to whether a recording's missing game files can be downloaded. Only a yes is kept

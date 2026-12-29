@@ -78,6 +78,16 @@ pub struct ItemDef {
     pub scale: [i32; 3],
     pub ambient: i32,
     pub contrast: i32,
+    /// how its picture is taken: from how far, turned how (pitch, yaw and roll), and moved right and down
+    pub zoom: i32,
+    pub turned: [i32; 3],
+    pub moved: [i32; 2],
+    /// its number shows even if there's one
+    pub stacks: bool,
+    /// a note, something bought back and a placeholder: of which item, and which looks like it (or -1)
+    pub note: [i32; 2],
+    pub bought: [i32; 2],
+    pub placeholder: [i32; 2],
 }
 
 /// A kind of ground: its colour, and the texture it has instead or -1.
@@ -418,14 +428,24 @@ pub fn npc(data: &[u8]) -> Res<FigureDef> {
 
 pub fn item(data: &[u8]) -> Res<ItemDef> {
     let mut b = Bytes::new(data);
-    let mut d = ItemDef { model: -1, male: [-1; 3], female: [-1; 3], scale: [128; 3], ..ItemDef::default() };
+    let mut d = ItemDef { model: -1, male: [-1; 3], female: [-1; 3], scale: [128; 3], zoom: 2000, ..ItemDef::default() };
+    (d.note, d.bought, d.placeholder) = ([-1; 2], [-1; 2], [-1; 2]);
+    let signed = |v: i32| if v > 32_767 { v - 65_536 } else { v };
     loop {
         match next_named(&mut b, &mut d.paint, 200, 99)? {
             0 => return Ok(d),
             op @ (1 | 44) => d.model = model(&mut b, op == 44)?,
-            4..=8 | 75 | 90..=95 | 97 | 98 | 139 | 140 | 148 | 149 => b.skip(2)?,
+            4 => d.zoom = b.u16()?,
+            op @ (5 | 6) => d.turned[op as usize - 5] = b.u16()?,
+            op @ (7 | 8) => d.moved[op as usize - 7] = signed(b.u16()?),
+            95 => d.turned[2] = b.u16()?,
+            op @ (97 | 98) => d.note[op as usize - 97] = b.u16()?,
+            op @ (139 | 140) => d.bought[op as usize - 139] = b.u16()?,
+            op @ (148 | 149) => d.placeholder[op as usize - 148] = b.u16()?,
+            75 | 90..=94 => b.skip(2)?,
             2 | 3 | 9 | 35..=39 => b.skip_text()?,
-            11 | 15 | 16 | 65 | 160 | 251 => {}
+            11 => d.stacks = true,
+            15 | 16 | 65 | 160 | 251 => {}
             12 | 51..=54 => b.skip(4)?,
             13 | 14 | 27 | 42 | 115 => b.skip(1)?,
             op @ (23 | 45) => (d.male[0], d.male_offset) = (model(&mut b, op == 45)?, b.u8()?),

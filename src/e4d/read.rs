@@ -172,7 +172,7 @@ impl Reader {
             }
             "osrs.camera" => self.camera(t, array(p, "camera"))?,
             "osrs.boat" => self.boat(t, p)?,
-            _ => {}
+            kind => self.out.screen.read(kind, t, p),
         }
         Ok(())
     }
@@ -424,6 +424,7 @@ impl Reader {
         self.cameras += 1;
         if self.cameras <= MAX_CAMERAS && c.len() >= 8 {
             let v = (0..8).map(|i| at(c, i)).collect::<Res<Vec<f64>>>()?;
+            self.out.screen.seen(v[6], v[7]);
             let there = v[0].abs() <= 100_000. && v[1].abs() <= 100_000. && v[2].abs() <= 100_000.;
             let zoom = v[5] / v[7];
             if there && (0.05..=100.).contains(&zoom) {

@@ -5,12 +5,13 @@ use super::bytes::{Bad, Bytes, Res, check};
 use super::cache::{CONFIG, Cache, FONTS, Got, MAPS, MODELS, SOUNDS, SPRITES, TEXTURES, here};
 use super::defs::{self, BarDef, FigureDef, FloorDef, HitDef, ItemDef, KitDef, ObjectDef, Sequence};
 use super::flat::{self, Font, Sprite};
+use super::icons::{self, Style};
 use super::maps::{self, Map};
 use super::model::{Lit, Model};
 use super::recording::{Look, Object};
 use super::{synth, vorbis};
 use crate::audio::RATE;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::hash::Hash;
 use std::sync::Arc;
 
@@ -143,6 +144,8 @@ pub struct Assets {
     bars: Kept<i32, BarDef>,
     sprites: Kept<i32, Vec<Arc<Sprite>>>,
     fonts: Kept<i32, Font>,
+    icons: Kept<(i32, Style), Sprite>,
+    flipped: Kept<(i32, bool, bool), Sprite>,
     unders: Kept<i32, FloorDef>,
     overs: Kept<i32, FloorDef>,
     maps: Kept<u32, Map>,
@@ -180,6 +183,8 @@ impl Assets {
             bars: Kept::default(),
             sprites: Kept::default(),
             fonts: Kept::default(),
+            icons: Kept::default(),
+            flipped: Kept::default(),
             unders: Kept::default(),
             overs: Kept::default(),
             maps: Kept::default(),
@@ -248,14 +253,83 @@ impl Assets {
     }
 
     fn build_item(&mut self, id: i32, quantity: i32) -> Got<Thing> {
-        let mut d = here!(self.item(id));
-        if let Some(pile) = d.pile(quantity) {
-            d = here!(self.item(pile));
-        }
+        let (_, d) = here!(self.look(id, quantity));
         let mut m = here!(self.merged(u32::try_from(d.model)));
         m.scale(d.scale);
         m.paint(&d.paint);
         Got::Here(thing(m.light(64 + d.ambient, 768 + d.contrast, [-50, -10, -50])))
+    }
+
+    /// The item that so many of one look like, and the one whose model that has.
+    fn look(&mut self, id: i32, quantity: i32) -> Got<(i32, Arc<ItemDef>)> {
+        let mut id = id;
+        let mut d = here!(self.item(id));
+        if let Some(pile) = d.pile(quantity) {
+            id = pile;
+            d = here!(self.item(id));
+        }
+        let of = [d.note[1], d.bought[1], d.placeholder[1]].into_iter().find(|t| *t >= 0);
+        Got::Here((id, if let Some(of) = of { here!(self.item(of)) } else { d }))
+    }
+
+    /// An item's picture as it is in an inventory, and whether its number always shows.
+    pub fn icon(&mut self, id: i32, count: i32) -> Got<(Arc<Sprite>, bool)> {
+        let d = here!(self.item(id));
+        let icon = here!(self.styled(id, count, Style::Usual, 0));
+        Got::Here((icon, d.stacks || d.note[1] >= 0))
+    }
+
+    fn styled(&mut self, id: i32, count: i32, style: Style, depth: usize) -> Got<Arc<Sprite>> {
+        let (id, look) = here!(self.look(id, count));
+        let key = (id, style);
+        if let Some(i) = self.icons.get(&key) {
+            return i;
+        }
+        let got = self.draw_icon(id, &look, count, style, depth);
+        self.icons.keep(key, got)
+    }
+
+    fn draw_icon(&mut self, id: i32, look: &ItemDef, count: i32, style: Style, depth: usize) -> Got<Sprite> {
+        // of items of items there are never more
+        if depth > 3 {
+            return Got::Never;
+        }
+        let (own, thing) = (here!(self.item(id)), here!(self.thing(&Key::Item(id, 1))));
+        let used: BTreeSet<i16> = thing.lit.model.faces.iter().map(|f| f.texture).filter(|t| *t >= 0).collect();
+        let mut textures = HashMap::new();
+        for t in used {
+            match self.texture(i32::from(t)) {
+                Got::Here(p) => _ = textures.insert(t, p),
+                Got::Later => return Got::Later,
+                Got::Never => {}
+            }
+        }
+        let mut dots = icons::model(&thing, look, style, &textures);
+        if own.placeholder[1] >= 0 {
+            dots = icons::cover(&here!(self.styled(own.placeholder[0], count, Style::Bare, depth + 1)).dots, &dots);
+        }
+        if own.bought[1] >= 0 {
+            dots = icons::cover(&dots, &here!(self.styled(own.bought[0], count, style, depth + 1)).dots);
+        }
+        dots = icons::finish(&dots, style);
+        if own.note[1] >= 0 {
+            dots = icons::cover(&dots, &here!(self.styled(own.note[0], 10, Style::Noted, depth + 1)).dots);
+        }
+        Got::Here(flat::made_sprite(icons::WIDTH as i32, icons::HEIGHT as i32, dots))
+    }
+
+    /// A sprite's first picture, mirrored across or down.
+    pub fn flipped(&mut self, id: i32, across: bool, down: bool) -> Got<Arc<Sprite>> {
+        let first = here!(self.sprites(id)).first().cloned();
+        let Some(s) = first else { return Got::Never };
+        if !across && !down {
+            return Got::Here(s);
+        }
+        let key = (id, across, down);
+        if let Some(s) = self.flipped.get(&key) {
+            return s;
+        }
+        self.flipped.keep(key, Got::Here(s.mirrored(across, down)))
     }
 
     fn build_player(&mut self, look: &Look, weapon: i32, shield: i32) -> Got<Thing> {

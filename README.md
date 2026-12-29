@@ -22,7 +22,8 @@ the camera and use the wheel to zoom. A clip of one is a normal video, from wher
 Models and textures come from RuneLite's files. Without RuneLite, RadPlayer asks before it downloads the
 ones a recording needs from [archive.openrs2.org](https://archive.openrs2.org).
 
-Sound, chat, the game's interface and hitsplats aren't shown.
+The game's interface and mouse clicks show where they were recorded, and can be hidden in the right-click
+menu. Music and the minimap aren't in recordings.
 
 Created using intellectual property belonging to Jagex Limited under the terms of Jagex's Fan Content Policy.
 This content is not endorsed by or affiliated with Jagex.

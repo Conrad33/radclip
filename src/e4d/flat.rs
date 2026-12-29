@@ -25,13 +25,33 @@ pub struct Sprite {
     pub dots: Vec<[u8; 4]>,
 }
 
+fn next_id() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+/// A picture made here, of all the space it takes up.
+pub fn made_sprite(w: i32, h: i32, dots: Vec<[u8; 4]>) -> Sprite {
+    Sprite { id: next_id(), size: (w, h), left: 0, top: 0, w: w as usize, h: h as usize, dots }
+}
+
+impl Sprite {
+    pub fn mirrored(&self, across: bool, down: bool) -> Self {
+        let turned = |v: usize, n: usize, yes: bool| if yes { n - 1 - v } else { v };
+        let from = |i: usize| turned(i / self.w, self.h, down) * self.w + turned(i % self.w, self.w, across);
+        let left = if across { self.size.0 - self.left - self.w as i32 } else { self.left };
+        let top = if down { self.size.1 - self.top - self.h as i32 } else { self.top };
+        let dots = (0..self.dots.len()).map(|i| self.dots[from(i)]).collect();
+        Self { id: next_id(), size: self.size, left, top, w: self.w, h: self.h, dots }
+    }
+}
+
 /// One white dot, to stretch and colour.
 pub static DOT: LazyLock<Arc<Sprite>> =
     LazyLock::new(|| Arc::new(Sprite { id: 0, size: (1, 1), left: 0, top: 0, w: 1, h: 1, dots: vec![[255; 4]] }));
 
 /// Reads a file of pictures: their dots come first, and what they look like at the end.
 pub fn sprites(data: &[u8]) -> Res<Vec<Arc<Sprite>>> {
-    static NEXT: AtomicU64 = AtomicU64::new(1);
     let n = Bytes::from(data, data.len().saturating_sub(2))?.u16()? as usize;
     check((1..=MAX_PICTURES).contains(&n), "how many pictures there are")?;
     let sizes = data.len().checked_sub(7 + n * 8).ok_or(Bad("a short picture"))?;
@@ -61,9 +81,64 @@ pub fn sprites(data: &[u8]) -> Res<Vec<Arc<Sprite>>> {
                 dots[place(i)][3] = *a;
             }
         }
-        Ok(Arc::new(Sprite { id: NEXT.fetch_add(1, Ordering::Relaxed), size, left, top, w, h, dots }))
+        Ok(Arc::new(Sprite { id: next_id(), size, left, top, w, h, dots }))
     };
     (0..n).map(one).collect()
+}
+
+/// A letter with what the text around it says about how it looks.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Letter {
+    code: u8,
+    /// instead of the whole text's
+    colour: Option<i32>,
+    under: Option<i32>,
+    strike: Option<i32>,
+}
+
+const SPACE: u8 = b' ';
+
+/// Reads the tags about how letters look, line by line. Others are left out.
+fn letters(text: &str) -> Vec<Vec<Letter>> {
+    const STRIKE: i32 = 0x80_0000;
+    let mut lines = vec![vec![]];
+    let mut style = Letter::default();
+    let mut rest = text;
+    while let Some(c) = rest.chars().next() {
+        let tag = if c == '<' { rest[1..].split_once('>') } else { None };
+        let letter = if let Some((tag, after)) = tag {
+            rest = after;
+            let (name, value) = tag.split_once('=').unwrap_or((tag, ""));
+            let colour = i32::from_str_radix(value, 16).ok();
+            match name {
+                "br" => lines.push(vec![]),
+                "col" | "/col" => style.colour = colour,
+                "u" => style.under = Some(colour.unwrap_or(0)),
+                "/u" => style.under = None,
+                "str" => style.strike = Some(colour.unwrap_or(STRIKE)),
+                "/str" => style.strike = None,
+                _ => {}
+            }
+            match name {
+                "lt" => '<',
+                "gt" => '>',
+                "nbsp" => '\u{a0}',
+                "shy" => '\u{ad}',
+                "times" => '×',
+                "euro" => '€',
+                "copy" => '©',
+                "reg" => '®',
+                _ => continue,
+            }
+        } else {
+            rest = &rest[c.len_utf8()..];
+            c
+        };
+        if let Some(l) = lines.last_mut() {
+            l.push(Letter { code: code(letter) as u8, ..style });
+        }
+    }
+    lines
 }
 
 /// Letters by their code in Windows-1252.
@@ -105,6 +180,88 @@ impl Font {
             out.extend(shadow.then(|| letter(x + 1, y + 1, 0)));
             out.push(letter(x, y, colour));
             x += i32::from(self.advances[c]);
+        }
+    }
+
+    fn long(&self, line: &[Letter]) -> i32 {
+        line.iter().map(|l| i32::from(self.advances[usize::from(l.code)])).sum()
+    }
+
+    /// The lines of a text, where words that don't fit go to the next.
+    pub fn lines(&self, text: &str, width: i32) -> Vec<Vec<Letter>> {
+        let mut out = vec![];
+        for all in letters(text) {
+            let (mut start, mut brk, mut used) = (0, 0, 0);
+            for (i, l) in all.iter().enumerate() {
+                used += i32::from(self.advances[usize::from(l.code)]);
+                if used > width && brk > start && l.code != SPACE {
+                    out.push(all[start..brk].to_vec());
+                    start = brk;
+                    used = self.long(&all[start..=i]);
+                }
+                if l.code == SPACE || l.code == b'-' {
+                    brk = i + 1;
+                }
+            }
+            out.push(all[start..].to_vec());
+        }
+        for l in &mut out {
+            l.pop_if(|l| l.code == SPACE);
+        }
+        out
+    }
+
+    /// One line from `x`, with the bottom of its letters at `y` and `spare` more between words.
+    #[allow(clippy::too_many_arguments)]
+    pub fn line(&self, out: &mut Vec<Piece>, line: &[Letter], x: i32, y: i32, colour: i32, shadow: bool, spare: f32) {
+        let mut along = x as f32;
+        for l in line {
+            let (x, c) = (along as i32, usize::from(l.code));
+            let w = i32::from(self.advances[c]);
+            let letter = |x: i32, y: i32, colour| Piece::new(&self.letters[c], x, y - self.ascent).coloured(colour);
+            out.extend(shadow.then(|| letter(x + 1, y + 1, 0)));
+            out.push(letter(x, y, l.colour.unwrap_or(colour)));
+            out.extend(l.under.map(|c| Piece::area(x, y + 1, w, 1, c)));
+            out.extend(l.strike.map(|c| Piece::area(x, y - self.ascent * 3 / 10, w, 1, c)));
+            along += w as f32 + if l.code == SPACE { spare } else { 0. };
+        }
+    }
+
+    /// Text in a box, laid out as the game does. `across` and `down` are 0 for the start, 1 for the
+    /// middle, 2 for the end and 3 for all of it, and `apart` how far lines are, or 0.
+    pub fn paragraph(&self, out: &mut Vec<Piece>, text: &str, at: [i32; 4], [across, down, apart]: [i32; 3], colour: i32, shadow: bool) {
+        let [x, y, w, h] = at;
+        let mut apart = if apart > 0 { apart } else { self.ascent };
+        let drawn = || self.letters.iter().filter(|l| l.h > 0);
+        let above = self.ascent - drawn().map(|l| l.top).min().unwrap_or(0);
+        let below = drawn().map(|l| l.top + l.h as i32).max().unwrap_or(0) - self.ascent;
+        // without room for a second line it stays on one
+        let single = h < apart + above + below && h < apart * 2;
+        let lines = self.lines(text, if single { i32::MAX } else { w });
+        let n = lines.len() as i32;
+        let spare = h - above - below - apart * (n - 1);
+        let first = y
+            + above
+            + match if down == 3 && n == 1 { 1 } else { down } {
+                1 => spare / 2,
+                2 => spare,
+                3 => {
+                    let more = (spare / (n + 1)).max(0);
+                    apart += more;
+                    more
+                }
+                _ => 0,
+            };
+        for (i, line) in (0..).zip(&lines) {
+            let spare = w - self.long(line);
+            let spaces = line.iter().filter(|l| l.code == SPACE).count();
+            let between = if across == 3 && i < n - 1 && spaces > 0 { spare as f32 / spaces as f32 } else { 0. };
+            let start = match across {
+                1 => spare >> 1,
+                2 => spare,
+                _ => 0,
+            };
+            self.line(out, line, x + start, first + i * apart, colour, shadow, between);
         }
     }
 
@@ -223,6 +380,39 @@ pub mod tests {
         let at: Vec<_> = out.iter().map(|p| (p.at, p.colour[0])).collect();
         assert_eq!(at, [([7., 12.], 0), ([6., 11.], 255), ([11., 12.], 0), ([10., 11.], 255)]);
         assert_eq!([code('A'), code('€'), code('é'), code('字')], [65, 128, 233, 63]);
+    }
+
+    #[test]
+    fn text_is_laid_out_in_its_box() {
+        let letters = Arc::new(sprites(&file(256, 2, 3, [255; 3])).unwrap());
+        let f = Font::new(&[vec![4; 256], vec![9]].concat(), letters).unwrap();
+        let read = |l: &[Letter]| l.iter().map(|l| char::from(l.code)).collect::<String>();
+        let lines = |t, w| f.lines(t, w).iter().map(|l| read(l)).collect::<Vec<_>>();
+        assert_eq!(lines("one two three", 32), ["one two", "three"]);
+        assert_eq!(lines("a<br>b <img=3><lt>c", 100), ["a", "b <c"]);
+        assert_eq!(lines("<open", 4), ["<open"]);
+        let place = |align, h| {
+            let mut out = vec![];
+            f.paragraph(&mut out, "ab <col=ff0000>cd</col>", [100, 50, 20, h], align, 0xff, false);
+            out.iter().map(|p| (p.at[0], p.at[1], p.colour[0])).collect::<Vec<_>>()
+        };
+        // letters are 3 high and start 9 above the line: from the top, and in the middle of one line
+        assert_eq!(place([0, 0, 0], 40)[..2], [(100., 50., 0), (104., 50., 0)]);
+        let end = place([2, 2, 0], 40);
+        assert_eq!((end.len(), end[0], end[4]), (5, (100., 87., 0), (116., 87., 255)));
+        let two = {
+            let mut out = vec![];
+            f.paragraph(&mut out, "ab cd", [0, 0, 12, 40], [1, 0, 12], 0, true);
+            out
+        };
+        assert_eq!((two.len(), two[1].at, two[5].at), (8, [2., 0.], [2., 12.]));
+    }
+
+    #[test]
+    fn sprites_mirror_in_their_space() {
+        let s = Sprite { size: (5, 3), left: 1, top: 0, ..made_sprite(2, 1, vec![[1; 4], [2; 4]]) };
+        let m = s.mirrored(true, true);
+        assert_eq!((m.left, m.top, &m.dots[..]), (2, 2, &[[2; 4], [1; 4]][..]));
     }
 
     #[test]
