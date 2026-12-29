@@ -1611,6 +1611,9 @@ mod tests {
         app.set_sub_look(look);
         let font = |a: &App| still(a) && a.subs.fonts.iter().any(|f| f.1.is_some());
         shoot(&mut app, &mut u, "subtitles-styled", &font);
+        app.set_subs(None);
+        app.show(Open::None);
+        shoot(&mut app, &mut u, "subtitles-off", &|a| !a.engine.seeking() && a.subs.shown.is_empty());
     }
 
     /// The window's own loop, on a hidden window: when egui asks to draw again later, it has to,

@@ -263,13 +263,15 @@ fn autoplay(ui: &mut Ui, app: &mut App, ab: Rect) {
     }
 }
 
-/// The CC button, with YouTube's red line under it while subtitles are on.
+/// The CC button: white while subtitles are on, grey while they're off.
 fn subtitles(ui: &mut Ui, app: &mut App, b: Rect) {
     let on = app.sub_on().is_some();
-    let resp = button_at(ui, b, icons::CC, 24.0, ("Subtitles/closed captions", "C"), false, false);
-    if on {
-        fill(ui.painter(), rect(b.center().x - 9.0, b.max.y - 7.0, 18.0, 3.0), 1.5, RED);
+    let was = ui.opacity();
+    if !on {
+        ui.multiply_opacity(0.55);
     }
+    let resp = button_at(ui, b, icons::CC, 24.0, ("Subtitles/closed captions", "C"), false, false);
+    ui.set_opacity(was);
     resp.widget_info(|| WidgetInfo::selected(Role::CheckBox, true, on, "Subtitles/closed captions"));
     if resp.clicked() {
         app.flip_subs();
