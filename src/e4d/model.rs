@@ -396,21 +396,25 @@ impl Lit {
     pub fn uv(&self, f: &Face) -> [[f32; 2]; 3] {
         let at = |i: u16| self.model.vertices[usize::from(i)].map(|v| v as f32);
         let along = usize::try_from(f.map).ok().and_then(|m| self.model.maps.get(m)).copied().unwrap_or(f.corners);
-        let [o, p, q] = along.map(at);
-        let less = |a: [f32; 3]| [a[0] - o[0], a[1] - o[1], a[2] - o[2]];
-        let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-        let (u, v) = (less(p), less(q));
-        let (uu, vv, uv) = (dot(u, u), dot(v, v), dot(u, v));
-        let det = uu * vv - uv * uv;
-        if det.abs() < 0.001 {
-            return [[0., 0.], [1., 0.], [0., 1.]];
-        }
-        f.corners.map(|c| {
-            let d = less(at(c));
-            let (du, dv) = (dot(d, u), dot(d, v));
-            [(du * vv - dv * uv) / det, (dv * uu - du * uv) / det]
-        })
+        on_texture(f.corners.map(at), along.map(at))
     }
+}
+
+/// Where on a texture each corner of a triangle is: `along` has its start, and the ends of its two sides.
+pub fn on_texture(corners: [[f32; 3]; 3], [o, p, q]: [[f32; 3]; 3]) -> [[f32; 2]; 3] {
+    let less = |a: [f32; 3]| [a[0] - o[0], a[1] - o[1], a[2] - o[2]];
+    let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let (u, v) = (less(p), less(q));
+    let (uu, vv, uv) = (dot(u, u), dot(v, v), dot(u, v));
+    let det = uu * vv - uv * uv;
+    if det.abs() < 0.001 {
+        return [[0., 0.], [1., 0.], [0., 1.]];
+    }
+    corners.map(|c| {
+        let d = less(c);
+        let (du, dv) = (dot(d, u), dot(d, v));
+        [(du * vv - dv * uv) / det, (dv * uu - du * uv) / det]
+    })
 }
 
 /// The game's colours: six bits of hue, three of saturation and seven of lightness.

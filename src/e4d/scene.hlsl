@@ -5,7 +5,9 @@ cbuffer Eye : register(b0) {
     float distance;   // from what it turns around
     float near;
     float2 scale;     // from units a unit away to the screen
-    float4 shift;     // where the middle of what it sees is on the screen
+    float2 shift;     // where the middle of what it sees is on the screen
+    float brightness; // the power the game's colours are raised to
+    float unused;
 };
 cbuffer Place : register(b1) {
     float4 place;     // where the mesh is, from what the camera turns around
@@ -50,9 +52,9 @@ V scene_vs(I i) {
 float4 shade(V i) {
     // textures are stored multiplied by their opacity, so their edges stay clean when made smaller
     float4 t = textures.Sample(s, float3(i.uv, i.tex > 0 ? i.tex - 1 : 0));
-    if (i.tex == 0) return float4(pow(saturate(i.colour.rgb), 0.8), i.colour.a);
+    if (i.tex == 0) return float4(pow(saturate(i.colour.rgb), brightness), i.colour.a);
     clip(t.a - 0.5);
-    return float4(pow(saturate(t.rgb / t.a), 0.8) * i.colour.rgb, i.colour.a);
+    return float4(pow(saturate(t.rgb / t.a), brightness) * i.colour.rgb, i.colour.a);
 }
 
 float4 scene_ps(V i) : SV_Target { return shade(i); }

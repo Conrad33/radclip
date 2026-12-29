@@ -18,6 +18,8 @@ const MAX_OBJECTS: usize = 2_000_000;
 const MAX_SCENE_OBJECTS: usize = 100_000;
 const MAX_LOOKS: usize = 40_000;
 const MAX_GROUND: usize = 40_000_000;
+/// Corners of all the skies.
+const MAX_SKY: usize = 3_000_000;
 const MAX_DROPS: usize = 50_000;
 /// how many can be on the ground at once
 const MAX_OPEN_DROPS: usize = 256;
@@ -61,6 +63,7 @@ struct Reader {
     objects: usize,
     looks: usize,
     ground: usize,
+    sky: usize,
     drops: usize,
     shots: usize,
     spots: usize,
@@ -110,6 +113,14 @@ impl Reader {
             "osrs.environment" => {
                 if let Some(c) = unsigned(p.get("sky_color"), 0xff_ffff) {
                     self.out.sky.push((t, c));
+                }
+            }
+            "osrs.skybox" => {
+                // one that can't be read is left out
+                let dome = super::sky::read(p).unwrap_or(None);
+                self.sky += dome.as_ref().map_or(1, |s| s.corners.len());
+                if self.sky <= MAX_SKY {
+                    self.out.domes.push((t, dome));
                 }
             }
             "osrs.region" => {

@@ -2,9 +2,11 @@
 
 use super::ground::Terrain;
 use super::screen::Screen;
+use super::sky::Sky;
 use super::voice::Voice;
 use std::collections::HashMap;
 use std::f64::consts::{PI, TAU};
+use std::sync::Arc;
 
 /// The sky when a recording gives no colour for it.
 const SKY: i32 = 0;
@@ -22,6 +24,8 @@ pub struct Recording {
     /// when it was made, in seconds since 1970
     pub made: Option<i64>,
     pub sky: Vec<(f64, i32)>,
+    /// the models around the camera in places that have one, or none
+    pub domes: Vec<(f64, Option<Arc<Sky>>)>,
     pub scenes: Vec<Scene>,
     /// how each player looks, by name
     pub looks: HashMap<String, Vec<(f64, Look)>>,
@@ -219,6 +223,10 @@ impl Recording {
             }
         }
         colour
+    }
+
+    pub fn dome_at(&self, t: f64) -> Option<&Arc<Sky>> {
+        last(&self.domes, t)?.1.as_ref()
     }
 
     pub fn scene_at(&self, t: f64) -> usize {

@@ -13,6 +13,7 @@ use super::model::{UNSEEN, rgb};
 use super::recording::{Actor, Afloat, Boat, Look, Object, Recording, Sample, Scene, Seen, last_by};
 use super::screen::{Drawn, Fit, Show};
 use super::signs::{self, Person};
+use super::sky::Sky;
 use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::RangeInclusive;
@@ -21,8 +22,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 /// The game's units along a tile.
 pub const TILE: f64 = 128.;
-/// How far away what isn't scenery is shown, in tiles.
-const FAR: f64 = 32.;
+/// How far away what isn't scenery is shown, in tiles, as RuneLite does unless it's changed.
+const FAR: f64 = 50.;
 /// How high the game's picture is taken to be when a recording doesn't have its window, in dots.
 const GAME_HEIGHT: f32 = 540.;
 /// More than the game has at once.
@@ -32,7 +33,7 @@ const CYCLES: i32 = 400;
 /// Tiles along a side of the squares the ground and scenery are kept in, and how many of those are shown
 /// each way.
 const SQUARE: i32 = 8;
-const SQUARES: i32 = 4;
+const SQUARES: i32 = 6;
 /// Tiles along a side of what the game has loaded.
 const LOADED: i32 = 104;
 /// Looking down this far or more, the game only minds a roof over the player.
@@ -92,6 +93,8 @@ pub struct Picture {
     /// what the camera looks at
     pub focus: [f64; 3],
     pub sky: [u8; 3],
+    /// a model around the camera, behind everything
+    pub dome: Option<Arc<Sky>>,
     pub floor: Vec<Placed>,
     /// under a bridge
     pub under: Vec<Placed>,
@@ -291,6 +294,7 @@ impl Stage {
         self.enter(rec.scene_at(t));
         let sky = rec.sky_at(t).to_be_bytes();
         let mut out = Picture { sky: [sky[1], sky[2], sky[3]], tick: (t * 50. + 1e-7).floor(), ..Picture::default() };
+        out.dome = rec.dome_at(t).cloned();
         let Some(mut now) = Moment::new(&rec, self.scene, t, self.still) else { return out };
         let (scene, centre, t) = (now.scene, now.centre, now.t);
         for (index, boat) in scene.boats.iter().enumerate() {
@@ -971,7 +975,8 @@ impl Picture {
     /// The textures it needs, as one more than each's number.
     pub fn textures(&self) -> std::collections::HashSet<u32> {
         let all = [&self.floor, &self.under, &self.people, &self.things].into_iter().flatten();
-        all.flat_map(|p| p.mesh.solid.iter().chain(&p.mesh.clear).step_by(3)).map(|v| v.texture).filter(|t| *t > 0).collect()
+        let all = all.flat_map(|p| p.mesh.solid.iter().chain(&p.mesh.clear).step_by(3));
+        all.chain(self.dome.iter().flat_map(|d| d.corners.iter().step_by(3))).map(|v| v.texture).filter(|t| *t > 0).collect()
     }
 }
 
@@ -1029,7 +1034,7 @@ fn new_mesh(still: bool) -> Mesh {
 }
 
 /// Lightness of a textured face as a grey to multiply its texture by.
-fn grey(light: i32) -> [u8; 3] {
+pub fn grey(light: i32) -> [u8; 3] {
     [((light & 127) * 2) as u8; 3]
 }
 
@@ -1142,6 +1147,12 @@ impl Eye {
     fn ground(&self) -> [f32; 2] {
         let back = self.distance * self.cos_pitch;
         [back * self.sin_yaw, -back * self.cos_yaw]
+    }
+
+    /// Where it is, from the focus.
+    pub fn place(&self) -> [f32; 3] {
+        let [x, y] = self.ground();
+        [x, y, self.distance * self.sin_pitch]
     }
 
     /// How far a point, from the focus, is to the right, up, and away.

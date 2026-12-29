@@ -27,6 +27,7 @@ mod rows;
 mod scene;
 mod screen;
 mod signs;
+mod sky;
 mod synth;
 mod voice;
 mod vorbis;

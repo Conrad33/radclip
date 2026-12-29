@@ -4,6 +4,7 @@ use super::assets::{Assets, SIDE};
 use super::cache::Got;
 use super::flat::{Anchor, Piece, Sign, Sprite};
 use super::scene::{Eye, Mesh, Picture, Placed, Vertex, painter};
+use super::sky::BRIGHTNESS;
 use crate::gpu::{Gpu, shader};
 use std::collections::{HashMap, HashSet};
 use std::f64::consts::PI;
@@ -29,7 +30,9 @@ struct EyeConstants {
     distance: f32,
     near: f32,
     scale: [f32; 2],
-    shift: [f32; 4],
+    shift: [f32; 2],
+    brightness: f32,
+    unused: f32,
 }
 
 /// What's drawn into, for one size of picture.
@@ -337,6 +340,7 @@ impl Painter {
         let things = run(&mut |out| moved(out, &p.things, focus));
         let people: Vec<Run> = p.people.iter().map(|p| run(&mut |out| person(out, p, focus, eye))).collect();
         let clear = run(&mut |out| see_through(out, p, eye));
+        let dome = run(&mut |out| out.extend(p.dome.iter().flat_map(|d| &d.corners)));
         self.fill(&moving)?;
 
         let (tex, view, depth, samples) = {
@@ -349,7 +353,9 @@ impl Painter {
             distance: eye.distance,
             near: NEAR,
             scale: [eye.focal * h / w, eye.focal],
-            shift: [eye.shift[0], eye.shift[1], 0., 0.],
+            shift: [eye.shift[0], eye.shift[1]],
+            brightness: p.dome.as_ref().map_or(BRIGHTNESS, |d| d.brightness),
+            unused: 0.,
         };
         let mut flow = vec![[0f32; 4]; TEXTURES as usize];
         for (t, by) in self.loaded.iter().filter_map(|(t, f)| Some((*t, (*f)?))) {
@@ -357,7 +363,7 @@ impl Painter {
             flow[t as usize] = [along(by[0]), along(by[1]), 0., 0.];
         }
         // unlike the game's other colours, this one isn't brightened
-        let sky = p.sky.map(|c| f32::from(c) / 255.);
+        let sky = if p.dome.is_some() { [0.; 3] } else { p.sky.map(|c| f32::from(c) / 255.) };
         let viewport = D3D11_VIEWPORT { Width: w, Height: h, MaxDepth: 1., ..Default::default() };
         let c = self.ctx.clone();
         // SAFETY: the context is only used here, every object it's given is alive until the commands have
@@ -375,9 +381,14 @@ impl Painter {
             c.VSSetShader(&self.vs, None);
             c.PSSetShader(&self.ps, None);
             c.VSSetConstantBuffers(0, Some(&[Some(self.eye.clone()), Some(self.place.clone()), Some(self.flow.clone())]));
+            c.PSSetConstantBuffers(0, Some(&[Some(self.eye.clone())]));
             c.PSSetShaderResources(0, Some(&[Some(self.textures_view.clone())]));
             c.PSSetSamplers(0, Some(&[Some(self.sampler.clone())]));
         }
+        // it goes where the camera does, and everything is drawn over it
+        self.state(false, Some(&self.blend));
+        let [x, y, z] = eye.place();
+        self.run_at(dome, [x, y, z, 0.]);
         self.state(true, None);
         for (list, run) in [(&p.floor, floor), (&p.under, under), (&p.things, things)] {
             self.run(run);
@@ -493,8 +504,12 @@ impl Painter {
 
     /// Draws triangles that move.
     fn run(&self, r: Run) {
+        self.run_at(r, [0.; 4]);
+    }
+
+    fn run_at(&self, r: Run, at: [f32; 4]) {
         if let Some((buffer, _)) = self.moving.as_ref().filter(|_| !r.is_empty()) {
-            self.vertices(buffer, [0.; 4]);
+            self.vertices(buffer, at);
             // SAFETY: the run is within what `fill` copied.
             unsafe { self.ctx.Draw(r.len() as u32, r.start) };
         }
@@ -816,6 +831,39 @@ mod tests {
         let (black, orange, blue) = ([0; 3], [0, 0x80, 0xff], [0xff, 0, 0]);
         assert_eq!([at(32, 1), at(28, 2), at(35, 5), at(36, 5), at(32, 6)], [black, orange, orange, black, black]);
         assert_eq!([at(32, 539), at(28, 540), at(35, 543), at(32, 544)], [black, blue, blue, black]);
+    }
+
+    #[test]
+    fn a_sky_is_behind_everything_as_bright_as_the_game_was() {
+        use super::super::cache::tests::Fake;
+        use super::super::model::rgb;
+        use super::super::sky::{read, tests::sheet};
+        let gpu = Gpu::new().unwrap();
+        let mut painter = Painter::new(gpu.clone()).unwrap();
+        let mut assets = Assets::new(Cache::new(Fake::default()));
+        let colour = 0xa2bc;
+        let mut shown = |brightness: f64, focus: [f64; 3], distance: f64, yaw: f64| {
+            let dome = read(&sheet(colour, brightness)).unwrap();
+            let p = Picture { focus, sky: [1, 2, 3], dome, ..Picture::default() };
+            let mut dots = vec![];
+            Uploader::new(gpu.clone())
+                .drawn((64, 64), 0., 0., |to| {
+                    painter.draw(&p, &Eye::new(yaw, 128., distance, 1.), &mut assets, to, (64, 64))?;
+                    dots = gpu.read(to, 64, 64)?;
+                    Ok(())
+                })
+                .unwrap();
+            <[u8; 3]>::try_from(&dots[(32 * 64 + 32) * 4..][..3]).unwrap()
+        };
+        for bright in [0.8, 0.5, 1.5] {
+            let [r, g, b] = rgb(colour as u16).map(|c| ((f64::from(c) / 255.).powf(bright) * 255.).round() as i32);
+            // it's as far away wherever the camera is
+            for (focus, distance) in [([0.; 3], 1000.), ([4e5, 4e5, -500.], 60_000.)] {
+                let got = shown(bright, focus, distance, 0.);
+                assert!(got.iter().zip([b, g, r]).all(|(a, b)| (i32::from(*a) - b).abs() <= 1), "{got:?} for {:?}", [b, g, r]);
+            }
+        }
+        assert_eq!(shown(0.8, [0.; 3], 1000., 1024.), [0; 3], "and only in its own direction");
     }
 
     /// Draws `RADCLIP_E4D`'s first recording at each of `RADCLIP_AT`'s times (as time, yaw, pitch and

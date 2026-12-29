@@ -85,6 +85,8 @@ decoded ones.
   recordings and never use this PC's files or the network. To try real ones, set `RADCLIP_E4D` to
   recordings (`;` between them) and run `cargo test -- --ignored e4d::`; those download from the
   archive.
+- Files for other recordings (`App::run_ahead`, `e4d::fetch`) are only downloaded while a recording is open,
+  after a yes, and once the open one has what it needs.
 
 ## Rules
 
