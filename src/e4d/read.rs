@@ -3,7 +3,7 @@
 
 use super::bytes::{Bad, Res, check};
 use super::ground;
-use super::json::{Json, array, at, flag, float, int, number, text, unsigned};
+use super::json::{Json, array, at, flag, float, int, number, text, time, unsigned};
 use super::recording::*;
 use super::rows::{self, Move};
 use super::signs;
@@ -39,7 +39,8 @@ pub fn recording(file: impl Read, mut go_on: impl FnMut() -> bool) -> Res<Record
     let mut scene = Scene::new(0., first.get("spatial").map_or("", |s| text(s, "dimension", "")));
     scene.terrain.instance |= first.get("osrs").is_some_and(|o| flag(o, "instance"));
     let revision = first.get("osrs").map_or(Ok(0), |o| int(o, "cache_revision", 0))?;
-    let mut r = Reader { out: Recording { scenes: vec![scene], revision, ..Recording::default() }, ..Reader::default() };
+    let made = time(&first, "started_at");
+    let mut r = Reader { out: Recording { scenes: vec![scene], revision, made, ..Recording::default() }, ..Reader::default() };
     for n in 0usize.. {
         if n.is_multiple_of(64) {
             check(go_on(), "stopped")?;

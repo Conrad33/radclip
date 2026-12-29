@@ -166,10 +166,11 @@ mod tests {
 
     /// Decodes sounds of the real game: every one should be read, and none should be noise.
     #[test]
-    #[ignore = "needs RuneLite's game files"]
+    #[ignore = "downloads from the archive"]
     fn real_effects_are_read() {
-        use super::super::cache::RuneLite;
-        let mut assets = Assets::new(Cache::new(RuneLite::open(&RuneLite::folder().unwrap()).unwrap()));
+        let mut assets = Assets::new(Cache::new(super::super::online::tests::real(0, None)));
+        // asked for together, so they're downloaded together
+        (0..13_000).step_by(17).for_each(|id| drop(assets.cache.group(SOUNDS, id)));
         let (mut here, mut never, mut loud, mut jumps, mut took) = (0, 0, 0, vec![], std::time::Duration::ZERO);
         for id in (0..13_000).step_by(17) {
             assets.cache.wait = later();

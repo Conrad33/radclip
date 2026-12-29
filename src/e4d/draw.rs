@@ -767,8 +767,9 @@ fn smaller(pixels: &[[u8; 4]]) -> Vec<Vec<[u8; 4]>> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::cache::{Cache, RuneLite};
+    use super::super::cache::Cache;
     use super::super::camera::Camera;
+    use super::super::online::tests::{all_here, real};
     use super::super::read::recording;
     use super::super::scene::Stage;
     use super::*;
@@ -814,16 +815,18 @@ mod tests {
     /// Draws `RADCLIP_E4D`'s first recording at each of `RADCLIP_AT`'s times (as time, yaw, pitch and
     /// zoom, separated by ;) into `RADCLIP_SHOTS`.
     #[test]
-    #[ignore = "needs a recording and RuneLite's game files"]
+    #[ignore = "needs a recording, and downloads from the archive"]
     fn pictures_of_a_recording() {
         // SAFETY: COM is only started, for this thread's image writing.
         let _ = unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED) };
         let var = |k: &str| std::env::var(k).expect(k);
         let paths = var("RADCLIP_E4D");
         let file = std::fs::File::open(paths.split(';').next().unwrap()).unwrap();
-        let mut cache = Cache::new(RuneLite::open(&RuneLite::folder().unwrap()).unwrap());
-        cache.wait = super::super::cache::tests::later();
-        let mut stage = Stage::new(Arc::new(recording(file, || true).unwrap()), Assets::new(cache));
+        let rec = recording(file, || true).unwrap();
+        let cache = Cache::new(real(rec.revision, rec.made));
+        let mut stage = Stage::new(Arc::new(rec), Assets::new(cache));
+        all_here(&mut stage);
+        stage.assets.cache.wait = super::super::cache::tests::later();
         let gpu = Gpu::new().unwrap();
         let mut painter = Painter::new(gpu.clone()).unwrap();
         let size = (1280, 720);

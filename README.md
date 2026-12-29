@@ -20,8 +20,8 @@ Opens the `.e4d` recordings that RuneLite's 3D Recorder plugin makes of Old Scho
 the middle mouse button to turn the camera, as in the game, and use the wheel to zoom, both within the
 game's own limits. A clip of one is a normal video, from where the camera is.
 
-Models and textures come from RuneLite's files. Without RuneLite, RadPlayer asks before it downloads the
-ones a recording needs from [archive.openrs2.org](https://archive.openrs2.org).
+RadPlayer asks before it downloads the models and textures a recording needs from
+[archive.openrs2.org](https://archive.openrs2.org), as they were when it was recorded. RuneLite isn't needed.
 
 The game's interface and mouse clicks show where they were recorded, and can be hidden in the right-click
 menu. The microphone, where it was recorded, is an audio track of its own that a clip can leave out.

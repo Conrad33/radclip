@@ -2,16 +2,12 @@
 //!
 //! `Groups` is where groups come from. Everything else asks `Cache`, whose thread fetches, unpacks and
 //! keeps them, so a source can be slow: what isn't here yet is `Got::Later`, and the scene draws without
-//! it until it is. The sources are the copy RuneLite keeps (`RuneLite`), and a public archive for what that
-//! lacks (`online`).
+//! it until it is. They come from a public archive (`online`).
 
 use super::bytes::{Bad, Bytes, Res, check};
 use super::bzip2;
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::fs::File;
 use std::io::Read;
-use std::os::windows::fs::FileExt;
-use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Instant;
 
@@ -72,61 +68,6 @@ pub fn checked(mut raw: Vec<u8>, check: Option<Check>) -> Res<Vec<u8>> {
     }
     raw.truncate(size);
     Ok(raw)
-}
-
-/// The game files RuneLite keeps: all groups in one file of linked sectors, and a file per archive saying
-/// where each one starts. Only ever read.
-pub struct RuneLite {
-    data: File,
-    folder: PathBuf,
-}
-
-impl RuneLite {
-    /// Where RuneLite keeps them.
-    pub fn folder() -> Option<PathBuf> {
-        Some(PathBuf::from(std::env::var_os("USERPROFILE")?).join(r".runelite\jagexcache\oldschool\LIVE"))
-    }
-
-    pub fn open(folder: &Path) -> Option<Self> {
-        let data = File::open(folder.join("main_file_cache.dat2")).ok()?;
-        folder.join("main_file_cache.idx255").is_file().then(|| Self { data, folder: folder.to_path_buf() })
-    }
-}
-
-impl Groups for RuneLite {
-    fn fetch(&mut self, wants: &[Want]) -> Vec<Res<Vec<u8>>> {
-        wants.iter().map(|w| self.group(w.archive, w.group).and_then(|raw| checked(raw, w.check))).collect()
-    }
-}
-
-impl RuneLite {
-    fn group(&self, archive: u8, group: u32) -> Res<Vec<u8>> {
-        let unreadable = |_| Bad("can't read the game files");
-        let index = File::open(self.folder.join(format!("main_file_cache.idx{archive}"))).map_err(unreadable)?;
-        let mut entry = [0; 6];
-        index.seek_read(&mut entry, u64::from(group) * 6).ok().filter(|n| *n == 6).ok_or(Bad("no such group"))?;
-        let mut e = Bytes::new(&entry);
-        let (size, mut sector) = (e.u24()? as usize, e.u24()?);
-        check(size > 0 && size <= MAX_GROUP, "no such group")?;
-        let mut out = Vec::with_capacity(size);
-        let head = if group > 0xffff { 10 } else { 8 };
-        let mut part = 0;
-        while out.len() < size {
-            check(sector > 0, "a group's sectors end early")?;
-            let mut buf = [0; 520];
-            let want = head + (520 - head).min(size - out.len());
-            let got = self.data.seek_read(&mut buf[..want], sector as u64 * 520).map_err(unreadable)?;
-            check(got == want, "a group's sectors end early")?;
-            let mut b = Bytes::new(&buf[..want]);
-            let owner = if head == 10 { b.i32()? as u32 } else { b.u16()? as u32 };
-            let number = b.u16()?;
-            sector = b.u24()?;
-            check(owner == group && number == part & 0xffff && b.u8()? == i32::from(archive), "a sector of another group")?;
-            out.extend_from_slice(b.take(want - head)?);
-            part += 1;
-        }
-        Ok(out)
-    }
 }
 
 /// Unpacks a group's container.
@@ -506,33 +447,6 @@ pub mod tests {
         cache.wait = later();
         assert!(cache.group(7, 1).here().is_some());
         assert_eq!(cache.arrived(), 1);
-    }
-
-    #[test]
-    fn groups_come_out_of_linked_sectors() {
-        let dir = std::env::temp_dir().join(format!("radplayer-cache-test-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let raw = plain(&vec![7; 600]);
-        let sector = |part: u16, next: u8, data: &[u8]| {
-            let mut s = vec![0, 4];
-            s.extend(part.to_be_bytes());
-            s.extend([0, 0, next, 7]);
-            s.extend(data);
-            s.resize(520, 0);
-            s
-        };
-        let data = [vec![0; 520], sector(0, 2, &raw[..512]), sector(1, 0, &raw[512..])].concat();
-        std::fs::write(dir.join("main_file_cache.dat2"), &data).unwrap();
-        let mut index = vec![0; 24];
-        index.extend([0, (raw.len() >> 8) as u8, raw.len() as u8, 0, 0, 1]);
-        std::fs::write(dir.join("main_file_cache.idx7"), index).unwrap();
-        assert!(RuneLite::open(&dir).is_none(), "there has to be a list of tables");
-        std::fs::write(dir.join("main_file_cache.idx255"), []).unwrap();
-        let r = RuneLite::open(&dir).unwrap();
-        assert_eq!(r.group(7, 4).unwrap(), raw);
-        assert!(r.group(7, 3).is_err() && r.group(7, 5).is_err() && r.group(8, 4).is_err());
-        drop(r);
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

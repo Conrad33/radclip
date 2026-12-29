@@ -314,12 +314,14 @@ mod tests {
 
     /// Previews of a real recording, looked at by hand.
     #[test]
-    #[ignore = "needs a recording and RuneLite's game files"]
+    #[ignore = "needs a recording, and downloads from the archive"]
     fn previews_of_a_recording() {
         let env = std::env::var("RADCLIP_E4D").unwrap();
         let path = env.split(';').next().unwrap();
         // SAFETY: COM for this thread's images.
         let _ = unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED) };
+        // previews only use what's been downloaded
+        crate::e4d::download(path);
         let start = std::time::Instant::now();
         let t = list_thumb(path).unwrap();
         println!("{:?} {:?} in {:?}", t.thumb, t.dur, start.elapsed());

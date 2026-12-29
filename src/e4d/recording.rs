@@ -19,6 +19,8 @@ pub struct Recording {
     pub duration: f64,
     /// which build of the game it's of
     pub revision: i32,
+    /// when it was made, in seconds since 1970
+    pub made: Option<i64>,
     pub sky: Vec<(f64, i32)>,
     pub scenes: Vec<Scene>,
     /// how each player looks, by name

@@ -1,25 +1,28 @@
-//! The game's data from the OpenRS2 Archive, a public collection of it, for what RuneLite's files lack or
-//! for someone without RuneLite.
+//! The game's data from the OpenRS2 Archive, a public collection of it, as it was when a recording was made.
 //!
 //! Only the groups a recording needs are downloaded, only once the person watching has said yes, and
 //! they're kept in the RadPlayer folder. Replies aren't trusted: the archive's own list of tables says
 //! what each table's checksum is, and the table each group's.
 
-use super::bytes::{Bad, Bytes, Res};
-use super::cache::{Check, Groups, INDEX, MAPS, MAX_GROUP, RuneLite, Want, checked, unpack};
-use super::json::{Json, array, text};
+use super::bytes::{Bad, Bytes, Res, check};
+use super::cache::{Check, Groups, INDEX, MAPS, MAX_GROUP, Want, checked, unpack};
+use super::json::{Json, array, text, time};
 use crate::{process, update};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 pub const SITE: &str = "archive.openrs2.org";
 /// How much to keep on disk.
 const KEEP: u64 = 256 << 20;
 /// How long to leave the site alone after it couldn't be reached.
 const REST: Duration = Duration::from_secs(20);
+/// The archive's list of copies of the game's data, as kept on disk.
+const LIST: &str = "copies.json";
+const HOUR: i64 = 3600;
+const DAY: i64 = 24 * HOUR;
 
 /// Whether what a recording needs is there, shared with the app.
 #[derive(Clone, Default, Debug, PartialEq)]
@@ -45,28 +48,18 @@ pub type Shared = Arc<Mutex<Supply>>;
 /// Downloads each address to a file. The files say what worked.
 type Download = Box<dyn Fn(&[(String, PathBuf)]) + Send>;
 
-/// RuneLite's files, and the archive for the rest.
+/// The archive's data for a recording, once it may be downloaded.
 pub struct Files {
-    local: Option<RuneLite>,
     online: Online,
     supply: Shared,
 }
 
 impl Files {
-    pub fn new(revision: i32, supply: Shared) -> Self {
-        // for trying it as someone without RuneLite would have it; tests don't use this PC's or the site
-        let without = cfg!(test) && std::env::var_os("RADCLIP_E4D").is_none() || std::env::var_os("RADPLAYER_NO_RUNELITE").is_some();
-        let local = if without { None } else { RuneLite::folder() };
-        let local = local.and_then(|f| RuneLite::open(&f));
+    /// For a recording of a build of the game, made at a time (in seconds since 1970).
+    pub fn new(revision: i32, made: Option<i64>, supply: Shared) -> Self {
         let offline = supply.lock().unwrap_or_else(std::sync::PoisonError::into_inner).offline;
-        Self {
-            local,
-            online: Online {
-                offline,
-                ..Online::new(crate::settings::dir().join("game"), revision, Box::new(if cfg!(test) { |_: &[_]| () } else { curl }))
-            },
-            supply,
-        }
+        let (folder, download) = place();
+        Self { online: Online { offline, ..Online::new(folder, (revision, made), download) }, supply }
     }
 
     fn supply(&self) -> std::sync::MutexGuard<'_, Supply> {
@@ -74,47 +67,56 @@ impl Files {
     }
 }
 
+/// Where the game's data is kept, and what downloads it.
+#[cfg(not(test))]
+fn place() -> (PathBuf, Download) {
+    (crate::settings::dir().join("game"), Box::new(curl))
+}
+
+/// Tests don't use this PC's files or the network, but those that try a real recording do download.
+#[cfg(test)]
+fn place() -> (PathBuf, Download) {
+    if std::env::var_os("RADCLIP_E4D").is_some() {
+        return tests::place();
+    }
+    (std::env::temp_dir().join(format!("radplayer-no-game-{}", std::process::id())), Box::new(|_| ()))
+}
+
 impl Groups for Files {
     fn fetch(&mut self, wants: &[Want]) -> Vec<Res<Vec<u8>>> {
-        let mut out = match &mut self.local {
-            Some(l) => l.fetch(wants),
-            None => wants.iter().map(|_| Err(Bad("not on this computer"))).collect(),
-        };
-        let rest: Vec<usize> = (0..wants.len()).filter(|i| out[*i].is_err()).collect();
-        self.supply().found |= rest.len() < wants.len();
-        if rest.is_empty() {
-            return out;
-        }
         // maps only add what the recording left out: not worth asking for on their own
         let map = |w: &Want| w.archive == MAPS || w.archive == INDEX && w.group == u32::from(MAPS);
-        self.supply().missing |= rest.iter().any(|i| !map(&wants[*i]));
-        if self.supply().allowed == Some(true) {
-            let wants: Vec<Want> = rest.iter().map(|i| wants[*i]).collect();
-            for (i, got) in rest.into_iter().zip(self.online.fetch(&wants)) {
-                let mut s = self.supply();
-                (s.failed, s.found) = (s.failed || got.is_err(), s.found || got.is_ok());
-                drop(s);
-                out[i] = got;
-            }
+        self.supply().missing |= wants.iter().any(|w| !map(w));
+        if self.supply().allowed != Some(true) {
+            return wants.iter().map(|_| Err(Bad("not on this computer"))).collect();
         }
+        let out = self.online.fetch(wants);
+        let mut s = self.supply();
+        s.failed |= out.iter().any(Res::is_err);
+        s.found |= out.iter().any(Res::is_ok);
+        drop(s);
         out
     }
 }
 
 pub struct Online {
     folder: PathBuf,
-    revision: i32,
+    /// the recording's build of the game, and when it was made
+    of: (i32, Option<i64>),
     download: Download,
     /// the archive's number for the game's data as it was for the recording, with each table's check
     game: Option<(u64, Vec<Check>)>,
     /// downloads in a row that got nothing, and when the last was
     failed: (u32, Option<Instant>),
     offline: bool,
+    /// the time, in seconds since 1970
+    now: i64,
 }
 
 impl Online {
-    fn new(folder: PathBuf, revision: i32, download: Download) -> Self {
-        Self { folder, revision, download, game: None, failed: (0, None), offline: false }
+    fn new(folder: PathBuf, of: (i32, Option<i64>), download: Download) -> Self {
+        let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+        Self { folder, of, download, game: None, failed: (0, None), offline: false, now }
     }
 
     /// Gets files that are on disk already, or downloads them. `good` says whether one is right.
@@ -160,20 +162,7 @@ impl Online {
         if self.game.is_some() {
             return Ok(());
         }
-        // the choice is kept, as the list is long
-        let kept = format!("build-{}.txt", self.revision);
-        let number = |d: &[u8]| std::str::from_utf8(d).ok().and_then(|t| t.trim().parse::<u64>().ok());
-        let known = std::fs::read(self.folder.join(&kept)).ok().and_then(|d| number(&d));
-        let id = if let Some(id) = known {
-            id
-        } else {
-            let list = self.one("/caches.json".into(), "caches.json".into(), Ok)?;
-            let _ = std::fs::remove_file(self.folder.join("caches.json"));
-            let list = serde_json::from_slice(&list).map_err(|_| Bad("the list of game data"))?;
-            let id = choose(&list, self.revision).ok_or(Bad("no game data for the recording"))?;
-            let _ = std::fs::write(self.folder.join(&kept), id.to_string());
-            id
-        };
+        let id = self.copy()?;
         let url = format!("/caches/runescape/{id}/archives/255/groups/255.dat");
         let raw = self.one(url, format!("{id}-tables.dat"), |raw| checked(raw, None))?;
         let tables = unpack(&raw)?;
@@ -182,6 +171,39 @@ impl Online {
         let tables = (0..tables.len() / 8).map(entry).collect::<Res<_>>()?;
         self.game = Some((id, tables));
         Ok(())
+    }
+}
+
+impl Online {
+    /// The archive's number for the copy to use. Its list is kept, as it's long, but the choice isn't: the
+    /// copy a recording needs may only be added later.
+    fn copy(&mut self) -> Res<u64> {
+        let (of, now) = (self.of, self.now);
+        let kept = std::fs::read(self.folder.join(LIST)).ok().and_then(|d| List::kept(&d));
+        let choice = |l: &List| choose(&l.copies, of.0, of.1).map(|c| (c.id, look_again(c, of, l.looked, now)));
+        let known = kept.as_ref().and_then(choice);
+        if let Some((id, false)) = known {
+            return Ok(id);
+        }
+        // without a newer list, the one from before will do
+        self.list().ok().as_ref().and_then(choice).or(known).map(|c| c.0).ok_or(Bad("no game data for the recording"))
+    }
+
+    /// Downloads the list, and keeps what's used of it.
+    fn list(&mut self) -> Res<List> {
+        const NAME: &str = "caches.json";
+        if self.offline {
+            return Err(Bad("couldn't be downloaded"));
+        }
+        // one left behind by a crash is old
+        let _ = std::fs::remove_file(self.folder.join(NAME));
+        let raw = self.one("/caches.json".into(), NAME.into(), Ok);
+        let _ = std::fs::remove_file(self.folder.join(NAME));
+        let all = serde_json::from_slice(&raw?).map_err(|_| Bad("the list of game data"))?;
+        let list = List { looked: self.now, copies: copies(&all) };
+        check(!list.copies.is_empty(), "the list of game data")?;
+        let _ = std::fs::write(self.folder.join(LIST), list.text());
+        Ok(list)
     }
 }
 
@@ -212,9 +234,39 @@ impl Groups for Online {
     }
 }
 
-/// The archive's number for the live game's data for a build: its last, as it changes within one, or else
-/// that of the nearest build.
-fn choose(list: &Json, revision: i32) -> Option<u64> {
+/// A copy of the live game's data in the archive.
+#[derive(Clone, Debug, PartialEq)]
+struct Copy {
+    id: u64,
+    builds: Vec<i64>,
+    /// when it was first there for players, in seconds since 1970
+    at: i64,
+}
+
+/// The copies there were when the archive was last looked at.
+struct List {
+    looked: i64,
+    copies: Vec<Copy>,
+}
+
+impl List {
+    fn text(&self) -> String {
+        let copies: Vec<_> = self.copies.iter().map(|c| serde_json::json!([c.id, c.at, c.builds])).collect();
+        serde_json::json!({"looked": self.looked, "copies": copies}).to_string()
+    }
+
+    fn kept(data: &[u8]) -> Option<Self> {
+        let all: Json = serde_json::from_slice(data).ok()?;
+        let copy = |c: &Json| {
+            let builds = c.get(2)?.as_array()?.iter().filter_map(Json::as_i64).collect();
+            Some(Copy { id: c.get(0)?.as_u64()?, at: c.get(1)?.as_i64()?, builds })
+        };
+        Some(Self { looked: all.get("looked")?.as_i64()?, copies: array(&all, "copies").iter().filter_map(copy).collect() })
+    }
+}
+
+/// The complete copies of the live game in the archive's list whose build and time are known.
+fn copies(list: &Json) -> Vec<Copy> {
     let whole = |c: &&Json| {
         let is = |k, v| text(c, k, "") == v;
         let all = |have, of| c.get(have).is_some_and(|n| n.is_u64() && Some(n) == c.get(of));
@@ -225,12 +277,36 @@ fn choose(list: &Json, revision: i32) -> Option<u64> {
             && all("valid_indexes", "indexes")
             && all("valid_groups", "groups")
     };
-    let far = |c: &Json| {
-        let major = |b: &Json| b.get("major").and_then(Json::as_i64);
-        array(c, "builds").iter().filter_map(major).map(|b| b.abs_diff(i64::from(revision))).min()
+    let copy = |c: &Json| {
+        let builds: Vec<i64> = array(c, "builds").iter().filter_map(|b| b.get("major")?.as_i64()).collect();
+        Some(Copy { id: c.get("id")?.as_u64()?, at: time(c, "timestamp")?, builds }).filter(|c| !c.builds.is_empty())
     };
-    let all = list.as_array()?.iter().filter(whole).filter_map(|c| Some((far(c)?, text(c, "timestamp", ""), c.get("id")?.as_u64()?)));
-    all.min_by(|a, b| a.0.cmp(&b.0).then(b.1.cmp(a.1)).then(b.2.cmp(&a.2))).map(|c| c.2)
+    list.as_array().map_or(&[][..], Vec::as_slice).iter().filter(whole).filter_map(copy).collect()
+}
+
+/// The game's data as it was for a recording: of its build, or the nearest there is, the last copy from
+/// before it was made, as the data changes within a build, or else the first from after.
+fn choose(all: &[Copy], revision: i32, made: Option<i64>) -> Option<&Copy> {
+    // without a build, only the time counts
+    let far = |c: &Copy| c.builds.iter().map(|b| if revision > 0 { b.abs_diff(i64::from(revision)) } else { 0 }).min();
+    let nearest = all.iter().filter_map(far).min()?;
+    let near = || all.iter().filter(|c| far(c) == Some(nearest));
+    let made = made.unwrap_or(i64::MAX);
+    near().filter(|c| c.at <= made).max_by_key(|c| (c.at, c.id)).or_else(|| near().min_by_key(|c| (c.at, c.id)))
+}
+
+/// Whether the archive may have a better copy than `c` by now, for a list that's from `looked`. It gets each
+/// one soon after the game changes, so a list from a day after the recording has the right one if any will.
+/// Until then, and if it doesn't, it's worth looking again, less often the older the recording is.
+fn look_again(c: &Copy, (revision, made): (i32, Option<i64>), looked: i64, now: i64) -> bool {
+    let build = c.builds.contains(&i64::from(revision));
+    if build && made.is_some_and(|m| c.at <= m && looked >= m + DAY) {
+        return false;
+    }
+    let least = if build && made.is_none_or(|m| looked >= m) { DAY } else { HOUR };
+    let wait = made.map_or(DAY, |m| (now - m) / 4).clamp(least, 30 * DAY);
+    // a list from the future means the clock was wrong
+    looked > now || now - looked >= wait
 }
 
 /// Removes the oldest files until what's left is no more than `most`, and any half-downloaded a day ago.
@@ -239,6 +315,10 @@ fn tidy(folder: &Path, most: u64) {
     let mut all: Vec<_> = dir
         .filter_map(|e| {
             let (e, m) = e.ok().and_then(|e| Some((e.path(), e.metadata().ok()?)))?;
+            // the first versions kept their choice of copy, right or wrong
+            if e.file_name().is_some_and(|n| n.to_string_lossy().starts_with("build-")) && e.extension().is_some_and(|x| x == "txt") {
+                let _ = std::fs::remove_file(&e);
+            }
             let ours = e.extension().is_some_and(|x| x == "dat" || x == "part") && m.is_file();
             ours.then(|| (m.modified().ok(), m.len(), e))
         })
@@ -271,17 +351,54 @@ fn curl(all: &[(String, PathBuf)]) {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::super::cache::tests::{archive, plain};
+    use super::super::scene::Stage;
     use super::*;
     use serde_json::json;
     use std::collections::HashMap;
 
-    /// What a recording takes for someone without RuneLite, from the real site into an empty folder.
+    /// Where the tests that try real recordings keep what they download.
+    pub fn place() -> (PathBuf, Download) {
+        (std::env::temp_dir().join("radplayer-test-game"), Box::new(curl))
+    }
+
+    /// The game's real files, for the ignored tests.
+    pub fn real(revision: i32, made: Option<i64>) -> Files {
+        let supply = Arc::new(Mutex::new(Supply { allowed: Some(true), ..Supply::default() }));
+        let (folder, download) = place();
+        Files { online: Online::new(folder, (revision, made), download), supply }
+    }
+
+    /// Waits until everything a recording needs is here.
+    pub fn all_here(stage: &mut Stage) {
+        loop {
+            let (mut at, mut later) = (Some(0.), false);
+            while let Some(t) = at {
+                let l;
+                (at, l) = stage.look_ahead(t);
+                later |= l;
+            }
+            if !later {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// Downloads what a recording needs.
+    pub fn download(path: &str) {
+        use super::super::{assets::Assets, cache::Cache, read};
+        let rec = read::recording(std::fs::File::open(path).unwrap(), || true).unwrap();
+        let assets = Assets::new(Cache::new(real(rec.revision, rec.made)));
+        all_here(&mut Stage::new(Arc::new(rec), assets));
+    }
+
+    /// What a recording takes the first time, from the real site into an empty folder.
     #[test]
     #[ignore = "needs a recording, and downloads from the archive"]
-    fn a_recording_without_runelite() {
-        use super::super::{assets::Assets, cache::Cache, read, scene::Stage};
+    fn a_first_recording() {
+        use super::super::{assets::Assets, cache::Cache, read};
         let env = std::env::var("RADCLIP_E4D").unwrap();
         for path in env.split(';') {
             let rec = read::recording(std::fs::File::open(path).unwrap(), || true).unwrap();
@@ -299,10 +416,10 @@ mod tests {
             };
             let supply = Shared::default();
             supply.lock().unwrap().allowed = Some(true);
-            let online = Online::new(folder.clone(), rec.revision, Box::new(download));
+            let of = (rec.revision, rec.made);
+            let online = Online::new(folder.clone(), of, Box::new(download));
             let t = Instant::now();
-            let assets = Assets::new(Cache::new(Files { local: None, online, supply: supply.clone() }));
-            let mut stage = Stage::new(Arc::new(rec), assets);
+            let mut stage = Stage::new(Arc::new(rec), Assets::new(Cache::new(Files { online, supply: supply.clone() })));
             let show = |what| {
                 let n = *count.lock().unwrap();
                 println!("{what}: {:?}, {} requests in {} batches, {} bytes, {:?}", t.elapsed(), n.0, n.1, n.2, supply.lock().unwrap());
@@ -311,43 +428,84 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(5));
             }
             show("first picture");
-            loop {
-                let (mut at, mut later) = (Some(0.), false);
-                while let Some(t) = at {
-                    let l;
-                    (at, l) = stage.look_ahead(t);
-                    later |= l;
-                }
-                if !later {
-                    break;
-                }
-            }
+            all_here(&mut stage);
             show("all of it");
+            let list = List::kept(&std::fs::read(folder.join(LIST)).unwrap()).unwrap();
+            println!("of {of:?}: {:?}", choose(&list.copies, of.0, of.1));
+            drop(stage);
             std::fs::remove_dir_all(folder).unwrap();
         }
     }
 
     fn listed(id: u64, build: i64, at: &str, whole: bool) -> Json {
         json!({"id": id, "scope": "runescape", "game": "oldschool", "environment": "live", "language": "en",
-            "builds": [{"major": build, "minor": null}], "timestamp": at,
+            "builds": [{"major": build, "minor": null}], "timestamp": format!("{at}T10:30:05.5Z"),
             "valid_indexes": 25, "indexes": 25, "valid_groups": if whole { 9 } else { 8 }, "groups": 9})
     }
 
+    /// Noon of a day.
+    fn noon(day: &str) -> i64 {
+        time(&json!({"at": format!("{day}T12:00:00Z")}), "at").unwrap()
+    }
+
     #[test]
-    fn the_last_data_of_the_nearest_build_is_chosen() {
-        let mut other = listed(9, 243, "2027", true);
+    fn times_are_read() {
+        let of = |s: &str| time(&json!({"at": s}), "at");
+        assert_eq!(of("1970-01-02T00:00:01Z"), Some(86401));
+        assert_eq!(of("2000-02-29T00:00:00.123Z"), Some(951_782_400));
+        assert_eq!(of("2026-12-31T23:59:59Z").map(|t| t + 1), of("2027-01-01T00:00:00Z"));
+        for bad in
+            ["", "Z", "2026-12-31", "2026-12-31T23:59:59", "2026-13-31T23:59:59Z", "2026-12-31T23:59:59+01:00Z", "2026-1é-31T23:59:9Z"]
+        {
+            assert_eq!(of(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn data_from_when_the_recording_was_made_is_chosen() {
+        let mut other = listed(9, 243, "2026-12-05", true);
         other["game"] = json!("runescape");
-        let list = json!([
-            listed(1, 243, "2026-11", true),
-            listed(2, 243, "2026-12", true),
-            listed(3, 243, "2026-13", false),
-            listed(4, 240, "2026-10", true),
+        let mut unknown = listed(8, 243, "2026-12-05", true);
+        unknown["timestamp"] = json!(null);
+        let all = copies(&json!([
+            listed(3, 243, "2026-12-16", true),
+            listed(1, 243, "2026-12-01", true),
+            listed(2, 243, "2026-12-09", true),
+            listed(4, 243, "2026-12-12", false),
+            listed(5, 240, "2026-08-05", true),
+            listed(6, 240, "2026-09-05", true),
             other,
+            unknown,
             {"id": "odd"}
-        ]);
-        assert_eq!([243, 250, 241, 1].map(|r| choose(&list, r)), [Some(2), Some(2), Some(4), Some(4)]);
-        assert_eq!(choose(&json!([]), 243), None);
-        assert_eq!(choose(&json!({}), 243), None);
+        ]));
+        assert_eq!(all.len(), 5);
+        let id = |build, day: &str| choose(&all, build, Some(noon(day))).map(|c| c.id);
+        // the last before it, within the build, and never one with parts missing
+        assert_eq!([id(243, "2026-12-08"), id(243, "2026-12-13"), id(243, "2027-02-01")], [Some(1), Some(2), Some(3)]);
+        assert_eq!(id(243, "2026-11-20"), Some(1), "or else the first after it");
+        assert_eq!([id(244, "2026-12-10"), id(241, "2026-08-20"), id(239, "2026-07-01")], [Some(2), Some(5), Some(5)]);
+        assert_eq!(id(0, "2026-10-01"), Some(6), "only a time");
+        assert_eq!([243, 241, 0].map(|b| choose(&all, b, None).map(|c| c.id)), [Some(3), Some(6), Some(3)], "only a build");
+        assert_eq!(choose(&copies(&json!([])), 243, None), None);
+        assert_eq!(copies(&json!({})), []);
+    }
+
+    #[test]
+    fn a_choice_is_final_only_once_the_right_copy_would_be_there() {
+        let made = noon("2026-12-10");
+        let again = |build, at: &str, looked: i64, now: i64| {
+            look_again(&Copy { id: 1, builds: vec![build], at: noon(at) }, (243, Some(made)), made + looked, made + now)
+        };
+        // the right one, in a list from a day later: never again
+        assert!(!again(243, "2026-12-09", DAY, 900 * DAY));
+        // it could still have changed just before the recording
+        assert!(!again(243, "2026-12-09", HOUR, 20 * HOUR) && again(243, "2026-12-09", HOUR, 26 * HOUR));
+        assert!(again(243, "2026-12-09", -5 * DAY, HOUR), "the list is older than the recording");
+        // another build, or one from later
+        assert!(!again(242, "2026-12-09", HOUR, HOUR + 60) && again(242, "2026-12-09", HOUR, 2 * HOUR));
+        assert!(!again(242, "2026-12-09", 100 * DAY, 120 * DAY) && again(242, "2026-12-09", 100 * DAY, 130 * DAY));
+        assert!(!again(243, "2026-12-11", 8 * DAY, 9 * DAY) && again(243, "2026-12-11", 8 * DAY, 11 * DAY));
+        assert!(again(242, "2026-12-09", 5 * DAY, DAY), "the clock was wrong");
     }
 
     /// A folder for a test, and a site that answers from memory and lists what it's asked for.
@@ -366,7 +524,7 @@ mod tests {
                     }
                 }
             };
-            Online::new(dir.clone(), 243, Box::new(download))
+            Online::new(dir.clone(), (243, None), Box::new(download))
         };
         (folder, asked, make)
     }
@@ -381,7 +539,7 @@ mod tests {
         let tables: Vec<u8> = (0..8).flat_map(|_| [sum(&table).to_be_bytes(), [0, 0, 0, 1]].concat()).collect();
         let check = Check { version: 3, crc: sum(&groups[0].1) };
         let pages = HashMap::from([
-            ("/caches.json".into(), json!([listed(77, 243, "2026", true)]).to_string().into_bytes()),
+            ("/caches.json".into(), json!([listed(77, 243, "2026-12-01", true)]).to_string().into_bytes()),
             ("/caches/runescape/77/archives/255/groups/255.dat".into(), plain(&tables)),
             ("/caches/runescape/77/archives/255/groups/7.dat".into(), table),
             (format!("/caches/runescape/archives/7/groups/5/versions/3/checksums/{}.dat", check.crc as i32), groups[0].1.clone()),
@@ -407,6 +565,49 @@ mod tests {
     }
 
     #[test]
+    fn a_copy_that_only_did_for_now_is_replaced() {
+        // the site before and after it has the recording's build
+        let (mut before, _) = pages();
+        before.insert("/caches.json".into(), json!([listed(76, 242, "2026-12-01", true)]).to_string().into_bytes());
+        let tables = before["/caches/runescape/77/archives/255/groups/255.dat"].clone();
+        before.insert("/caches/runescape/76/archives/255/groups/255.dat".into(), tables);
+        let (mut after, _) = pages();
+        let list = json!([listed(76, 242, "2026-12-01", true), listed(77, 243, "2026-12-09", true)]);
+        after.insert("/caches.json".into(), list.to_string().into_bytes());
+        let (folder, asked, old) = site("replaced", before);
+        // as an earlier version left it
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("build-243.txt"), "76").unwrap();
+        let made = noon("2026-12-10");
+        let used = |o: Online, now: i64| {
+            let mut o = Online { of: (243, Some(made)), now, ..o };
+            let id = o.find().ok().and_then(|()| Some(o.game.as_ref()?.0));
+            let asked = std::mem::take(&mut *asked.lock().unwrap());
+            (id, asked.iter().any(|a| a.ends_with("/caches.json")))
+        };
+        assert_eq!(used(old(), made + 60), (Some(76), true));
+        assert!(!folder.join("build-243.txt").exists());
+        // `site` starts with an empty folder: put back what there was
+        let kept: Vec<_> =
+            std::fs::read_dir(&folder).unwrap().map(|e| e.unwrap().path()).map(|p| (p.clone(), std::fs::read(p).unwrap())).collect();
+        let (_, log, new) = site("replaced", after);
+        std::fs::create_dir_all(&folder).unwrap();
+        for (p, d) in &kept {
+            std::fs::write(p, d).unwrap();
+        }
+        let used_new = |now: i64| {
+            let r = used(new(), now);
+            (r.0, std::mem::take(&mut *log.lock().unwrap()).iter().any(|a| a.ends_with("/caches.json")))
+        };
+        assert_eq!(used_new(made + 120), (Some(76), false), "not on every open");
+        let away = Online { offline: true, ..new() };
+        assert_eq!(used(away, made + 2 * DAY).0, Some(76), "without the site, the one from before");
+        assert_eq!(used_new(made + 2 * DAY), (Some(77), true));
+        assert_eq!(used_new(made + 900 * DAY), (Some(77), false), "for good");
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
     fn a_wrong_reply_is_not_used_or_kept() {
         let (mut pages, check) = pages();
         pages.values_mut().filter(|v| v.ends_with(b"model")).for_each(|v| *v = plain(b"other"));
@@ -425,7 +626,7 @@ mod tests {
         let (pages, _) = pages();
         let (folder, asked, make) = site("offline", pages);
         let supply = Arc::new(Mutex::new(Supply { allowed: Some(true), offline: true, ..Supply::default() }));
-        let files = || Files { local: None, online: Online { offline: true, ..make() }, supply: supply.clone() };
+        let files = || Files { online: Online { offline: true, ..make() }, supply: supply.clone() };
         assert!(files().fetch(&[TABLE])[0].is_err() && !supply.lock().unwrap().found);
         assert!(asked.lock().unwrap().is_empty() && !folder.exists());
         assert!(make().fetch(&[TABLE])[0].is_ok());
@@ -440,7 +641,7 @@ mod tests {
         let (pages, _) = pages();
         let (folder, asked, make) = site("asks", pages);
         let supply = Shared::default();
-        let mut f = Files { local: None, online: make(), supply: supply.clone() };
+        let mut f = Files { online: make(), supply: supply.clone() };
         assert!(f.fetch(&[Want { archive: MAPS, group: 1, check: None }])[0].is_err());
         assert!(!supply.lock().unwrap().missing, "a map alone isn't asked about");
         for allowed in [None, Some(false)] {
@@ -460,13 +661,13 @@ mod tests {
     fn the_oldest_files_go_first() {
         let folder = std::env::temp_dir().join(format!("radplayer-online-tidy-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
-        for (i, name) in ["old.dat", "new.dat", "build-243.txt"].iter().enumerate() {
+        for (i, name) in ["old.dat", "new.dat", LIST].iter().enumerate() {
             let f = std::fs::File::create(folder.join(name)).unwrap();
             f.set_len(100).unwrap();
             f.set_modified(std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(i as u64 * 1000)).unwrap();
         }
         tidy(&folder, 150);
-        let left = ["old.dat", "new.dat", "build-243.txt"].map(|n| folder.join(n).exists());
+        let left = ["old.dat", "new.dat", LIST].map(|n| folder.join(n).exists());
         assert_eq!(left, [false, true, true]);
         std::fs::remove_dir_all(folder).unwrap();
     }

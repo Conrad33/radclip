@@ -952,13 +952,15 @@ mod tests {
 #[cfg(test)]
 mod measure {
     use super::super::bytes::Res;
-    use super::super::cache::{Cache, Groups, RuneLite, Want};
+    use super::super::cache::{Cache, Groups, Want};
+    use super::super::online::Files;
+    use super::super::online::tests::{all_here, real};
     use super::super::read::recording;
     use super::*;
     use std::sync::Mutex;
 
     /// The game's files, writing down what's asked of them.
-    struct Counted(RuneLite, Arc<Mutex<HashMap<(u8, u32), usize>>>);
+    struct Counted(Files, Arc<Mutex<HashMap<(u8, u32), usize>>>);
 
     impl Groups for Counted {
         fn fetch(&mut self, wants: &[Want]) -> Vec<Res<Vec<u8>>> {
@@ -971,19 +973,19 @@ mod measure {
 
     /// How much of the game's data each of `RADCLIP_E4D`'s recordings (separated by ;) needs.
     #[test]
-    #[ignore = "needs recordings and RuneLite's game files"]
+    #[ignore = "needs recordings, and downloads from the archive"]
     fn game_data_needed() {
         let paths = std::env::var("RADCLIP_E4D").expect("RADCLIP_E4D");
         let mut both = HashMap::new();
         for (n, path) in paths.split(';').enumerate() {
             let counts = Arc::new(Mutex::new(HashMap::new()));
-            let source = Counted(RuneLite::open(&RuneLite::folder().unwrap()).unwrap(), counts.clone());
             let start = std::time::Instant::now();
             let rec = Arc::new(recording(std::fs::File::open(path).unwrap(), || true).unwrap());
             let read = start.elapsed();
-            let mut cache = Cache::new(source);
-            cache.wait = super::super::cache::tests::later();
+            let cache = Cache::new(Counted(real(rec.revision, rec.made), counts.clone()));
             let mut stage = Stage::new(rec.clone(), Assets::new(cache));
+            all_here(&mut stage);
+            stage.assets.cache.wait = super::super::cache::tests::later();
             let mut t = 0.;
             let (mut most, mut first) = (0, None);
             while t <= rec.duration {

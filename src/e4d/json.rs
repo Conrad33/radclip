@@ -33,6 +33,26 @@ pub fn text<'a>(row: &'a Json, key: &str, or: &'a str) -> &'a str {
     row.get(key).and_then(Json::as_str).unwrap_or(or)
 }
 
+/// A moment written as the game's recorder and the archive do (2026-01-31T10:20:30.5Z, in UTC), in seconds
+/// since 1970.
+pub fn time(row: &Json, key: &str) -> Option<i64> {
+    let s = row.get(key)?.as_str()?.strip_suffix('Z')?.as_bytes();
+    let marks = [(4, b'-'), (7, b'-'), (10, b'T'), (13, b':'), (16, b':')];
+    let whole = s.len() == 19 || s.get(19) == Some(&b'.');
+    if !whole || marks.iter().any(|(i, c)| s[*i] != *c) {
+        return None;
+    }
+    let part = |from: usize, to: usize, most: i64| {
+        let n = s[from..to].iter().try_fold(0, |n, c| c.is_ascii_digit().then(|| n * 10 + i64::from(c - b'0')))?;
+        (n <= most).then_some(n)
+    };
+    let (year, month, day) = (part(0, 4, 9999)?, part(5, 7, 12)?, part(8, 10, 31)?);
+    // days, counting years from March so that a leap day is a year's last
+    let (y, m) = if month > 2 { (year, month - 3) } else { (year - 1, month + 9) };
+    let days = y * 365 + y.div_euclid(4) - y.div_euclid(100) + y.div_euclid(400) + (m * 153 + 2) / 5 + day - 719_469;
+    Some(days * 86400 + part(11, 13, 23)? * 3600 + part(14, 16, 59)? * 60 + part(17, 19, 60)?)
+}
+
 pub fn array<'a>(row: &'a Json, key: &str) -> &'a [Json] {
     row.get(key).and_then(Json::as_array).map_or(&[], Vec::as_slice)
 }

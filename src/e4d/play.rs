@@ -75,7 +75,7 @@ impl Player {
             let mut s = supply.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             *s = Supply { allowed: s.allowed, offline: s.offline, ..Supply::default() };
         }
-        let cache = Cache::new(Files::new(rec.revision, supply.clone()));
+        let cache = Cache::new(Files::new(rec.revision, rec.made, supply.clone()));
         let mixer = Mixer::new(&rec);
         let stage = Stage::new(Arc::new(rec), Assets::new(cache));
         Ok(Self {
@@ -349,12 +349,13 @@ mod tests {
     /// Plays a real recording as the app does, then makes clips of it: how long things take, and
     /// that ffmpeg reads back as many frames as there should be.
     #[test]
-    #[ignore = "needs a recording, RuneLite's game files and ffmpeg.exe"]
+    #[ignore = "needs a recording and ffmpeg.exe, and downloads from the archive"]
     fn a_real_recording_plays_and_clips() {
         let env = std::env::var("RADCLIP_E4D").unwrap();
         let path = env.split(';').next().unwrap();
         let e = Engine::new(|| {});
         e.set_gpu(Gpu::new().unwrap());
+        e.allow_download(Some(true));
         let t = Instant::now();
         e.open(path, 0.);
         e.play(true, None);
@@ -376,7 +377,7 @@ mod tests {
         println!("{} frames in 4 s", seen.len());
         let tracks = e.media().map_or(0, |m| m.audio_tracks as u32);
         drop(e);
-        let shot = Some(Shot { camera: Camera::default(), recorded: true, show: View::default().show, allowed: None });
+        let shot = Some(Shot { camera: Camera::default(), recorded: true, show: View::default().show, allowed: Some(true) });
         for (format, height, fps, frames) in
             [(Format::H264, None, None, 120), (Format::Av1, Some(720), Some(30.), 60), (Format::Gif, Some(240), Some(15.), 30)]
         {

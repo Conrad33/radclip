@@ -61,8 +61,9 @@ decoded ones.
 
 - What the game does is what counts, not what the plugin's own viewer does. `camera.rs` has the game's
   speeds, limits and distances, by its 20 ms cycles; turning starts from exactly where the recorded camera was.
-- The game's files come through `cache.rs`, on its own thread: from RuneLite's folder, which is only
-  read, and what's missing from archive.openrs2.org (`online.rs`), never before the person says yes.
+- The game's files come through `cache.rs`, on its own thread, from archive.openrs2.org (`online.rs`),
+  never before the person says yes. RuneLite's own copy is never read. `choose` picks the archive's copy
+  for the recording's build and time, and `look_again` says when to ask for a newer list.
   Downloads are checked against the checksums in the game's own tables, and kept in
   `%LOCALAPPDATA%\RadPlayer\game`.
 - All of these files are untrusted: keep the limits on sizes and counts, and return `Bad` for what's wrong.
@@ -73,8 +74,8 @@ decoded ones.
 - `ffmpeg.exe` has no raw video input, so `film.rs` sends a clip's frames as uncompressed H.264 blocks.
 - Never commit recordings, the game's files, or pictures made from them. Tests make their own small
   recordings and never use this PC's files or the network. To try real ones, set `RADCLIP_E4D` to
-  recordings (`;` between them) and run `cargo test -- --ignored e4d::`; one of those downloads from the
-  archive. `RADPLAYER_NO_RUNELITE` makes the app ignore RuneLite's files.
+  recordings (`;` between them) and run `cargo test -- --ignored e4d::`; those download from the
+  archive.
 
 ## Rules
 
