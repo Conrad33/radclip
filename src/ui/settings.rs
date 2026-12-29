@@ -50,7 +50,7 @@ pub fn draw(ui: &mut Ui, app: &mut App) {
                 v.push(("Audio".into(), Row::Go(Page::Audio)));
             }
             if !subs.is_empty() {
-                v.push((format!("Subtitles/CC ({})", subs.len()), Row::Go(Page::Subs)));
+                v.push(("Subtitles/CC".into(), Row::Go(Page::Subs)));
             }
             v.push(("Loop this video".into(), Row::LoopOne));
             v.push(("Always on top".into(), Row::OnTop));

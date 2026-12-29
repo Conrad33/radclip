@@ -231,12 +231,12 @@ fn subtitles_turn_on_from_the_button_and_change_in_the_menu() {
     assert_eq!(h.state().subs.shown, ["First line\nSecond line"]);
     h.get_by_label("Settings").click();
     h.run_steps(2);
-    h.get_by_label("Subtitles/CC (2)").click();
+    h.get_by_label("Subtitles/CC").click();
     h.run_steps(2);
     h.get_by_label("French").click();
     h.run_steps(2);
     assert_eq!((h.state().page, &h.state().subs.shown[..]), (Page::Main, &["Première ligne".to_string()][..]));
-    for name in ["Subtitles/CC (2)", "Options", "Font size", "150%"] {
+    for name in ["Subtitles/CC", "Options", "Font size", "150%"] {
         h.get_by_label(name).click();
         h.run_steps(2);
     }
