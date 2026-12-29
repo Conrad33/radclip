@@ -593,6 +593,26 @@ mod tests {
         println!("everything after {:?}, playing at {:.2}", start.elapsed(), e.now().t);
     }
 
+    /// How many pictures a GIF has, going from block to block.
+    fn gif_frames(gif: &[u8]) -> usize {
+        let colours = |flags: u8| if flags & 0x80 > 0 { 6 << (flags & 7) } else { 0 };
+        let (mut at, mut n) = (13 + colours(gif[10]), 0);
+        while gif[at] != 0x3b {
+            at += if gif[at] == 0x2c {
+                n += 1;
+                11 + colours(gif[at + 9])
+            } else {
+                assert_eq!(gif[at], 0x21, "not a block");
+                2
+            };
+            while gif[at] > 0 {
+                at += 1 + usize::from(gif[at]);
+            }
+            at += 1;
+        }
+        n
+    }
+
     /// Plays a real recording as the app does, then makes clips of it: how long things take, and
     /// that ffmpeg reads back as many frames as there should be.
     #[test]
@@ -646,9 +666,9 @@ mod tests {
             let t = Instant::now();
             let done = ClipState::default().export(&(Arc::new(|_| ()) as crate::clip::OnProgress), o).unwrap();
             let took = t.elapsed();
-            // FFmpeg's libraries here don't read GIFs: each of its pictures starts with its delay
+            // FFmpeg's libraries here don't read GIFs
             let got = if format == Format::Gif {
-                std::fs::read(&done.path).unwrap().windows(3).filter(|w| *w == [0x21, 0xf9, 4]).count()
+                gif_frames(&std::fs::read(&done.path).unwrap())
             } else {
                 crate::frames::frame_times(&done.path).unwrap().len()
             };
