@@ -858,6 +858,16 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
                 let _ = ReleaseCapture();
                 return done;
             }
+            WM_MBUTTONDOWN | WM_MBUTTONDBLCLK => {
+                SetCapture(hwnd);
+                with(|h| h.press(l, egui::PointerButton::Middle, true));
+                return done;
+            }
+            WM_MBUTTONUP => {
+                with(|h| h.press(l, egui::PointerButton::Middle, false));
+                let _ = ReleaseCapture();
+                return done;
+            }
             WM_RBUTTONDOWN | WM_RBUTTONDBLCLK | WM_RBUTTONUP => {
                 with(|h| h.press(l, egui::PointerButton::Secondary, msg != WM_RBUTTONUP));
                 return done;
@@ -908,10 +918,14 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
             WM_ACTIVATE if (w.0 & 0xffff) as u32 != WA_INACTIVE => mark_used(hwnd),
             // another window took the mouse with the button still down (mid-drag): the drag ends
             // there, as if the button came up
-            WM_CAPTURECHANGED if l.0 != hwnd.0 as isize && down_(VK_LBUTTON) => {
+            WM_CAPTURECHANGED if l.0 != hwnd.0 as isize && (down_(VK_LBUTTON) || down_(VK_MBUTTON)) => {
                 with(|h| {
                     if let (Some(u), Some(m)) = (&mut h.ui, h.mouse) {
-                        u.button(m.0, m.1, egui::PointerButton::Primary, false);
+                        for (key, b) in [(VK_LBUTTON, egui::PointerButton::Primary), (VK_MBUTTON, egui::PointerButton::Middle)] {
+                            if down_(key) {
+                                u.button(m.0, m.1, b, false);
+                            }
+                        }
                     }
                     h.app.hold_end();
                     h.app.dirty = true;

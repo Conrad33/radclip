@@ -16,8 +16,9 @@ Quickly clip a video for sharing.
 
 ## RuneLite recordings
 
-Opens the `.e4d` recordings that RuneLite's 3D Recorder plugin makes of Old School RuneScape. Drag to turn
-the camera and use the wheel to zoom. A clip of one is a normal video, from where the camera is.
+Opens the `.e4d` recordings that RuneLite's 3D Recorder plugin makes of Old School RuneScape. Drag with
+the middle mouse button to turn the camera, as in the game, and use the wheel to zoom. A clip of one is a
+normal video, from where the camera is.
 
 Models and textures come from RuneLite's files. Without RuneLite, RadPlayer asks before it downloads the
 ones a recording needs from [archive.openrs2.org](https://archive.openrs2.org).

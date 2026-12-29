@@ -222,7 +222,7 @@ fn volume(ui: &mut Ui, app: &mut App, t: Rect, y: f32, k: f32, silent: bool) {
     let hit = rect(t.min.x - 4.0, y + 8.0, t.width() + 12.0, 32.0);
     let resp = ui.interact(hit, Id::unique("volume"), Sense::CLICK | Sense::DRAG);
     resp.widget_info(|| WidgetInfo::slider(true, app.prefs.volume, "Volume"));
-    if resp.is_pointer_button_down_on() {
+    if resp.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_down()) {
         app.win.drag = Some(Drag::Volume);
     }
     if let Some(q) = resp.interact_pointer_pos().filter(|_| app.win.drag == Some(Drag::Volume)) {

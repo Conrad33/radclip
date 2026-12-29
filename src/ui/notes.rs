@@ -14,14 +14,14 @@ fn all(app: &App) -> Rect {
 }
 
 /// The video itself: a click plays or pauses (or closes the open menu or list), a double click goes
-/// full screen, and a right click opens its menu. In a recording, dragging turns the camera and the wheel
-/// zooms, from where the recorded camera was if that's what is shown.
+/// full screen, and a right click opens its menu. In a recording, dragging with the middle button turns
+/// the camera, as in the game, and the wheel zooms, from where the recorded camera was if that's what is shown.
 pub fn video(ui: &mut Ui, app: &mut App) {
     let recording = app.recording() && app.ready();
     let sense = if recording { Sense::CLICK | Sense::DRAG } else { Sense::CLICK };
     let resp = ui.interact(all(app), Id::unique("video"), sense);
     if recording {
-        let turn = if resp.dragged_by(egui::PointerButton::Primary) { resp.drag_delta() } else { egui::Vec2::ZERO };
+        let turn = if resp.dragged_by(egui::PointerButton::Middle) { resp.drag_delta() } else { egui::Vec2::ZERO };
         let wheel = |e: &egui::Event| if let egui::Event::MouseWheel { delta, .. } = e { delta.y / 3.0 } else { 0.0 };
         let steps: f32 = if resp.hovered() { ui.input(|i| i.events.iter().map(wheel).sum()) } else { 0.0 };
         if (turn != egui::Vec2::ZERO || steps != 0.0) && app.recorded_view() == Some(true) {

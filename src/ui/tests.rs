@@ -540,15 +540,28 @@ fn dragging_and_the_wheel_move_a_recordings_camera() {
     let at = egui::pos2(300.0, 400.0);
     let button = |pos, button, pressed| egui::Event::PointerButton { pos, button, pressed, modifiers: egui::Modifiers::NONE };
     h.event(egui::Event::PointerMoved(at));
-    h.event(button(at, egui::PointerButton::Primary, true));
-    h.run_steps(1);
-    h.event(egui::Event::PointerMoved(at + egui::vec2(60.0, 10.0)));
+    let drag = |h: &mut Harness<'_, App>, with| {
+        let to = at + egui::vec2(60.0, 10.0);
+        h.event(egui::Event::PointerMoved(at));
+        h.event(button(at, with, true));
+        h.run_steps(1);
+        h.event(egui::Event::PointerMoved(to));
+        h.run_steps(2);
+        h.event(button(to, with, false));
+        h.run_steps(2);
+        assert!(!h.state().playing, "a drag isn't a click");
+        h.state().engine.view().camera
+    };
+    // as in an ordinary video, the left button does nothing here
+    assert_eq!(drag(&mut h, egui::PointerButton::Primary), start);
+    // what's seen follows the pointer to the right, and the camera rises as it goes down
+    let turned = drag(&mut h, egui::PointerButton::Middle);
+    assert_eq!((turned.yaw, turned.pitch), ((start.yaw - 180.0).rem_euclid(2048.0), start.pitch + 20.0));
+    // without moving it does nothing
+    h.event(button(at, egui::PointerButton::Middle, true));
+    h.event(button(at, egui::PointerButton::Middle, false));
     h.run_steps(2);
-    h.event(button(at + egui::vec2(60.0, 10.0), egui::PointerButton::Primary, false));
-    h.run_steps(2);
-    let turned = h.state().engine.view().camera;
-    assert!(turned.yaw != start.yaw && turned.pitch > start.pitch);
-    assert!(!h.state().playing, "a drag isn't a click");
+    assert!(h.state().engine.view().camera == turned && !h.state().playing);
     wheel_at(&mut h, at, 3.0);
     assert!(h.state().engine.view().camera.distance < start.distance);
     h.event(button(at, egui::PointerButton::Secondary, true));
