@@ -78,6 +78,8 @@ pub struct ClipOpts {
     pub max_video_kbps: Option<f64>,
     /// AAC bitrate for the (mixed) audio: 128, or 96 when the size limit is tight.
     pub audio_kbps: f64,
+    /// For a recording: its chosen tracks as files, written when the export starts.
+    pub sounds: Vec<String>,
     /// For a recording of a game: how it's looked at. Its frames are drawn at the clip's size and rate.
     pub shot: Option<Shot>,
 }
@@ -282,6 +284,19 @@ impl ClipState {
         done
     }
 
+    /// Opens a recording for a clip, and writes the sound it's to have.
+    fn film(&self, shot: Shot, o: &mut ClipOpts, dur: f64, work: &Path) -> Result<Filmed, String> {
+        let go_on = || !self.cancelled.load(Ordering::SeqCst);
+        let mut film = Filmed::new(&o.path, shot, go_on)?;
+        for i in &o.audio {
+            let file = work.join(format!("sound{i}.wav"));
+            let sound = e4d::wav(&film.sound(o.start, dur, &go_on)?);
+            std::fs::write(&file, sound).map_err(|e| format!("Couldn't write the clip's sound: {e}"))?;
+            o.sounds.push(file.to_string_lossy().into_owned());
+        }
+        Ok(film)
+    }
+
     fn next_try(&self, may_retry: bool) {
         self.bar.lock().unwrap_or_else(std::sync::PoisonError::into_inner).next_try(may_retry);
     }
@@ -297,7 +312,7 @@ impl ClipState {
         }
     }
 
-    pub fn export(&self, app: &OnProgress, o: ClipOpts) -> Result<ClipDone, String> {
+    pub fn export(&self, app: &OnProgress, mut o: ClipOpts) -> Result<ClipDone, String> {
         self.cancelled.store(false, Ordering::SeqCst);
         let dur = o.end - o.start;
         if dur <= 0.05 {
@@ -312,11 +327,12 @@ impl ClipState {
         *self.bar.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Bar::default();
         let ext = if o.format == Format::Gif { "gif" } else { "mp4" };
         let part = work.join(format!("clip.{ext}"));
-        let film = match o.shot {
-            Some(shot) => Some(Mutex::new(Filmed::new(&o.path, shot, || !self.cancelled.load(Ordering::SeqCst)).inspect_err(|_| {
+        let film = match o.shot.map(|shot| self.film(shot, &mut o, dur, &work)).transpose() {
+            Ok(f) => f.map(Mutex::new),
+            Err(e) => {
                 let _ = std::fs::remove_dir_all(&work);
-            })?)),
-            None => None,
+                return Err(e);
+            }
         };
 
         let result = if o.format == Format::Gif {
@@ -491,6 +507,7 @@ fn base_args(o: &ClipOpts, dur: f64) -> Vec<String> {
     if o.shot.is_some() {
         // only the clip's frames are drawn, and they come through the pipe
         a.extend(film_input(o.drawn_fps()));
+        a.extend(o.sounds.iter().flat_map(|s| ["-i".into(), s.clone()]));
         return a;
     }
     // -t before -i limits reading, so nothing past the clip is decoded (the GIF palette pass would otherwise read to the end of the file)
@@ -507,12 +524,14 @@ fn film_input(fps: f64) -> Vec<String> {
 fn input_args(o: &ClipOpts, dur: f64, with_audio: bool) -> Vec<String> {
     let mut a = base_args(o, dur);
     a.extend(sv(&["-map", "0:v:0"]));
+    // a recording's tracks are inputs of their own
+    let track = |k: usize, i: u32| if o.shot.is_some() { format!("{}:a:0", k + 1) } else { format!("0:a:{i}") };
     match (with_audio, o.audio.as_slice()) {
         (false, _) | (_, []) => a.push("-an".into()),
-        (true, [one]) => a.extend(["-map".into(), format!("0:a:{one}")]),
+        (true, [one]) => a.extend(["-map".into(), track(0, *one)]),
         (true, many) => {
-            let ins = many.iter().fold(String::new(), |mut s, i| {
-                let _ = write!(s, "[0:a:{i}]");
+            let ins = many.iter().enumerate().fold(String::new(), |mut s, (k, i)| {
+                let _ = write!(s, "[{}]", track(k, *i));
                 s
             });
             a.extend([
@@ -736,6 +755,7 @@ mod tests {
             src_height: 1080,
             max_video_kbps: None,
             audio_kbps: 128.0,
+            sounds: vec![],
             shot: None,
         }
     }
@@ -792,6 +812,18 @@ mod tests {
     fn input_args_map_one_audio_track() {
         let a = joined(&input_args(&ClipOpts { audio: vec![2], ..opts() }, 20.0, true));
         assert!(a.contains("-map 0:v:0 -map 0:a:2 -vf format=yuv420p"), "{a}");
+    }
+
+    #[test]
+    fn a_recordings_sound_comes_from_files() {
+        let shot = Some(Shot { camera: e4d::Camera::default(), allowed: None });
+        let o = |audio: Vec<u32>| {
+            let sounds = audio.iter().map(|i| format!("sound{i}.wav")).collect();
+            joined(&input_args(&ClipOpts { audio, sounds, shot, ..opts() }, 20.0, true))
+        };
+        assert!(o(vec![1]).contains("-i pipe:0 -i sound1.wav -map 0:v:0 -map 1:a:0"));
+        assert!(o(vec![0, 1]).contains("[1:a:0][2:a:0]amix=inputs=2"));
+        assert!(o(vec![]).contains("-an"));
     }
 
     #[test]
@@ -992,6 +1024,7 @@ mod exports {
             src_height: 360,
             max_video_kbps: Some(400.0),
             audio_kbps: 96.0,
+            sounds: vec![],
             shot: None,
         };
         let last = Arc::new(Mutex::new(0.0f64));

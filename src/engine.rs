@@ -996,6 +996,8 @@ impl Worker {
 /// How long to wait for a recording's things when it opens or seeks, and for each frame after.
 const ARRIVE: Duration = Duration::from_millis(250);
 const ARRIVE_NEXT: Duration = Duration::from_millis(2);
+/// How many seconds of a recording's sound are mixed ahead.
+const SOUND_AHEAD: f64 = 0.5;
 
 impl Worker {
     fn open_recording(&mut self, path: &str, at: f64) -> Result<(), String> {
@@ -1006,7 +1008,7 @@ impl Worker {
             duration: p.duration(),
             size: e4d::SIZE,
             fps: e4d::FPS,
-            audio_tracks: 0,
+            audio_tracks: p.tracks(),
             video_kbps: None,
             first: 0.0,
             on_card: true,
@@ -1024,13 +1026,16 @@ impl Worker {
     }
 
     fn seek_recording(&mut self, goal: Goal) {
-        let Some(p) = &self.recording else { return };
+        let Some(p) = &mut self.recording else { return };
         let i = match goal {
             Goal::At(t) => p.index(t),
             Goal::Before(t) => (p.index(t) - 1).max(0),
         };
-        self.sh.audio.seek(i as f64 / e4d::FPS, 0);
+        let t = i as f64 / e4d::FPS;
+        self.sh.audio.seek(t, p.tracks());
+        p.heard = (t * f64::from(RATE)).round() as i64;
         self.redraw(i, ARRIVE);
+        self.sound_ahead();
         let mut st = self.sh.lock();
         if st.cmd.is_none() {
             st.seeking = false;
@@ -1038,6 +1043,19 @@ impl Worker {
         }
         drop(st);
         (self.sh.wake)();
+    }
+
+    /// Mixes a recording's sound a little ahead of what's heard.
+    fn sound_ahead(&mut self) {
+        let Some(p) = self.recording.as_mut().filter(|p| p.tracks() > 0) else { return };
+        while p.heard < p.heard_end() && self.sh.audio.buffered() < SOUND_AHEAD {
+            let n = (p.heard_end() - p.heard).min(i64::from(RATE) / 10) as usize;
+            let at = p.heard;
+            self.sh.audio.push(0, at, &p.sound(n));
+            if p.heard >= p.heard_end() {
+                self.sh.audio.set_eof();
+            }
+        }
     }
 
     /// Draws frame `i` in place of all there are.
@@ -1066,6 +1084,7 @@ impl Worker {
 
     /// Draws a recording's next frame, or the one on screen again if it should look different.
     fn draw_recording(&mut self) -> bool {
+        self.sound_ahead();
         let Some(p) = &mut self.recording else { return false };
         let view = *self.sh.view.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let (now, running) = self.sh.audio.now();

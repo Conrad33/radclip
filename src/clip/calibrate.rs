@@ -166,6 +166,7 @@ fn calibrate_auto() {
                             src_height: src_h,
                             max_video_kbps: None,
                             audio_kbps: 0.0,
+                            sounds: vec![],
                             shot: None,
                         };
                         // the size whose bitrate is `kbps`, as `start_video_kbps` works it out
@@ -218,6 +219,7 @@ fn gifs(
                 src_height: src_h,
                 max_video_kbps: None,
                 audio_kbps: 0.0,
+                sounds: vec![],
                 shot: None,
             };
             let file = work.join("clip.gif");
@@ -427,6 +429,7 @@ mod tests {
             src_height: 1080,
             max_video_kbps: None,
             audio_kbps: 0.0,
+            sounds: vec![],
             shot: None,
         }
     }

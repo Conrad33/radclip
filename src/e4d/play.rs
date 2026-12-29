@@ -4,10 +4,13 @@ use super::assets::Assets;
 use super::cache::Cache;
 use super::draw::Painter;
 use super::film::Film;
+use super::mix::Mixer;
 use super::online::{Files, Shared};
 use super::read;
 use super::scene::{Camera, Stage};
+use crate::audio::RATE;
 use crate::gpu::{Frame, Gpu, Uploader};
+use crate::stretch::Sample;
 use std::io::Write;
 use std::path::Path;
 use std::sync::Arc;
@@ -49,6 +52,9 @@ pub struct Player {
     /// where looking ahead for what to download is, and whether this time through found something
     ahead: Option<f64>,
     ahead_later: bool,
+    mixer: Mixer,
+    /// the number of the next sample to mix
+    pub heard: i64,
 }
 
 impl Player {
@@ -61,6 +67,7 @@ impl Player {
             (s.missing, s.failed, s.loading) = (false, false, false);
         }
         let cache = Cache::new(Files::new(rec.revision, supply.clone()));
+        let mixer = Mixer::new(&rec);
         let stage = Stage::new(Arc::new(rec), Assets::new(cache));
         Ok(Self {
             stage,
@@ -72,11 +79,32 @@ impl Player {
             arrived: 0,
             ahead: Some(0.),
             ahead_later: false,
+            mixer,
+            heard: 0,
         })
     }
 
     pub fn duration(&self) -> f64 {
         self.stage.rec.duration
+    }
+
+    /// The number of audio tracks: the game's effects, if there are any.
+    pub fn tracks(&self) -> usize {
+        usize::from(!self.stage.rec.sounds.is_empty())
+    }
+
+    /// The number of the sample after the last.
+    pub fn heard_end(&self) -> i64 {
+        (self.duration() * f64::from(RATE)) as i64
+    }
+
+    /// The next `n` samples of the sound. What hasn't arrived isn't waited for.
+    pub fn sound(&mut self, n: usize) -> Vec<Sample> {
+        self.stage.assets.cache.wait = Instant::now();
+        let (out, _) = self.mixer.mix(&mut self.stage.assets, self.heard, n);
+        self.heard += n as i64;
+        self.mixer.ask(&mut self.stage.assets, self.heard);
+        out
     }
 
     /// The number of the frame at a time.
@@ -196,10 +224,22 @@ impl Filmed {
         Ok(())
     }
 
-    /// The picture at a time, as BGRA. Fails if something in it couldn't be had, so a clip is never
-    /// missing something without anyone knowing.
-    pub fn at(&mut self, t: f64, size: (u32, u32), go_on: &dyn Fn() -> bool) -> Result<Vec<u8>, String> {
-        let frame = self.player.whole(&self.up, t.min(self.player.duration()), size, go_on)?;
+    /// The sound of a part of the recording, with everything in it.
+    pub fn sound(&mut self, start: f64, seconds: f64, go_on: &dyn Fn() -> bool) -> Result<Vec<Sample>, String> {
+        let (from, n) = ((start * f64::from(RATE)).round() as i64, (seconds * f64::from(RATE)).round() as usize);
+        while go_on() {
+            let assets = &mut self.player.stage.assets;
+            assets.cache.wait = Instant::now() + Duration::from_millis(200);
+            let (out, later) = self.player.mixer.mix(assets, from, n);
+            if !later {
+                return self.complete().map(|()| out);
+            }
+        }
+        Err("cancelled".into())
+    }
+
+    /// Fails if some of the game's files couldn't be had.
+    fn complete(&self) -> Result<(), String> {
         let s = self.supply.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
         if s.missing && s.allowed != Some(true) {
             return Err("Some of the game's files aren't on this computer. Download them first.".into());
@@ -207,6 +247,14 @@ impl Filmed {
         if s.failed {
             return Err("Some of the game's files couldn't be downloaded. Check the internet connection, then try again.".into());
         }
+        Ok(())
+    }
+
+    /// The picture at a time, as BGRA. Fails if something in it couldn't be had, so a clip is never
+    /// missing something without anyone knowing.
+    pub fn at(&mut self, t: f64, size: (u32, u32), go_on: &dyn Fn() -> bool) -> Result<Vec<u8>, String> {
+        let frame = self.player.whole(&self.up, t.min(self.player.duration()), size, go_on)?;
+        self.complete()?;
         self.up.gpu.read(frame.texture().ok_or("no picture")?, size.0, size.1).map_err(|e| e.to_string())
     }
 }
@@ -258,10 +306,11 @@ mod tests {
                 format,
                 height,
                 fps,
-                audio: vec![],
+                audio: if format == Format::Gif { vec![] } else { vec![0] },
                 src_height: SIZE.1,
                 max_video_kbps: None,
                 audio_kbps: 128.,
+                sounds: vec![],
                 shot,
             };
             let t = Instant::now();
@@ -275,6 +324,10 @@ mod tests {
             };
             println!("{format:?} {height:?}: {} bytes in {took:?}, {got} frames, {}", done.size, done.path);
             assert_eq!(got, frames);
+            if format != Format::Gif {
+                let p = crate::probe::probe(&done.path).unwrap();
+                assert_eq!(p.tracks.iter().filter(|t| t.kind == "Audio").count(), 1);
+            }
         }
     }
 }

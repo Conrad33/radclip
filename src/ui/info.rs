@@ -21,7 +21,8 @@ pub fn draw(ui: &mut Ui, app: &mut App) {
     };
     let p = app.info.probe.clone();
     let v = p.iter().flat_map(|p| &p.tracks).find(|t| t.kind == "Video");
-    let audio: Vec<_> = p.iter().flat_map(|p| &p.tracks).filter(|t| t.kind == "Audio").collect();
+    let drawn = if app.recording() { app.track_info() } else { vec![] };
+    let audio: Vec<_> = p.iter().flat_map(|p| &p.tracks).filter(|t| t.kind == "Audio").chain(&drawn).collect();
     let m = app.media.clone();
     let m = m.as_ref();
     let tiles = li::tiles(&li::Tiles {

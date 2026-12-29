@@ -11,6 +11,7 @@ mod draw;
 mod film;
 mod ground;
 mod json;
+mod mix;
 mod model;
 mod online;
 mod play;
@@ -18,7 +19,10 @@ pub mod read;
 mod recording;
 mod rows;
 mod scene;
+mod synth;
+mod vorbis;
 
+pub use mix::{TRACKS, wav};
 pub use online::{SITE, Shared as SharedSupply, Supply};
 pub use play::{FPS, Filmed, Player, SIZE, Shot, View, is_recording};
 pub use scene::Camera;

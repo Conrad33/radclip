@@ -2,10 +2,12 @@
 
 use super::anim::{Library, Moves};
 use super::bytes::{Bad, Bytes, Res, check};
-use super::cache::{CONFIG, Cache, Got, MODELS, SPRITES, TEXTURES, here};
+use super::cache::{CONFIG, Cache, Got, MODELS, SOUNDS, SPRITES, TEXTURES, here};
 use super::defs::{self, FigureDef, ItemDef, KitDef, ObjectDef, Sequence};
 use super::model::{Lit, Model};
 use super::recording::{Look, Object};
+use super::{synth, vorbis};
+use crate::audio::RATE;
 use std::collections::HashMap;
 use std::hash::Hash;
 use std::sync::Arc;
@@ -128,6 +130,9 @@ pub struct Assets {
     things: Kept<Key, Thing>,
     textures: Kept<i32, Texture>,
     library: Library,
+    /// sound effects, ready to be mixed
+    sounds: Kept<i32, Vec<f32>>,
+    setups: HashMap<Vec<u8>, Arc<vorbis::Setup>>,
 }
 
 macro_rules! definition {
@@ -155,6 +160,8 @@ impl Assets {
             things: Kept::default(),
             textures: Kept::default(),
             library: Library::default(),
+            sounds: Kept::default(),
+            setups: HashMap::new(),
         }
     }
 
@@ -320,6 +327,41 @@ impl Assets {
         self.textures.keep(id, got)
     }
 
+    /// A sound effect. Older ones are a recipe, and newer ones a recording that comes with its tables.
+    pub fn sound(&mut self, id: i32) -> Got<Arc<Vec<f32>>> {
+        if let Some(s) = self.sounds.get(&id) {
+            return s;
+        }
+        let got = u32::try_from(id).map_or(Got::Never, |g| self.cache.group(SOUNDS, g)).then(|g| {
+            let mut numbers: Vec<u32> = g.numbers().collect();
+            numbers.sort_unstable();
+            let files: Vec<&[u8]> = numbers.iter().filter_map(|n| g.file(*n)).collect();
+            // a new one can come with an empty recipe, for older games
+            let recorded = files.iter().find(|f| f.get(6..9) == Some(b"BCV"));
+            Got::from(match (recorded, files.first()) {
+                (Some(f), _) => self.recorded(f),
+                (None, Some(f)) => synth::sound(f).map(|s| resample(synth::RATE, &s)),
+                _ => Err(Bad("no sound")),
+            })
+        });
+        self.sounds.keep(id, got)
+    }
+
+    fn recorded(&mut self, data: &[u8]) -> Res<Vec<f32>> {
+        let mut b = Bytes::new(data);
+        let size = b.i32()? as usize;
+        let tables = b.take(size)?;
+        let setup = if let Some(s) = self.setups.get(tables) {
+            s.clone()
+        } else {
+            let s = Arc::new(vorbis::Setup::read(tables)?);
+            self.setups.insert(tables.to_vec(), s.clone());
+            s
+        };
+        let (rate, s) = vorbis::sound(&setup, b.take(b.left())?)?;
+        Ok(resample(rate, &s))
+    }
+
     /// How a piece of scenery is centred: things on the ground take as many tiles as their size.
     pub fn centre(d: &ObjectDef, o: &Object) -> (f64, f64) {
         let (w, l) = match (o.layer, o.orientation & 1) {
@@ -329,6 +371,17 @@ impl Assets {
         };
         (f64::from(o.x) + f64::from(w) / 2., f64::from(o.y) + f64::from(l) / 2.)
     }
+}
+
+/// A sound at the rate it's played at.
+fn resample(rate: u32, s: &[f32]) -> Vec<f32> {
+    let n = s.len() as u64 * u64::from(RATE) / u64::from(rate);
+    let at = |i: u64| {
+        let x = i as f64 * f64::from(rate) / f64::from(RATE);
+        let (a, b) = (s[x as usize], s.get(x as usize + 1).copied().unwrap_or(0.));
+        a + (b - a) * x.fract() as f32
+    };
+    (0..n).map(at).collect()
 }
 
 fn thing(lit: Lit) -> Thing {

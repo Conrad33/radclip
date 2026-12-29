@@ -22,6 +22,7 @@ const MAX_DROPS: usize = 50_000;
 const MAX_OPEN_DROPS: usize = 256;
 const MAX_SHOTS: usize = 20_000;
 const MAX_SPOTS: usize = 10_000;
+const MAX_SOUNDS: usize = 100_000;
 const MAX_BOATS: usize = 64;
 
 /// Reads a whole recording. `go_on` is asked now and then, and stops it by saying no.
@@ -146,6 +147,11 @@ impl Reader {
             "osrs.object" => {
                 let scope = text(p, "scope", "baseline");
                 array(p, "objects").iter().try_for_each(|o| self.object(t, scope, o))?;
+            }
+            "osrs.sound" => self.sound(t, p),
+            "osrs.audio" => {
+                let n = |k| int(p, k, 0);
+                self.out.volumes.push((t, [n("master")?, n("sounds")?, n("area_sounds")?]));
             }
             "osrs.boat" => self.boat(t, p)?,
             _ => {}
@@ -355,6 +361,21 @@ impl Reader {
             let flight = Some(Flight { to, height: h1, slope, lead });
             self.scene().effects.push(Effect { id, start: t + a, end: t + b, frame: 0, ran: 0., from, height: h0, flight });
         }
+    }
+
+    fn sound(&mut self, t: f64, p: &Json) {
+        let n = |v: Option<&Json>, max| unsigned(v, max);
+        let Some(id) = n(p.get("sound"), 0xffff).filter(|_| self.out.sounds.len() < MAX_SOUNDS) else { return };
+        // counted in 50ths of a second
+        let t = t + f64::from(n(p.get("delay"), 0xffff).unwrap_or(0)) / 50.;
+        let mut from = None;
+        if p.get("at").is_some() || p.get("range").is_some() {
+            let at = array(p, "at");
+            let place = (n(at.first(), 0xffff), n(at.get(1), 0xffff), n(at.get(2), 3), n(p.get("range"), 255));
+            let (Some(x), Some(y), Some(plane), Some(range)) = place else { return };
+            from = Some(From { x, y, plane, range });
+        }
+        self.out.sounds.push(Heard { t, id, from });
     }
 
     fn graphics(&mut self, t: f64, p: &Json) {

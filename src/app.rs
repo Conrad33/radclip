@@ -959,6 +959,10 @@ impl App {
     }
     /// The file's details of each audio track.
     pub fn track_info(&self) -> Vec<TrackInfo> {
+        if self.recording() {
+            let named = |n: &str| TrackInfo { kind: "Audio".into(), name: Some(n.into()), ..TrackInfo::default() };
+            return e4d::TRACKS.iter().take(self.n_tracks()).map(|n| named(n)).collect();
+        }
         let mut v: Vec<TrackInfo> = self.info.probe.iter().flat_map(|p| &p.tracks).filter(|t| t.kind == "Audio").cloned().collect();
         if v.len() != self.n_tracks() {
             v = (0..self.n_tracks()).map(|_| TrackInfo::default()).collect();
@@ -971,7 +975,9 @@ impl App {
     /// The tracks you hear outside the clip panel; also where the clip panel's Auto audio starts.
     pub fn play_tracks(&self) -> Vec<usize> {
         let t = self.track_info();
-        la::play_tracks(self.a_sel.as_deref(), self.a_n, t.len(), &la::default_audio(&t, self.file_name()))
+        // all of a recording's belong together
+        let first = if self.recording() { (0..t.len()).collect() } else { la::default_audio(&t, self.file_name()) };
+        la::play_tracks(self.a_sel.as_deref(), self.a_n, t.len(), &first)
     }
     pub fn track_names(&self) -> Vec<String> {
         let t = self.track_info();

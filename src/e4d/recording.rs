@@ -21,6 +21,25 @@ pub struct Recording {
     pub scenes: Vec<Scene>,
     /// how each player looks, by name
     pub looks: HashMap<String, Vec<(f64, Look)>>,
+    pub sounds: Vec<Heard>,
+    /// the game's volumes: everything, effects, and effects from a place
+    pub volumes: Vec<(f64, [i32; 3])>,
+}
+
+/// A sound effect that was played.
+pub struct Heard {
+    pub t: f64,
+    pub id: i32,
+    pub from: Option<From>,
+}
+
+/// Where a sound comes from, and how many tiles away it's heard.
+#[derive(Clone, Copy)]
+pub struct From {
+    pub x: i32,
+    pub y: i32,
+    pub plane: i32,
+    pub range: i32,
 }
 
 /// What a player wears, or the creature they've become.

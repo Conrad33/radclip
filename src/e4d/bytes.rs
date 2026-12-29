@@ -79,13 +79,19 @@ impl<'a> Bytes<'a> {
         Ok(f32::from_be_bytes(self.array()?))
     }
 
-    fn peek(&self) -> Res<u8> {
+    /// The next byte, still to be read.
+    pub fn peek(&self) -> Res<u8> {
         self.data.get(self.at).copied().ok_or(Bad("past the end"))
     }
 
     /// One byte for -64 to 63, two for -16384 to 16383.
     pub fn smart(&mut self) -> Res<i32> {
         if self.peek()? < 128 { Ok(self.u8()? - 64) } else { Ok(self.u16()? - 49152) }
+    }
+
+    /// One byte for up to 127, two for up to 32767.
+    pub fn unsigned_smart(&mut self) -> Res<i32> {
+        if self.peek()? < 128 { self.u8() } else { Ok(self.u16()? - 32_768) }
     }
 
     /// Two bytes, or four with the top bit set.
