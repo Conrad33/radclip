@@ -524,7 +524,11 @@ impl App {
     }
 
     pub fn say(&mut self, s: impl Into<String>) {
-        self.win.osd = Some((s.into(), Instant::now() + Duration::from_millis(700)));
+        self.say_for(s, Duration::from_millis(700));
+    }
+
+    fn say_for(&mut self, s: impl Into<String>, long: Duration) {
+        self.win.osd = Some((s.into(), Instant::now() + long));
         self.dirty = true;
     }
 
@@ -668,8 +672,12 @@ impl App {
         self.recording() && self.engine.view().loose.is_some()
     }
 
-    /// Goes to the game's own camera, or to one that starts from where it is and can be moved.
+    /// Goes to the game's own camera, or to one that starts from where it is and can be moved, and says so.
     pub fn see_as_recorded(&mut self, yes: bool) {
+        if !yes && self.recording() && self.free_camera() != Some(true) {
+            // longer than others: the eyes are on what moves
+            self.say_for("Free camera enabled", Duration::from_millis(1500));
+        }
         let from = self.engine.orbit().filter(|_| !yes && self.engine.view().recorded);
         self.engine.look(|v| (v.camera, v.recorded, v.loose) = (from.unwrap_or(v.camera), yes, v.loose.filter(|_| !yes)));
         if yes {

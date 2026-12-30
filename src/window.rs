@@ -1689,6 +1689,10 @@ mod tests {
         app.seek_to(1.0);
         app.show(Open::Settings);
         shoot(&mut app, &mut u, "settings-recording", &|a| !a.engine.seeking());
+
+        app.show(Open::None);
+        app.see_as_recorded(false);
+        shoot(&mut app, &mut u, "free-camera", &|a| !a.engine.seeking());
     }
 
     /// The window's state with a file open, on a hidden window. The test's thread has it from then on. Only

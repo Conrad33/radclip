@@ -128,6 +128,12 @@ fn row(ui: &mut Ui, app: &mut App, w: f32, h: f32) {
     let cc = w >= 620.0 && !app.sub_tracks().is_empty();
     let rw = 56.0 + (buttons.len() + usize::from(cc)) as f32 * 40.0 + 8.0;
     let mut x = w - 14.0 - rw;
+    if app.free_camera() == Some(true) {
+        // as far as the left side goes with the volume and frame buttons open, so it stays as it is
+        let time = if small { 88.0 } else { width(ui.ctx(), &wide, bold(14.0)) + 96.0 };
+        let left = 14.0 + 48.0 + 88.0 + if w >= 520.0 { 136.0 } else { 48.0 } + time + 3.0 * gap;
+        exit_free_camera(ui, app, left + 8.0, x - 8.0, y);
+    }
     pill(x, rw);
     let right = rect(x, y, rw, 48.0);
     x += 4.0;
@@ -260,6 +266,39 @@ fn autoplay(ui: &mut Ui, app: &mut App, ab: Rect) {
     tip(&resp, (if app.prefs.auto { "Autoplay is on" } else { "Autoplay is off" }, ""));
     if resp.clicked() {
         app.set_auto(!app.prefs.auto);
+    }
+}
+
+/// The button that goes back to a recording's own camera, or to the player if it has none, at the right of what's free of the row, between
+/// `from` and `to`: only its icon if its name doesn't fit, and above the row if that doesn't either.
+fn exit_free_camera(ui: &mut Ui, app: &mut App, from: f32, to: f32, y: f32) {
+    let name = "Free camera";
+    let tw = width(ui.ctx(), name, bold(13.5));
+    let whole = 12.0 + 24.0 + 8.0 + tw + 8.0 + 14.0 + 14.0;
+    let named = to - from >= whole;
+    let r = if named {
+        rect(to - whole, y, whole, 48.0)
+    } else if to - from >= 48.0 {
+        rect(to - 48.0, y, 48.0, 48.0)
+    } else {
+        // over the time that shows above the seek bar
+        rect(app.win.size.0 - 14.0 - 48.0, y - 114.0, 48.0, 48.0)
+    };
+    let p = ui.painter().clone();
+    glass(&p, r, 24.0, rgba(0x0000004d));
+    let resp = hit(ui, r, "exit free camera", Role::Button, "Exit free camera", None);
+    if resp.hovered() {
+        fill(&p, r.shrink(4.0), 20.0, HOVER);
+    }
+    icons::paint(&p, icons::SET_CAMERA, rect(r.min.x + 12.0, r.min.y + 12.0, 24.0, 24.0), WHITE);
+    if named {
+        left(&p, name, rect(r.min.x + 44.0, r.min.y, tw + 2.0, 48.0), bold(13.5), INK);
+        icons::paint(&p, icons::X, rect(r.max.x - 28.0, r.center().y - 7.0, 14.0, 14.0), SOFT);
+    }
+    focus_ring(&p, &resp);
+    tip(&resp, ("Exit free camera", ""));
+    if resp.clicked() {
+        app.see_as_recorded(true);
     }
 }
 

@@ -20,7 +20,8 @@ Opens the `.e4d` recordings that RuneLite's 3D Recorder plugin makes of Old Scho
 the middle mouse button to turn the camera, as in the game, and use the wheel to zoom, both within the
 game's own limits. W, A, S and D move the camera away from the player, as RuneLite's Detached Camera plugin
 does; then R and F move it up and down, holding Shift slows it, and Page Up and Page Down change its speed.
-A clip of a recording is a normal video, from where the camera is.
+Moving the camera turns the free camera on, and the "Free camera" button that then shows with the controls
+goes back to the recorded one. A clip of a recording is a normal video, from where the camera is.
 
 The world goes on past what the game had loaded, from the game's own maps, as far as RuneLite can show it.
 People and changes to the scenery aren't known there.
@@ -29,7 +30,7 @@ When one is open, RadPlayer downloads the models and textures it and the recordi
 [archive.openrs2.org](https://archive.openrs2.org), as they were when they were recorded, and keeps them for
 the next time. RuneLite isn't needed.
 
-The settings menu has switches for the free camera, the game's interface, mouse clicks and roofs, where a
+The settings menu has switches for the game's interface, mouse clicks and roofs, where a
 recording has them. Stepping goes from one of the game's own frames (one every 20 ms) to the next. The microphone, where it was recorded, is an audio track of its own that a clip can leave out.
 The minimap and the chat's frame are drawn as the game does. Music isn't in recordings, and neither is
 what other players say in the chat. Clicks in the game's windows have a yellow ring, as in Embertide Studio;

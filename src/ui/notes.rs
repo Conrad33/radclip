@@ -102,6 +102,7 @@ fn roamed(ui: &Ui, app: &mut App) {
         Some(at) => at,
         None if held.to != [0; 3] => {
             // from what's on screen
+            app.see_as_recorded(false);
             app.engine.look(|v| (v.camera, v.recorded) = (pose.camera, false));
             pose.at
         }

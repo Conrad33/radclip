@@ -853,14 +853,138 @@ fn a_recording_starts_from_the_games_own_camera() {
     assert!(!v.recorded && v.camera.yaw < 1e-6 && (v.camera.pitch - 200.0).abs() < 1e-6);
     // 1026 of 513 is 2, which the game has at a zoom of 610
     assert!((v.camera.zoom - 635.0).abs() < 1.0, "{}", v.camera.zoom);
-    // that turned the switch on
-    setting(&mut h, "Free camera");
+    // back, and from where the recorded one is again
+    exit_free_camera(&mut h);
     assert_eq!(h.state().free_camera(), Some(false));
-    setting(&mut h, "Free camera");
+    h.state_mut().see_as_recorded(false);
     assert_eq!(h.state().free_camera(), Some(true));
-    // from where the recorded one is again
     let v = h.state().engine.view();
     assert!(v.camera.yaw < 1e-6 && (v.camera.pitch - 200.0).abs() < 1e-6 && (v.camera.zoom - 610.0).abs() < 1.0, "{:?}", v.camera);
+    drop(h);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+fn exit_free_camera(h: &mut Harness<'_, App>) {
+    h.get_by_label("Exit free camera").click();
+    h.run_steps(2);
+}
+
+/// What the message at the top says, which is then taken away.
+fn said(h: &mut Harness<'_, App>) -> Option<String> {
+    h.state_mut().win.osd.take().map(|o| o.0)
+}
+
+/// A recording with the game's own camera, open and paused, seen from that.
+fn recording_with_camera(name: &str) -> (Harness<'static, App>, std::path::PathBuf) {
+    let camera = serde_json::json!({"camera": [3200.5, 3192.5, 900, 0, 200, 1026, 765, 513]});
+    let (mut h, dir) = recording_of(name, &[serde_json::json!({"type": "osrs.camera", "elapsed_s": 0.1, "payload": camera})]);
+    h.state_mut().set_playing(false);
+    until(&mut h, "a frame", |a| a.free_camera() == Some(false) && a.engine.pose().is_some());
+    (h, dir)
+}
+
+#[test]
+fn leaving_the_recorded_camera_says_so_once() {
+    let (mut h, dir) = recording_with_camera("leaving");
+    let at = egui::pos2(300.0, 300.0);
+    let on = Some("Free camera enabled".to_string());
+    assert_eq!(said(&mut h), None);
+    // the wheel, and not again on the next notch
+    wheel_at(&mut h, at, 3.0);
+    assert_eq!(said(&mut h), on);
+    wheel_at(&mut h, at, 3.0);
+    assert_eq!(said(&mut h), None);
+    // going back says nothing
+    exit_free_camera(&mut h);
+    assert_eq!((said(&mut h), h.state().free_camera()), (None, Some(false)));
+    // a key, held and then another
+    h.event(egui::Event::PointerMoved(at));
+    h.key_down(egui::Key::W);
+    h.run_steps(3);
+    assert_eq!(said(&mut h), on);
+    h.run_steps(5);
+    h.key_up(egui::Key::W);
+    h.key_down(egui::Key::D);
+    h.run_steps(5);
+    h.key_up(egui::Key::D);
+    h.run_steps(2);
+    assert_eq!(said(&mut h), None);
+    h.state_mut().see_as_recorded(true);
+    // the middle button
+    let button =
+        |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Middle, pressed, modifiers: egui::Modifiers::NONE };
+    let to = at + egui::vec2(60.0, 10.0);
+    h.event(button(at, true));
+    h.run_steps(1);
+    h.event(egui::Event::PointerMoved(to));
+    h.run_steps(8);
+    assert_eq!(said(&mut h), on);
+    h.event(egui::Event::PointerMoved(at));
+    h.run_steps(8);
+    h.event(button(at, false));
+    h.run_steps(2);
+    assert_eq!(said(&mut h), None);
+    // opening another starts from its own camera, and says nothing
+    let (from, other) = (dir.join("one.e4d"), dir.join("two.e4d"));
+    std::fs::copy(from, &other).unwrap();
+    h.state_mut().open_path(&other.to_string_lossy());
+    until(&mut h, "the other recording", |a| a.ready() && a.starting.is_none() && a.free_camera() == Some(false));
+    assert_eq!(said(&mut h), None);
+    drop(h);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_button_goes_back_to_the_recorded_camera() {
+    let name = "Exit free camera";
+    let (mut h, dir) = recording_with_camera("back");
+    h.run_steps(2);
+    assert!(h.query_by_label(name).is_none());
+    // wide enough for its name, for its icon, and for neither beside the others
+    for (w, named) in [(1024.0, true), (860.0, false), (720.0, false), (640.0, false), (480.0, false)] {
+        h.set_size(egui::vec2(w, 400.0));
+        h.state_mut().see_as_recorded(false);
+        h.run_steps(3);
+        // the volume slider and the frame buttons open where the pointer goes
+        for over in ["Mute", "Next video"] {
+            let at = h.get_by_label(over).rect().center();
+            h.event(egui::Event::PointerMoved(at));
+            h.run_steps(30);
+            h.event(egui::Event::PointerMoved(at + egui::vec2(80.0, 0.0)));
+            h.run_steps(30);
+            let r = h.get_by_label(name).rect();
+            assert_eq!(r.width() > 48.5, named, "{w}: {r:?}");
+            assert!(r.min.x >= 0.0 && r.max.x <= w && r.min.y >= 0.0, "{w}: {r:?}");
+            for other in ["Pause", "Play", "Mute", "Previous video", "Next video", "Previous frame", "Next frame", "Volume", "Seek"]
+                .into_iter()
+                .chain(["Autoplay", "Settings", "Clip", "Video info", "Up next", "Full screen"])
+            {
+                for o in h.query_all_by_label(other) {
+                    assert!(!o.rect().shrink(0.5).intersects(r), "{w}: {other} {:?} {r:?}", o.rect());
+                }
+            }
+        }
+        h.get_by_label(name).click();
+        h.run_steps(2);
+        assert_eq!(h.state().free_camera(), Some(false));
+        assert!(h.query_by_label(name).is_none());
+    }
+    drop(h);
+    std::fs::remove_dir_all(dir).unwrap();
+    // with no camera of the game's, it's there once the camera has left the player, and goes back to them
+    let (mut h, dir) = recording("back-to-player");
+    h.state_mut().set_playing(false);
+    until(&mut h, "a frame", |a| a.engine.pose().is_some());
+    wheel_at(&mut h, egui::pos2(300.0, 300.0), 3.0);
+    assert!(h.query_by_label(name).is_none() && said(&mut h).is_none());
+    h.key_down(egui::Key::W);
+    h.run_steps(5);
+    h.key_up(egui::Key::W);
+    h.run_steps(2);
+    assert_eq!(said(&mut h).as_deref(), Some("Free camera enabled"));
+    assert!(h.state().away());
+    exit_free_camera(&mut h);
+    assert!(!h.state().away() && h.query_by_label(name).is_none() && said(&mut h).is_none());
     drop(h);
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -922,7 +1046,7 @@ fn keys_move_a_recordings_camera_away_from_the_player() {
     h.run_steps(60);
     assert!(!h.state().roam.active() && at(&h)[1] < there[1]);
     // back to what was recorded, and from there again
-    setting(&mut h, "Free camera");
+    exit_free_camera(&mut h);
     assert_eq!((h.state().free_camera(), h.state().engine.view().loose), (Some(false), None));
     drop(h);
     std::fs::remove_dir_all(dir).unwrap();
@@ -1108,8 +1232,6 @@ fn whats_shown_of_a_recording_is_in_the_settings() {
     for key in ["gameInterface", "gameClicks", "gameRoofs"] {
         assert!(!h.state().set.get(key, true));
     }
-    // it has no camera of the game's
-    assert!(h.query_by_label("Free camera").is_none());
     drop(h);
     std::fs::remove_dir_all(dir).unwrap();
     // without any of it, or with an ordinary video, there's nothing to switch
@@ -1117,7 +1239,7 @@ fn whats_shown_of_a_recording_is_in_the_settings() {
     h.state_mut().show(Open::Settings);
     h.run_steps(2);
     h.get_by_label("Always on top");
-    for name in ["Free camera", "Game interface", "Mouse clicks", "Roofs"] {
+    for name in ["Game interface", "Mouse clicks", "Roofs"] {
         assert!(h.query_by_label(name).is_none(), "{name}");
     }
     drop(h);

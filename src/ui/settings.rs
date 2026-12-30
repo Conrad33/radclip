@@ -20,9 +20,7 @@ enum Row {
     SubReset,
     LoopOne,
     OnTop,
-    /// whether a recording is seen from the game's own camera
-    Camera(bool),
-    /// one thing that's shown of it, whether it is, and what to show once it's switched
+    /// one thing that's shown of a recording, whether it is, and what to show once it's switched
     Shown(icons::Icon, bool, Show),
 }
 
@@ -34,7 +32,6 @@ fn icon(row: &Row) -> Option<icons::Icon> {
         Row::Go(Page::Speed) => Some(icons::SET_SPEED),
         Row::LoopOne => Some(icons::SET_LOOP),
         Row::OnTop => Some(icons::SET_PIN),
-        Row::Camera(_) => Some(icons::SET_CAMERA),
         Row::Shown(i, ..) => Some(*i),
         _ => None,
     }
@@ -92,7 +89,6 @@ pub fn draw(ui: &mut Ui, app: &mut App) {
     // what's only for recordings comes after a line
     let general = rows.len();
     if page == Page::Main {
-        rows.extend(app.free_camera().map(|on| ("Free camera".into(), Row::Camera(on))));
         if let Some((show, has)) = app.game_shown() {
             let all = [
                 (has.screen, "Game interface", icons::SET_GAME, show.screen, Show { screen: !show.screen, ..show }),
@@ -197,12 +193,6 @@ pub fn draw(ui: &mut Ui, app: &mut App) {
                         switch(&p, b.max.x - 54.0, b.center().y, if app.prefs.on_top { 1.0 } else { 0.0 });
                         if resp.clicked() {
                             app.set_on_top(!app.prefs.on_top);
-                        }
-                    }
-                    Row::Camera(on) => {
-                        switch(&p, b.max.x - 54.0, b.center().y, if on { 1.0 } else { 0.0 });
-                        if resp.clicked() {
-                            app.see_as_recorded(on);
                         }
                     }
                     Row::Shown(_, on, to) => {
