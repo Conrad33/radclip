@@ -128,9 +128,13 @@ fn roamed(ui: &Ui, app: &mut App) {
         }
         Some(at) => at,
         None if held.to != [0; 3] => {
-            // from what's on screen
+            // from what's on screen: the recorded camera, or else the one that's moved, which may have turned
+            // since that was drawn
+            let recorded = app.free_camera() == Some(false);
             app.see_as_recorded(false);
-            app.engine.look(|v| (v.camera, v.recorded) = (pose.camera, false));
+            if recorded {
+                app.engine.look(|v| v.camera = pose.camera);
+            }
             pose.at
         }
         None => return,

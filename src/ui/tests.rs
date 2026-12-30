@@ -934,6 +934,16 @@ fn leaving_the_recorded_camera_says_so_once() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// Presses W, which only moves what the camera looks at.
+fn leaves_without_turning(h: &mut Harness<'_, App>) {
+    let was = h.state().engine.view().camera;
+    assert!(!h.state().away() && !h.state().turn.active());
+    h.key_down(egui::Key::W);
+    h.run_steps(3);
+    h.key_up(egui::Key::W);
+    assert_eq!((h.state().engine.view().camera, h.state().away()), (was, true));
+}
+
 #[test]
 fn the_arrow_keys_turn_a_recordings_camera() {
     use egui::Key;
@@ -986,6 +996,10 @@ fn the_arrow_keys_turn_a_recordings_camera() {
     assert_eq!(said(&mut h), None);
     // along with the keys that move it
     assert!(turned(&mut h, &[Key::ArrowRight, Key::W])[0] > 10.0 && h.state().away());
+    // leaving the player doesn't turn it back to how it was in the last picture
+    h.state().engine.look(|v| v.loose = None);
+    turned(&mut h, &[Key::ArrowLeft]);
+    leaves_without_turning(&mut h);
     // held to the end of how far it goes
     h.key_down(Key::ArrowUp);
     h.run_steps(300);
@@ -1020,6 +1034,11 @@ fn the_arrow_keys_turn_a_recordings_camera() {
     h.run_steps(30);
     assert!(view(&h).yaw != was.yaw && !h.state().away() && said(&mut h).is_none());
     assert!(h.query_by_label("Exit free camera").is_none());
+    h.key_down(Key::ArrowUp);
+    h.run_steps(3);
+    h.key_up(Key::ArrowUp);
+    h.run_steps(2);
+    leaves_without_turning(&mut h);
     drop(h);
     std::fs::remove_dir_all(dir).unwrap();
 }
