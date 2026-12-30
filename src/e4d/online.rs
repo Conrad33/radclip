@@ -19,6 +19,8 @@ use std::time::{Duration, Instant, SystemTime};
 const SITE: &str = "archive.openrs2.org";
 /// How much to keep on disk.
 const KEEP: u64 = 256 << 20;
+/// How many threads look at downloaded files.
+const HANDS: usize = 8;
 /// How long to leave the site alone after it couldn't be reached.
 const REST: Duration = Duration::from_secs(20);
 /// The archive's list of copies of the game's data, as kept on disk.
@@ -217,8 +219,9 @@ impl Online {
     }
 
     /// Gets files that are on disk already, or downloads them. `good` says whether one is right.
-    fn get(&mut self, all: &[(String, String)], good: impl Fn(usize, Vec<u8>) -> Res<Vec<u8>>) -> Vec<Res<Vec<u8>>> {
-        let path = |name: &str| self.folder.join(name);
+    fn get(&mut self, all: &[(String, String)], good: impl Fn(usize, Vec<u8>) -> Res<Vec<u8>> + Sync) -> Vec<Res<Vec<u8>>> {
+        let folder = self.folder.clone();
+        let path = |name: &str| folder.join(name);
         let read = |i: usize, p: &Path| {
             let meta = std::fs::metadata(p).ok().filter(|m| m.len() <= MAX_GROUP as u64);
             let data = meta.as_ref().and_then(|_| std::fs::read(p).ok());
@@ -244,29 +247,34 @@ impl Online {
                 tidy(&self.folder, self.keep);
             }
         }
-        let part = |i: usize| path(&format!("{}.{}-{}.part", all[i].1, std::process::id(), self.number));
+        let number = self.number;
+        let part = |i: usize| path(&format!("{}.{}-{number}.part", all[i].1, std::process::id()));
         let list: Vec<_> = rest.iter().map(|i| (all[*i].0.clone(), part(*i))).collect();
         // what's on disk already is here
         self.traffic.done.store(all.len() - rest.len(), Ordering::Relaxed);
         self.traffic.busy.store(true, Ordering::Relaxed);
         (self.download)(&list, &self.traffic);
         self.traffic.busy.store(false, Ordering::Relaxed);
-        let mut any = false;
-        for i in rest {
+        let keep = |i: usize| {
             let from = part(i);
-            out[i] = read(i, &from);
-            if out[i].is_ok() {
-                any = true;
-                let _ = std::fs::rename(&from, path(&all[i].1));
-            } else {
-                let _ = std::fs::remove_file(&from);
+            let got = read(i, &from);
+            let _ = if got.is_ok() { std::fs::rename(&from, path(&all[i].1)) } else { std::fs::remove_file(&from) };
+            (i, got)
+        };
+        // a virus scanner looks at each, so several at once are much faster
+        let some = rest.len().div_ceil(HANDS);
+        std::thread::scope(|s| {
+            let hands: Vec<_> = rest.chunks(some).map(|c| s.spawn(|| c.iter().map(|i| keep(*i)).collect::<Vec<_>>())).collect();
+            for (i, got) in hands.into_iter().filter_map(|h| h.join().ok()).flatten() {
+                out[i] = got;
             }
-        }
+        });
+        let any = rest.iter().any(|i| out[*i].is_ok());
         self.failed = if any { (0, None) } else { (self.failed.0 + 1, Some(Instant::now())) };
         out
     }
 
-    fn one(&mut self, url: String, name: String, good: impl Fn(Vec<u8>) -> Res<Vec<u8>>) -> Res<Vec<u8>> {
+    fn one(&mut self, url: String, name: String, good: impl Fn(Vec<u8>) -> Res<Vec<u8>> + Sync) -> Res<Vec<u8>> {
         self.get(&[(url, name)], |_, d| good(d)).pop().unwrap_or(Err(Bad("couldn't be downloaded")))
     }
 

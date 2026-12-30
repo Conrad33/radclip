@@ -244,9 +244,9 @@ macro_rules! here {
 pub(super) use here;
 
 type Key = (u8, u32);
-/// How many groups to ask a source for together: many if they're needed now, as each time waits for the last
-/// of them, and fewer ahead of time, so that what's needed next doesn't wait long.
-const AT_ONCE: usize = 256;
+/// How many groups to ask a source for together: many if they're needed now, as nothing is on its way while
+/// each lot is looked at, and fewer ahead of time, so that what's needed next doesn't wait long.
+const AT_ONCE: usize = 1024;
 const AHEAD_AT_ONCE: usize = 64;
 /// The archives whose tables are always needed, after `CONFIG`'s.
 const ALWAYS: [u8; 5] = [FRAMES, BASES, MODELS, SPRITES, TEXTURES];
