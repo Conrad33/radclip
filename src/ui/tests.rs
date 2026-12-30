@@ -982,14 +982,21 @@ fn real_recordings_step_there_and_back() {
             if from <= done {
                 continue;
             }
-            // what's far away fills in as more of the recording is shown, so this part is shown once before
-            for i in 0..=10 {
-                h.state_mut().seek_to(from + most as f64 * 0.02 * f64::from(i) / 10.0);
+            // what's far away fills in a little at a time, for a while in a debug build
+            for t in [from + most as f64 * 0.02, from] {
+                h.state_mut().seek_to(t);
                 settle(&mut h);
-                std::thread::sleep(Duration::from_millis(50));
+                let (since, mut last, mut changed) = (Instant::now(), picture(&h), Instant::now());
+                while changed.elapsed() < Duration::from_secs(if part == 0 { 5 } else { 1 }) {
+                    assert!(since.elapsed() < Duration::from_mins(1), "what's far away");
+                    std::thread::sleep(Duration::from_millis(100));
+                    h.state_mut().tick();
+                    let now = picture(&h);
+                    if other(&now, &last) > 0 {
+                        (last, changed) = (now, Instant::now());
+                    }
+                }
             }
-            h.state_mut().seek_to(from);
-            settle(&mut h);
             if part > 0 {
                 h.state_mut().step(1);
                 settle(&mut h);
@@ -1207,7 +1214,7 @@ fn a_video_next_to_recordings_downloads_nothing() {
 #[test]
 fn a_long_download_shows_how_far_it_is() {
     let (mut h, dir) = recording("downloading");
-    until(&mut h, "the failure", |a| a.engine.supply().failed);
+    until(&mut h, "the failure", |a| a.ready() && !a.engine.seeking() && a.engine.supply().failed && !a.engine.supply().loading);
     h.state_mut().set_playing(false);
     h.state().engine.set_supply(|s| s.bar = true);
     h.run_steps(2);

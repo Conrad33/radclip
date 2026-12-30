@@ -20,6 +20,7 @@ mod maps;
 mod minimap;
 mod mix;
 mod model;
+mod needs;
 pub mod online;
 mod play;
 pub mod read;
@@ -32,6 +33,7 @@ mod sky;
 mod synth;
 mod voice;
 mod vorbis;
+mod web;
 
 pub use camera::{Camera, Held, Roam, Turn};
 pub use mix::{TRACKS, wav};

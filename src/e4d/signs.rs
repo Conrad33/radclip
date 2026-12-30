@@ -96,7 +96,7 @@ fn centred(f: &Arc<Font>, text: &str, x: i32, y: i32, colour: i32) -> Vec<Piece>
     out
 }
 
-fn hit(assets: &mut Assets, h: &Hit) -> Got<Vec<Piece>> {
+pub fn hit(assets: &mut Assets, h: &Hit) -> Got<Vec<Piece>> {
     // older recordings don't say the kind: blue for nothing, or else red
     let id = if h.kind >= 0 { h.kind } else { [28, 26][usize::from(h.amount == 0)] };
     let mut kind = here!(assets.hitsplat(id));
@@ -119,7 +119,7 @@ fn hit(assets: &mut Assets, h: &Hit) -> Got<Vec<Piece>> {
 }
 
 /// A health bar whose bottom is at 0, and its height.
-fn health(assets: &mut Assets, left: i32, whole: i32) -> Got<(Vec<Piece>, i32)> {
+pub fn health(assets: &mut Assets, left: i32, whole: i32) -> Got<(Vec<Piece>, i32)> {
     let id = BARS.iter().find(|b| b.0 == whole).map_or(0, |b| b.1);
     let bar = here!(assets.bar(id));
     let (front, back) = (here!(assets.sprites(bar.front)), here!(assets.sprites(bar.back)));

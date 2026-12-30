@@ -12,7 +12,7 @@ use super::json::{Json, array, flag, text, unsigned};
 use super::layout::moved;
 use super::recording::last_by;
 use super::signs::BOLD_FONT;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 const MAX_ROWS: usize = 25_000;
@@ -293,6 +293,19 @@ struct Window {
     parts: BTreeMap<i32, Track<Option<Part>>>,
 }
 
+/// What all of the interface is drawn with.
+#[derive(Default)]
+pub struct Uses {
+    pub sprites: HashSet<i32>,
+    pub fonts: HashSet<i32>,
+    /// items and how many
+    pub items: HashSet<(i32, i32)>,
+    /// windows whose parts can move in a picture of another shape
+    pub windows: HashSet<i32>,
+    pub map: bool,
+    pub compass: bool,
+}
+
 type Slots = Vec<(i32, i32)>;
 
 /// A line of the chat: whose it is, if the game puts that before it, and what it says.
@@ -521,6 +534,56 @@ impl Screen {
 
     pub fn canvas(&self, t: f64) -> Canvas {
         now(&self.canvases, t).copied().unwrap_or(self.usual())
+    }
+
+    /// Whether the minimap is ever shown.
+    pub fn has_map(&self) -> bool {
+        self.shown().any(|(_, p)| p.hole() == Some(false))
+    }
+
+    /// Everything that's shown at some time, and the windows it's in.
+    fn shown(&self) -> impl Iterator<Item = (i32, &Part)> {
+        let open = self.windows.values().flatten().filter_map(|w| w.1.as_ref());
+        open.flat_map(|w| w.parts.values().flatten().filter_map(|p| Some((w.number, p.1.as_ref()?)))).filter(|(_, p)| !p.hidden)
+    }
+
+    /// What's needed to draw it, at any time.
+    pub fn uses(&self) -> Uses {
+        let mut u = Uses::default();
+        if !self.clicks.is_empty() {
+            u.sprites.insert(CROSSES);
+        }
+        for (window, p) in self.shown().filter(|_| self.windowed) {
+            if !p.made {
+                u.windows.insert(window);
+            }
+            match p.hole() {
+                Some(true) => u.compass = true,
+                Some(false) => u.map = true,
+                None if !p.shows() => continue,
+                None => {}
+            }
+            match p.kind {
+                RECTANGLE | LINE => {}
+                TEXT | TOOLTIP => _ = u.fonts.insert(p.font),
+                _ if p.item[0] >= 0 => _ = u.items.insert((p.item[0], p.item[1].max(1))),
+                _ => _ = u.sprites.insert(p.sprite),
+            }
+        }
+        if !self.windowed {
+            let slots = self.inventory.iter().chain(&self.equipment).flat_map(|s| &s.1);
+            u.items.extend(slots.filter(|s| s.0 >= 0).map(|s| (s.0, s.1.max(1))));
+            u.fonts.extend((!self.inventory.is_empty() || !self.equipment.is_empty()).then_some(BOLD_FONT));
+        }
+        if !u.items.is_empty() {
+            u.fonts.insert(SMALL_FONT);
+        }
+        let chat = if self.windowed { self.chat_in.iter().any(|c| c.1.is_some()) } else { !self.chat.is_empty() };
+        if chat {
+            u.sprites.extend([CHAT_BACK, CHAT_BAR.0, CHAT_TAB.0, CHAT_REPORT.0]);
+            u.fonts.extend([SMALL_FONT, CHAT_FONT]);
+        }
+        u
     }
 
     /// Which of its states it's in at a time.

@@ -38,7 +38,7 @@ const SQUARE: i32 = 8;
 const SQUARES: i32 = 6;
 /// Tiles along a side of what the game has loaded, and how many past that the maps give: as many as
 /// RuneLite can.
-const LOADED: i32 = 104;
+pub const LOADED: i32 = 104;
 const PAST: i32 = 40;
 /// How long a picture can take to make things that are far away, so playing goes on meanwhile.
 const SLICE: Duration = Duration::from_millis(4);
@@ -54,9 +54,9 @@ const SPARE: usize = 1 << 18;
 const LATELY: u64 = 60;
 /// The game's sprites on the minimap: the compass, dots (for items, creatures and players, in that order),
 /// and what stands for scenery.
-const COMPASS: i32 = 169;
-const DOTS: i32 = 300;
-const SCENES: i32 = 317;
+pub const COMPASS: i32 = 169;
+pub const DOTS: i32 = 300;
+pub const SCENES: i32 = 317;
 /// How far from the middle of the minimap its edge can be, in dots.
 const MAP_EDGE: f64 = 108.;
 /// On top of others by this much, for faces in the same place.
@@ -402,11 +402,8 @@ impl<'a> Moment<'a> {
         let scene = rec.scenes.get(scene)?;
         let t = t.max(scene.opening());
         let centre = scene.centre(t)?;
-        let (at, base) = ([centre.x, centre.y].map(|v| v.floor() as i32), scene.terrain.base);
-        let known = (0..LOADED).contains(&(at[0] - base.0)) && (0..LOADED).contains(&(at[1] - base.1));
-        let around = |v: i32| (v - LOADED / 2).div_euclid(SQUARE) * SQUARE;
-        let past = if known && !scene.terrain.instance && base.0 % SQUARE == 0 && base.1 % SQUARE == 0 { past } else { 0 };
-        let base = if known { base.into() } else { at.map(around) };
+        let (base, known) = loaded(&scene.terrain, [centre.x, centre.y]);
+        let past = if known && !scene.terrain.instance && base[0] % SQUARE == 0 && base[1] % SQUARE == 0 { past } else { 0 };
         Some(Self { terrain: &scene.terrain, t, middle: [centre.x, centre.y], base, past, centre, scene, boats: vec![] })
     }
 
@@ -1024,8 +1021,7 @@ impl Stage {
             let (mut weapon, mut shield) = (-1, -1);
             if let Some((id, _)) = action {
                 let d = here!(self.assets.sequence(id));
-                let held = |v: i32| if v >= 512 { v - 512 + 2048 } else { v };
-                (weapon, shield) = (held(d.weapon), held(d.shield));
+                (weapon, shield) = holding(&d);
             }
             Key::Player(look.clone(), weapon, shield)
         };
@@ -1722,6 +1718,20 @@ fn square(scene: &Scene, o: &Object) -> (i32, i32, i32) {
 /// Scenery the game keeps on the top plane while it's really below a bridge.
 fn under_bridge(scene: &Scene, o: &Object) -> bool {
     o.plane == 3 && scene.terrain.is_bridge(o.x, o.y)
+}
+
+/// The south-west tile of what the game had loaded, and whether that's recorded: if not, it's as much around
+/// the player.
+pub fn loaded(terrain: &Terrain, player: [f64; 2]) -> ([i32; 2], bool) {
+    let (at, base) = (player.map(|v| v.floor() as i32), <[i32; 2]>::from(terrain.base));
+    let known = [0, 1].iter().all(|i| (0..LOADED).contains(&(at[*i] - base[*i])));
+    (if known { base } else { at.map(|v| (v - LOADED / 2).div_euclid(SQUARE) * SQUARE) }, known)
+}
+
+/// What an animation puts in someone's hands in place of their weapon and shield, or -1.
+pub fn holding(s: &Sequence) -> (i32, i32) {
+    let held = |v: i32| if v >= 512 { v - 512 + 2048 } else { v };
+    (held(s.weapon), held(s.shield))
 }
 
 fn new_mesh(still: bool) -> Mesh {

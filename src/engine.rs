@@ -1329,7 +1329,7 @@ impl Worker {
 }
 
 impl Worker {
-    /// Something to show isn't here yet. False, as there's nothing to do until it is.
+    /// Something to show isn't here yet. False if there's nothing to do until it is.
     fn waiting(&mut self) -> bool {
         let bar = |s: &Mutex<Supply>| {
             let s = s.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -1342,7 +1342,7 @@ impl Worker {
         if bar(&self.sh.supply) != had {
             (self.sh.wake)();
         }
-        false
+        self.recording.as_ref().is_some_and(|p| !p.stuck())
     }
 
     /// Puts an audio file's still on the graphics device again.

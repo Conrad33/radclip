@@ -71,7 +71,8 @@ decoded ones.
   recording's build (`Map::fits`), not in instances. What was recorded always counts over the maps.
 - A model as it stands in one frame of an animation is kept for a while (`Stage::meshes`), up to `KEEP`
   corners. That is most of the memory a recording takes.
-- The game's files come through `cache.rs`, on its own thread, from archive.openrs2.org (`online.rs`),
+- The game's files come through `cache.rs`, on its own thread, from archive.openrs2.org (`online.rs`), with
+  Windows' own HTTP client (`web.rs`: one session while a recording is open, HTTPS only, nothing about the user),
   without asking, but only while a recording is open: never at startup or for other videos. RuneLite's own
   copy is never read. `choose` picks the archive's copy for the recording's build and time, and `look_again`
   says when to ask for a newer list. Downloads are checked against the checksums in the game's own tables,
@@ -79,6 +80,11 @@ decoded ones.
 - All of these files are untrusted: keep the limits on sizes and counts, and return `Bad` for what's wrong.
 - Drawing never waits long for a file: what isn't here is left out and drawn once it is. A clip waits for
   everything, or fails and says why.
+- Nothing the recording needs is downloaded while it plays: `needs.rs` lists all of it from the `Recording`, and
+  `Player::prepared` gives no frame until it's here or can't be had. What's drawn in a new way has to be listed
+  there too: `drawing_a_recording_asks_for_nothing_it_wasnt_found_to_need` compares the two, and
+  `real_recordings_ask_for_nothing_more` does for real recordings. Only the world past what was recorded can come
+  later. `Ready` notes that a recording had everything, and it isn't gone through again for a week.
 - A scene is only shown whole: `Player::draw` gives no frame until everything in it that was recorded is here. Meanwhile the
   last picture stays, then it's black with a bar (`Player::wait`), and the clock is held. What's needed now
   is fetched before what's asked for ahead of time (`Cache::ahead`). Only with the camera away from the
