@@ -14,10 +14,10 @@ fn all(app: &App) -> Rect {
     rect(0.0, 0.0, app.win.size.0, app.win.size.1)
 }
 
-/// The video itself: a click plays or pauses (or closes the open menu or list), a double click goes
-/// full screen, and a right click opens its menu. In a recording, dragging with the middle button turns
-/// the camera, as in the game, and the wheel zooms, from where the recorded camera was if that's what is
-/// shown. W, A, S and D move what it looks at away from the player.
+/// The video itself: a click plays or pauses (or only closes the open menu, panel or list), a double
+/// click goes full screen, and a right click opens its menu. In a recording, dragging with the middle button
+/// turns the camera, as in the game, and the wheel zooms, from where the recorded camera was if that's what
+/// is shown. W, A, S and D move what it looks at away from the player.
 pub fn video(ui: &mut Ui, app: &mut App) {
     let recording = app.recording() && app.ready();
     let sense = if recording { Sense::CLICK | Sense::DRAG } else { Sense::CLICK };
@@ -35,7 +35,10 @@ pub fn video(ui: &mut Ui, app: &mut App) {
             v.camera.zoom(f64::from(steps));
         });
     }
-    if resp.double_clicked() && app.list.idx.is_some() {
+    if resp.clicked() && egui::Popup::is_any_open(ui.ctx()) {
+        // egui closes the menu on this click, later in the frame
+        app.idle_kick();
+    } else if resp.double_clicked() && app.list.idx.is_some() {
         app.fullscreen(!app.win.full);
     } else if resp.clicked() {
         match app.open {

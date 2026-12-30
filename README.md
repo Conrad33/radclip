@@ -22,6 +22,9 @@ game's own limits. W, A, S and D move the camera away from the player, as RuneLi
 does; then R and F move it up and down, holding Shift slows it, and Page Up and Page Down change its speed.
 A clip of a recording is a normal video, from where the camera is.
 
+The world goes on past what the game had loaded, from the game's own maps, as far as RuneLite can show it.
+People and changes to the scenery aren't known there.
+
 When one is open, RadPlayer downloads the models and textures it and the recordings next to it need from
 [archive.openrs2.org](https://archive.openrs2.org), as they were when they were recorded, and keeps them for
 the next time. RuneLite isn't needed.

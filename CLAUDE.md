@@ -63,7 +63,13 @@ decoded ones.
 - What the game does is what counts, not what the plugin's own viewer does. `camera.rs` has the game's
   speeds, limits and distances, by its 20 ms cycles; turning starts from exactly where the recorded camera was.
   The free camera is the game's Oculus orb as RuneLite's Detached Camera plugin sets it: `View::loose` is the
-  point it turns around instead of the player, moved by `Roam`, and what's drawn is what's around that.
+  point it turns around instead of the player, moved by `Roam`.
+- What's drawn is all the game had loaded and `PAST` tiles around it, the most RuneLite can show, wherever the
+  camera is. `beyond.rs` makes the ground there from the game's own maps, a little in each frame
+  (`Stage::late`), and the first picture doesn't wait for it; a clip does. Only where the maps are of the
+  recording's build (`Map::fits`), not in instances. What was recorded always counts over the maps.
+- A model as it stands in one frame of an animation is kept for a while (`Stage::meshes`), up to `KEEP`
+  corners. That is most of the memory a recording takes.
 - The game's files come through `cache.rs`, on its own thread, from archive.openrs2.org (`online.rs`),
   without asking, but only while a recording is open: never at startup or for other videos. RuneLite's own
   copy is never read. `choose` picks the archive's copy for the recording's build and time, and `look_again`
@@ -72,7 +78,7 @@ decoded ones.
 - All of these files are untrusted: keep the limits on sizes and counts, and return `Bad` for what's wrong.
 - Drawing never waits long for a file: what isn't here is left out and drawn once it is. A clip waits for
   everything, or fails and says why.
-- A scene is only shown whole: `Player::draw` gives no frame until everything in it is here. Meanwhile the
+- A scene is only shown whole: `Player::draw` gives no frame until everything in it that was recorded is here. Meanwhile the
   last picture stays, then it's black with a bar (`Player::wait`), and the clock is held. What's needed now
   is fetched before what's asked for ahead of time (`Cache::ahead`). Only with the camera away from the
   player is it shown without what's still missing, and drawn again as that comes.

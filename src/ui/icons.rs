@@ -77,6 +77,25 @@ pub const SET_ROOF: Icon = line("M2.8 12 12 4l9.2 8M5.6 9.8v9.7h12.8V9.8", 1.7);
 pub const PIN: Icon = fill(
     "M16 9V4h1c.55 0 1-.45 1-1s-.45-1-1-1H7c-.55 0-1 .45-1 1s.45 1 1 1h1v5c0 1.66-1.34 3-3 3v2h5.97v7l1 1 1-1v-7H19v-2c-1.66 0-3-1.34-3-3z",
 );
+// the right-click menus' own, outlined like the settings menu's
+pub const MENU_PLAY: Icon = line("M8 5.2v13.6L18.8 12z", 1.7);
+pub const MENU_IMAGE: Icon = line(
+    "M5.5 4h13A1.5 1.5 0 0 1 20 5.5v13A1.5 1.5 0 0 1 18.5 20h-13A1.5 1.5 0 0 1 4 18.5v-13A1.5 1.5 0 0 1 5.5 4zM4.5 17 9 12l3.5 3.8L15 13l4.5 4.5M15 7.6a1 1 0 1 0 0 2 1 1 0 0 0 0-2z",
+    1.7,
+);
+pub const MENU_SAVE: Icon = line("M12 4v11M7.5 10.8 12 15.3 16.5 10.8M4.5 19.5h15", 1.7);
+pub const MENU_FOLDER: Icon = line("M4 18V6a1 1 0 0 1 1-1h4.5l2 2.5H19a1 1 0 0 1 1 1V18a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1z", 1.7);
+pub const MENU_FILE: Icon = line("M13.5 3.5H7a1 1 0 0 0-1 1v15a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1V8zM13.5 3.5V8H18", 1.7);
+pub const MENU_COPY: Icon =
+    line("M9 8.5h9.5a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H9a1 1 0 0 1-1-1v-10a1 1 0 0 1 1-1zM4.5 15.5v-11a1 1 0 0 1 1-1h9.5", 1.7);
+pub const MENU_LINK: Icon = line("M10 7.5H7.5a4.5 4.5 0 0 0 0 9H10M14 7.5h2.5a4.5 4.5 0 0 1 0 9H14M8.5 12h7", 1.7);
+pub const MENU_WINDOW: Icon = line("M11 4.5H5.5a1 1 0 0 0-1 1v13a1 1 0 0 0 1 1h13a1 1 0 0 0 1-1V13M14.5 4.5h5v5M19.5 4.5 11 13", 1.7);
+pub const MENU_CUT: Icon = line(
+    "M6.5 4.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5zM6.5 14.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5zM8.6 8.4 19.5 18M8.6 15.6 19.5 6",
+    1.7,
+);
+pub const MENU_PASTE: Icon = line("M9 5H6.5a1 1 0 0 0-1 1v13.5a1 1 0 0 0 1 1h11a1 1 0 0 0 1-1V6a1 1 0 0 0-1-1H15M9.5 3.5h5v3h-5z", 1.7);
+pub const MENU_SELECT: Icon = line("M4.5 7V4.5H7M17 4.5h2.5V7M19.5 17v2.5H17M7 19.5H4.5V17M8.5 8.5h7v7h-7z", 1.7);
 pub const CHECK: Icon = fill("M9 16.17 4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z");
 pub const FOLDER: Icon = fill("M10 4H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2h-8l-2-2z");
 pub const LEFT: Icon = fill("M15.4 7.4 14 6l-6 6 6 6 1.4-1.4L10.8 12z");
@@ -158,9 +177,53 @@ mod tests {
     #[test]
     fn every_icon_draws_something() {
         for i in [
-            PLAY, PAUSE, PREV, NEXT, BACK1, FWD1, VOL, MUTED, FULL, UNFULL, LIST, INFO, X, SEARCH, SORT, CUT, GEAR, CC, CHECK, FOLDER,
-            LEFT, RIGHT, LOOP, SHUFFLE, TICK, LOGO, LOGO_PLAY, SET_AUDIO, SET_CC, SET_SPEED, SET_LOOP, SET_PIN, SET_CAMERA, SET_GAME,
-            SET_MOUSE, SET_ROOF,
+            PLAY,
+            PAUSE,
+            PREV,
+            NEXT,
+            BACK1,
+            FWD1,
+            VOL,
+            MUTED,
+            FULL,
+            UNFULL,
+            LIST,
+            INFO,
+            X,
+            SEARCH,
+            SORT,
+            CUT,
+            GEAR,
+            CC,
+            CHECK,
+            FOLDER,
+            LEFT,
+            RIGHT,
+            LOOP,
+            SHUFFLE,
+            TICK,
+            LOGO,
+            LOGO_PLAY,
+            SET_AUDIO,
+            SET_CC,
+            SET_SPEED,
+            SET_LOOP,
+            SET_PIN,
+            SET_CAMERA,
+            SET_GAME,
+            SET_MOUSE,
+            SET_ROOF,
+            MENU_PLAY,
+            MENU_IMAGE,
+            MENU_SAVE,
+            MENU_FOLDER,
+            MENU_FILE,
+            MENU_COPY,
+            MENU_LINK,
+            MENU_WINDOW,
+            MENU_CUT,
+            MENU_PASTE,
+            MENU_SELECT,
         ] {
             let img = draw(i, 24);
             assert!(img.as_raw().chunks(4).any(|p| p[3] > 0), "{} drew nothing", i.path);

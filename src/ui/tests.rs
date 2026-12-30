@@ -185,6 +185,30 @@ fn new_window_from_the_menu_and_up_next() {
 }
 
 #[test]
+fn a_click_outside_the_right_click_menu_only_closes_it() {
+    let mut h = opened("alpha.mp4");
+    let click = |h: &mut Harness<'_, App>, x, y, button| {
+        let pos = egui::pos2(x, y);
+        h.event(egui::Event::PointerMoved(pos));
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton { pos, button, pressed, modifiers: egui::Modifiers::NONE });
+        }
+        h.run_steps(2);
+    };
+    for playing in [true, false] {
+        assert_eq!(h.state().playing, playing);
+        click(&mut h, 512.0, 250.0, egui::PointerButton::Secondary);
+        h.get_by_label("New window");
+        click(&mut h, 200.0, 150.0, egui::PointerButton::Primary);
+        assert!(h.query_by_label("New window").is_none());
+        assert_eq!(h.state().playing, playing);
+        // with the menu closed, a click plays or pauses again (elsewhere, so it isn't a double click)
+        click(&mut h, 300.0, 200.0, egui::PointerButton::Primary);
+        assert_eq!(h.state().playing, !playing);
+    }
+}
+
+#[test]
 fn search_narrows_up_next_and_enter_plays_the_first() {
     let mut h = opened("alpha.mp4");
     until(&mut h, "the folder", |a| a.list.files.len() > 1);

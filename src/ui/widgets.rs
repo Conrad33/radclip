@@ -30,16 +30,23 @@ pub fn shadow(p: &Painter, r: Rect, rad: f32) {
 
 /// A frosted panel: the blurred video under a tint, with a faint edge.
 pub fn glass(p: &Painter, r: Rect, rad: f32, tint: Color32) {
+    p.add(glass_shape(p, r, rad, tint));
+}
+
+/// What `glass` draws, for a panel whose size is known only after what's on it.
+pub fn glass_shape(p: &Painter, r: Rect, rad: f32, tint: Color32) -> Shape {
+    let mut v = Vec::with_capacity(3);
     let rad = radius(rad.min(r.height() / 2.0).min(r.width() / 2.0));
     if p.ctx().data(|d| d.get_temp::<bool>(Id::unique("blur"))).unwrap_or(false) {
         let s = p.ctx().content_rect();
         let uv = Rect::from_min_max(pos2(r.min.x / s.width(), r.min.y / s.height()), pos2(r.max.x / s.width(), r.max.y / s.height()));
-        p.add(RectShape::filled(r, rad, Color32::WHITE).with_texture(BLUR, uv));
+        v.push(RectShape::filled(r, rad, Color32::WHITE).with_texture(BLUR, uv).into());
     }
     // the tint and the edge apart: a shape with both shrinks its fill inside the edge, which would let
     // untinted picture show through
-    p.rect_filled(r, rad, tint);
-    p.rect_stroke(r, rad, Stroke::new(1.0, rgba(0xffffff1a)), StrokeKind::Inside);
+    v.push(Shape::rect_filled(r, rad, tint));
+    v.push(Shape::rect_stroke(r, rad, Stroke::new(1.0, rgba(0xffffff1a)), StrokeKind::Inside));
+    Shape::Vec(v)
 }
 
 /// A menu or panel over the video.

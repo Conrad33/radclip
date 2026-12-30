@@ -337,6 +337,10 @@ fn draw(ui: &mut egui::Ui, app: &mut App) {
     if notes::spinner(ui, app) {
         ctx.request_repaint();
     }
+    // the controls and the blurred video stay while a menu is open
+    let menu = egui::Popup::is_any_open(&ctx);
+    app.dirty |= menu != app.win.menu;
+    app.win.menu = menu;
     ctx.data_mut(|d| d.insert_temp(Id::unique("chrome"), chrome));
 }
 
