@@ -709,7 +709,7 @@ pub mod tests {
     #[test]
     fn reads_where_the_player_is() {
         let r = read(&[]).unwrap();
-        let c = r.scenes[0].centre(1.2, false).unwrap();
+        let c = r.scenes[0].centre(1.2).unwrap();
         assert_eq!((r.duration, c.x, c.y), (2., 3200.5, 3200.5));
     }
 
@@ -721,9 +721,9 @@ pub mod tests {
             row("osrs.poses", 0.7, json!({"poses": [pose("b")]})),
         ])
         .unwrap();
-        let there = |id: &str, t| r.scenes[0].actor(id).unwrap().sample(t, false).is_some();
+        let there = |id: &str, t| r.scenes[0].actor(id).unwrap().sample(t).is_some();
         assert_eq!((there("a", 0.5), there("a", 0.8), there("b", 0.8)), (true, false, true));
-        assert_eq!(r.scenes[0].actor("b").unwrap().sample(0.8, false).unwrap().pose_start, 0.1, "goes on standing");
+        assert_eq!(r.scenes[0].actor("b").unwrap().sample(0.8).unwrap().pose_start, 0.1, "goes on standing");
     }
 
     #[test]

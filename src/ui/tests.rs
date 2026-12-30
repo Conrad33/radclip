@@ -8,6 +8,7 @@ use crate::engine::Engine;
 use crate::gpu::Gpu;
 use crate::logic::clip as lc;
 use crate::logic::keys::Action;
+use crate::logic::range::Edge;
 use crate::logic::subs as ls;
 use egui::accesskit::Role;
 use egui_kittest::Harness;
@@ -703,47 +704,101 @@ fn wheel_at(h: &mut Harness<'_, App>, at: egui::Pos2, lines: f32) {
 
 #[test]
 fn a_recording_plays_seeks_and_steps() {
-    let (mut h, dir) = recording("plays");
+    // rows as uneven as real ones, each with the player a little farther on
+    let cycles = [2.0, 2.0142, 2.0403, 2.0415, 2.0722, 2.0906];
+    let mut rows = vec![crate::e4d::read::tests::object()];
+    rows.extend(cycles.iter().enumerate().map(|(i, t)| {
+        let at = serde_json::json!(["player", 3200.5 + i as f64 * 0.05, 3200.5, 0, 0, -1, -1, 808]);
+        serde_json::json!({"type": "osrs.motion", "elapsed_s": t, "payload": {"samples": [at]}})
+    }));
+    let (mut h, dir) = recording_of("plays", &rows);
     assert!(h.state().playing && (h.state().dur() - 4.0).abs() < 0.01, "{}", h.state().dur());
     until(&mut h, "playback", |a| a.shown_t() > 0.3);
     h.state_mut().set_playing(false);
-    h.state_mut().seek_to(2.0);
-    until(&mut h, "the seek", |a| !a.engine.seeking());
-    assert!((h.state().shown_t() - 2.0).abs() < 0.02, "{}", h.state().shown_t());
-    let t = h.state().shown_t();
-    // steps go to the game's ticks, which are half a second apart in it
-    let mut go = |by, to: f64| {
-        h.state_mut().step(by);
-        until(&mut h, "a step", |a| !a.engine.seeking() && (a.engine.now().t - to).abs() < 0.002);
-        assert!(!h.state().playing && (h.state().shown_t() - to).abs() < 0.002);
+    let seek = |h: &mut Harness<'_, App>, t: f64| {
+        h.state_mut().seek_to(t);
+        until(h, "the seek", |a| !a.engine.seeking());
+        assert!((h.state().shown_t() - t).abs() < 1e-9, "{} for {t}", h.state().shown_t());
     };
-    go(1, t + 0.5);
-    go(-1, t);
-    go(-1, t - 0.5);
-    go(-3, 0.0);
-    go(-1, 0.0);
-    h.state_mut().seek_to(1.7);
-    until(&mut h, "a time between ticks", |a| !a.engine.seeking());
-    h.state_mut().step(-1);
-    // partway through the tick at 1.5
-    until(&mut h, "the tick before", |a| !a.engine.seeking() && (a.engine.now().t - 1.0).abs() < 0.002);
-    h.state_mut().seek_to(0.2);
-    until(&mut h, "the first tick", |a| !a.engine.seeking());
-    h.state_mut().step(-1);
-    until(&mut h, "its start", |a| !a.engine.seeking() && a.engine.now().t < 0.002);
-    h.state_mut().seek_to(3.9);
-    until(&mut h, "the end", |a| !a.engine.seeking());
-    h.state_mut().step(1);
-    h.run_steps(3);
-    assert!((h.state().shown_t() - 3.9).abs() < 0.02, "there's no tick after it");
-    // a clip's steps stay in it
-    h.state_mut().show(Open::Clip);
-    h.state_mut().clip.s = 1.2;
-    h.state_mut().seek_to(1.5);
-    until(&mut h, "the clip", |a| !a.engine.seeking());
-    h.state_mut().step(-1);
-    h.run_steps(3);
-    assert!((h.state().shown_t() - 1.5).abs() < 0.002);
+    let go = |h: &mut Harness<'_, App>, by, to: f64| {
+        h.state_mut().step(by);
+        until(h, "a step", |a| !a.engine.seeking() && (a.engine.now().t - to).abs() < 1e-9);
+        assert!(!h.state().playing && (h.state().shown_t() - to).abs() < 1e-9);
+    };
+    let x = |h: &Harness<'_, App>| h.state().engine.who().0.iter().find(|w| w.0 == "player").unwrap().1.x;
+    seek(&mut h, 2.0);
+    for (i, t) in cycles.iter().enumerate().skip(1) {
+        go(&mut h, 1, *t);
+        assert!((x(&h) - 3200.5 - i as f64 * 0.05).abs() < 1e-9, "{}", x(&h));
+    }
+    // nothing was recorded after that
+    go(&mut h, 1, 2.1106);
+    for t in cycles.iter().rev() {
+        go(&mut h, -1, *t);
+    }
+    // from between two, to the one on that side
+    for (from, by, to) in [(2.03, 1, 2.0403), (2.03, -1, 2.0142), (2.0409, 1, 2.0415), (2.0409, -1, 2.0403)] {
+        seek(&mut h, from);
+        go(&mut h, by, to);
+    }
+    go(&mut h, 3, 2.0906);
+    // looked at from another side, it's the same moment
+    h.state().engine.look(|v| v.camera.yaw += 100.0);
+    h.run_steps(20);
+    assert!((h.state().engine.now().t - 2.0906).abs() < 1e-9);
+    // playing goes on from there, without going there again; the clock is corrected a little now and then
+    h.state_mut().set_playing(true);
+    let mut last = 2.0906;
+    while last < 2.2 {
+        let n = h.state().engine.now();
+        let shown = n.frame.unwrap().pts;
+        assert!(!h.state().engine.seeking() && n.t >= last - 0.01 && shown >= 2.0906 - 1e-9, "{} and {shown} after {last}", n.t);
+        assert!(n.t < 4.0);
+        last = n.t;
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    h.state_mut().set_playing(false);
+    // the start and the end
+    seek(&mut h, 0.03);
+    go(&mut h, -1, 0.02);
+    go(&mut h, -1, 0.0);
+    go(&mut h, -1, 0.0);
+    seek(&mut h, 3.99);
+    go(&mut h, 1, 4.0);
+    go(&mut h, 1, 4.0);
+    until(&mut h, "the end", |a| a.engine.at_last());
+    // as with a video, playing from the end starts over
+    h.state_mut().set_playing(true);
+    until(&mut h, "the start", |a| !a.engine.seeking() && a.engine.now().t < 1.0);
+    h.state_mut().seek_to(4.0);
+    until(&mut h, "the end", |a| !a.playing);
+    // a clip starts and ends where a step went, and steps stay in it
+    seek(&mut h, 2.0142);
+    go(&mut h, 1, 2.0403);
+    h.state_mut().clip_set(Edge::Start);
+    go(&mut h, 2, 2.0722);
+    h.state_mut().clip_set(Edge::End);
+    assert_eq!(h.state().clip_range(), Some((2.0403, 2.0722)));
+    go(&mut h, 1, 2.0722);
+    go(&mut h, -2, 2.0403);
+    go(&mut h, -1, 2.0403);
+    drop(h);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_recordings_step_buttons_have_a_videos_names() {
+    let (mut h, dir) = recording_of("step-buttons", &[]);
+    h.state_mut().set_playing(false);
+    h.state_mut().seek_to(1.0);
+    until(&mut h, "the seek", |a| !a.engine.seeking());
+    // in a small window they're always there
+    h.set_size(egui::vec2(680.0, 400.0));
+    h.run_steps(20);
+    for (name, to) in [("Next frame", 1.02), ("Previous frame", 1.0)] {
+        h.get_by_label(name).click();
+        until(&mut h, name, |a| !a.engine.seeking() && (a.engine.now().t - to).abs() < 1e-9);
+    }
     drop(h);
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -873,182 +928,150 @@ fn keys_move_a_recordings_camera_away_from_the_player() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-/// One of the game's ticks as the file has it, read apart from the app's own code: when, and everyone's
-/// tile, plane, orientation and animation.
-struct RawTick {
-    t: f64,
-    all: std::collections::HashMap<String, [i64; 5]>,
-}
-
-fn raw_ticks(path: &str) -> Vec<RawTick> {
+/// When the game's cycles were, from the rows of positions and of the camera, read apart from the app's
+/// own code.
+fn raw_cycles(path: &str) -> Vec<f64> {
     use std::io::BufRead;
     let file = std::io::BufReader::new(flate2::read::MultiGzDecoder::new(std::fs::File::open(path).unwrap()));
-    let mut out: Vec<RawTick> = vec![];
     // a recording that was cut off ends in the middle
-    for line in file.split(b'\n').map_while(Result::ok) {
-        let Ok(r) = serde_json::from_slice::<serde_json::Value>(&line) else { continue };
-        let (Some(kind), Some(t)) = (r["type"].as_str(), r["elapsed_s"].as_f64()) else { continue };
-        if !["player.position", "osrs.poses"].contains(&kind) {
-            continue;
-        }
-        if out.last().is_none_or(|o| (o.t - t).abs() > 1e-9) {
-            out.push(RawTick { t, all: std::collections::HashMap::new() });
-        }
-        let all = &mut out.last_mut().unwrap().all;
-        let p = &r["payload"];
-        if kind == "player.position" {
-            let o = &p["osrs"];
-            let n = [&o["world_x"], &o["world_y"], &p["plane"], &o["orientation"], &o["animation"]];
-            all.insert("player".into(), n.map(|v| v.as_i64().unwrap()));
-        } else {
-            for e in p["poses"].as_array().unwrap() {
-                all.insert(e[0].as_str().unwrap().into(), [1, 2, 3, 5, 6].map(|i| e[i].as_i64().unwrap()));
-            }
-        }
-    }
-    out
+    let rows = file.split(b'\n').map_while(Result::ok).filter_map(|l| serde_json::from_slice::<serde_json::Value>(&l).ok());
+    let own = rows.filter(|r| ["osrs.motion", "osrs.camera"].contains(&r["type"].as_str().unwrap_or("")));
+    own.filter_map(|r| r["elapsed_s"].as_f64()).collect()
 }
 
-/// Steps through real recordings by the app's own buttons' code, there and back, and compares each stop
-/// with the file. `RADCLIP_E4D` has them, with `;` between.
+/// Steps through stretches of real recordings and back, the start and the end among them, by the app's own
+/// buttons' code. `RADCLIP_E4D` has them, with `;` between, and `RADCLIP_STEPS` how many steps a stretch has.
 #[test]
 #[ignore = "needs recordings, and downloads from the archive"]
-fn real_recordings_step_tick_by_tick() {
+fn real_recordings_step_there_and_back() {
+    let most = std::env::var("RADCLIP_STEPS").map_or(30, |n| n.parse().unwrap());
     let mut wrong = 0;
     for (n, path) in std::env::var("RADCLIP_E4D").unwrap().split(';').enumerate() {
-        let raw = raw_ticks(path);
         let mut h = stage();
         h.state_mut().open_path(path);
         until(&mut h, "the recording", |a| a.ready() && a.starting.is_none() && !a.engine.supply().loading);
         h.state_mut().set_playing(false);
-        h.state_mut().seek_to(0.0);
-        until(&mut h, "the start", |a| !a.engine.seeking() && !a.engine.supply().loading);
-        let last = h.state().dur() - 1.0 / crate::e4d::FPS;
-        let stops = raw.iter().filter(|r| r.t <= last).count();
-        let step = |h: &mut Harness<'_, App>, by: i32| {
-            let from = h.state().engine.now().t;
-            h.state_mut().step(by);
+        let settle = |h: &mut Harness<'_, App>| {
             let t = Instant::now();
             while h.state().engine.seeking() || h.state().engine.supply().loading {
-                assert!(t.elapsed() < Duration::from_secs(20), "a step");
-                std::thread::sleep(Duration::from_millis(1));
+                assert!(t.elapsed() < Duration::from_mins(2), "a step: {:?}", h.state().engine.supply());
+                std::thread::sleep(Duration::from_micros(200));
             }
-            h.step();
-            h.state().engine.now().t - from
+            let took = t.elapsed();
+            h.state_mut().tick();
+            took
         };
-        // which tick is shown: the one that starts at it or up to a frame before
-        let at = |t: f64| raw.iter().rposition(|r| r.t <= t + 1e-4).unwrap_or(0);
+        let now = |h: &Harness<'_, App>| h.state().engine.now().t;
         let picture = |h: &Harness<'_, App>| {
             // some of its dots are enough
-            h.state().engine.pixels().as_chunks::<4>().0.iter().step_by(7).copied().collect::<Vec<[u8; 4]>>()
+            h.state().engine.pixels().as_chunks::<4>().0.iter().step_by(61).copied().collect::<Vec<[u8; 4]>>()
         };
         // a card's smoothing of edges isn't the same every time, given the same scene
-        let same = |a: &[[u8; 4]], b: &[[u8; 4]]| {
-            let far = |(a, b): &(&[u8; 4], &[u8; 4])| a.iter().zip(*b).any(|(a, b)| a.abs_diff(*b) > 24);
-            a.len() == b.len() && a.iter().zip(b).filter(far).count() <= 8
+        let other =
+            |a: &[[u8; 4]], b: &[[u8; 4]]| a.iter().zip(b).filter(|(a, b)| a.iter().zip(*b).any(|(a, b)| a.abs_diff(*b) > 24)).count();
+        let places = |h: &Harness<'_, App>| {
+            let (who, eye) = h.state().engine.who();
+            (who.into_iter().map(|(name, s)| (name, s.x, s.y, s.orientation)).collect::<Vec<_>>(), eye)
         };
-        let (mut people, mut off_tile, mut turned, mut other, mut gone) = (0, 0, 0, 0, 0);
-        let mut check = |h: &Harness<'_, App>, k: usize| {
-            let (who, _) = h.state().engine.who();
-            let me = raw[k].all["player"];
-            let near = |a: &[i64; 5]| (a[0] - me[0]).abs() <= 32 && (a[1] - me[1]).abs() <= 32 && a[2] == me[2];
-            for (name, a) in raw[k].all.iter().filter(|(_, a)| near(a)) {
-                people += 1;
-                let Some((_, s)) = who.iter().find(|w| w.0 == *name) else {
-                    gone += 1;
-                    continue;
-                };
-                off_tile += usize::from((s.x - 0.5, s.y - 0.5) != (a[0] as f64, a[1] as f64));
-                turned += usize::from(i64::from(s.orientation) != a[3]);
-                other += usize::from(i64::from(s.animation) != a[4]);
+        let (cycles, dur) = (raw_cycles(path), h.state().dur());
+        let (mut took, mut stops, mut exact, mut missed, mut moved, mut same) = (vec![], 0, 0, 0, 0, 0);
+        let (mut times, mut pictures, mut beside, mut jumps, mut done) = (0, 0, 0, 0, -1.0);
+        for part in 0..6 {
+            // the last goes up to the end
+            let from = if part == 5 { (dur - most as f64 * 0.018).max(0.0) } else { dur * f64::from(part) / 5.0 };
+            if from <= done {
+                continue;
             }
-        };
-        let mut there = vec![];
-        let mut doubled = 0;
-        h.state_mut().step(-1);
-        h.run_steps(2);
-        h.state_mut().step(1);
-        until(&mut h, "the first step", |a| !a.engine.seeking());
-        step(&mut h, -1);
-        loop {
-            let t = h.state().engine.now().t;
-            let k = at(t);
-            doubled += usize::from(there.last().is_some_and(|l: &(usize, Vec<[u8; 4]>)| l.0 == k));
-            check(&h, k);
-            there.push((k, picture(&h)));
-            if step(&mut h, 1) <= 0.0 {
-                break;
-            }
-        }
-        let skipped = (0..stops).filter(|k| !there.iter().any(|t| t.0 == *k)).count();
-        // the last press found nowhere to go
-        let mut back = vec![there.last().unwrap().clone()];
-        while step(&mut h, -1) < 0.0 {
-            let k = at(h.state().engine.now().t);
-            check(&h, k);
-            back.push((k, picture(&h)));
-        }
-        back.reverse();
-        let differ = there.iter().zip(&back).filter(|(a, b)| a.0 != b.0 || !same(&a.1, &b.1)).count() + there.len().abs_diff(back.len());
-
-        // from between ticks, after a seek and after playing
-        let (mut from_seek, mut from_play, mut tried) = (0, 0, 0);
-        let every = (stops / 12).max(1);
-        for k in (1..stops.saturating_sub(2)).step_by(every) {
-            for by in [1, -1] {
-                let to = (k as i32 + by) as usize;
-                for part in [0.0, 0.1, 0.5, 0.9] {
-                    tried += 1;
-                    h.state_mut().seek_to(raw[k].t + 0.017 + (raw[k + 1].t - raw[k].t - 0.034) * part);
-                    until(&mut h, "a seek", |a| !a.engine.seeking() && !a.engine.supply().loading);
-                    step(&mut h, by);
-                    from_seek += usize::from(at(h.state().engine.now().t) != to);
-                }
-                h.state_mut().seek_to(raw[k].t + 0.1);
-                until(&mut h, "a seek", |a| !a.engine.seeking() && !a.engine.supply().loading);
-                h.state_mut().set_playing(true);
-                std::thread::sleep(Duration::from_millis(150));
-                h.step();
-                h.state_mut().set_playing(false);
+            // what's far away fills in as more of the recording is shown, so this part is shown once before
+            for i in 0..=10 {
+                h.state_mut().seek_to(from + most as f64 * 0.02 * f64::from(i) / 10.0);
+                settle(&mut h);
                 std::thread::sleep(Duration::from_millis(50));
-                h.step();
-                let was = at(h.state().engine.now().t);
-                step(&mut h, by);
-                let now = at(h.state().engine.now().t);
-                from_play += usize::from(now as i64 - was as i64 != i64::from(by));
             }
-        }
-        // the camera is as far from where the player stands as it was from where they were drawn
-        let (mut slid, mut unshifted) = (0f64, 0f64);
-        for k in (1..stops.saturating_sub(1)).step_by((stops / 40).max(1)) {
-            h.state_mut().seek_to(raw[k].t - 0.1);
-            until(&mut h, "a seek", |a| !a.engine.seeking() && !a.engine.supply().loading);
-            step(&mut h, 1);
-            let stop = h.state().engine.now().t;
-            let still = h.state().engine.who();
-            h.state_mut().seek_to(stop);
-            until(&mut h, "a seek", |a| !a.engine.seeking() && !a.engine.supply().loading);
-            assert!((h.state().engine.now().t - stop).abs() < 1e-6);
-            let moving = h.state().engine.who();
-            let me = |w: &crate::e4d::Who| w.0.iter().find(|p| p.0 == "player").map(|p| [p.1.x, p.1.y]);
-            if let (Some(a), Some(b), Some(p), Some(q)) = (still.1, moving.1, me(&still), me(&moving)) {
-                for i in 0..2 {
-                    slid = slid.max(((a[i] - p[i]) - (b[i] - q[i])).abs());
-                    unshifted = unshifted.max((p[i] - q[i]).abs());
+            h.state_mut().seek_to(from);
+            settle(&mut h);
+            if part > 0 {
+                h.state_mut().step(1);
+                settle(&mut h);
+            }
+            let mut there = vec![(now(&h), picture(&h), places(&h))];
+            while there.len() <= most || part == 5 {
+                h.state_mut().step(1);
+                took.push(settle(&mut h));
+                if now(&h) <= there.last().unwrap().0 {
+                    break;
                 }
+                there.push((now(&h), picture(&h), places(&h)));
+            }
+            done = there.last().unwrap().0;
+            times += usize::from(part == 5 && done != dur);
+            for (i, was) in there.iter().enumerate().rev().skip(1) {
+                h.state_mut().step(-1);
+                took.push(settle(&mut h));
+                let (t, dots) = (now(&h), other(&picture(&h), &was.1));
+                if t != was.0 || dots > 4 || places(&h) != was.2 {
+                    println!(
+                        "  {n}, stretch {part}, stop {i}: {t} for {}, {dots} other dots, other places: {}",
+                        was.0,
+                        places(&h) != was.2
+                    );
+                }
+                times += usize::from(t != was.0);
+                pictures += usize::from(dots > 4 || places(&h) != was.2);
+            }
+            if part == 0 {
+                h.state_mut().step(-1);
+                settle(&mut h);
+                times += usize::from(now(&h) != 0.0);
+            }
+            // every cycle has a stop; a burst of them right after each other has one
+            let first = there[0].0;
+            missed += cycles
+                .iter()
+                .filter(|c| (first..=done).contains(*c) && !there.iter().any(|s| (-0.001..0.005).contains(&(s.0 - **c))))
+                .count();
+            exact += there.iter().filter(|s| cycles.contains(&s.0)).count();
+            stops += there.len();
+            for w in there.windows(2).filter(|w| w[0].2 != w[1].2) {
+                moved += 1;
+                same += usize::from(w[0].1 == w[1].1);
+            }
+            // from wherever playing stopped, to the one on that side, and on from there
+            for by in [1, -1] {
+                let Some(start) = there.get(there.len() / 3).filter(|_| there.len() > 20 && part < 5) else { continue };
+                h.state_mut().seek_to(start.0);
+                settle(&mut h);
+                h.state_mut().set_playing(true);
+                std::thread::sleep(Duration::from_millis(70));
+                h.state_mut().tick();
+                h.state_mut().set_playing(false);
+                let from = now(&h);
+                h.state_mut().step(by);
+                settle(&mut h);
+                let far = |s: &&(f64, _, _)| (s.0 - from) * f64::from(by) > 0.0005;
+                let to = if by > 0 { there.iter().find(far) } else { there.iter().rfind(far) }.map_or(from, |s| s.0);
+                beside += usize::from(now(&h) != to);
+                h.state_mut().set_playing(true);
+                let mut last = to;
+                for _ in 0..30 {
+                    let n = h.state().engine.now();
+                    jumps += usize::from(n.t < last - 0.01 || n.frame.is_none_or(|f| f.pts < to) || h.state().engine.seeking());
+                    last = n.t;
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                h.state_mut().set_playing(false);
             }
         }
-        println!("{n}: the camera slides {slid:.4} tiles against the player, who is drawn up to {unshifted:.2} tiles from their tile");
+        took.sort_unstable();
         println!(
-            "{n}: {} ticks in the file, {stops} before the last frame; {} stops there, {} back, {skipped} skipped, {doubled} doubled; \
-             {people} people: {gone} missing, {off_tile} off their tile, {turned} turned otherwise, {other} with another animation; \
-             {differ} pictures differ on the way back; between ticks {from_seek} of {tried} wrong, after playing {from_play} of {}",
-            raw.len(),
-            there.len(),
-            back.len(),
-            tried / 4,
+            "{n}: {stops} stops, {exact} of them at a row's own time, {missed} rows without one; back: {times} other times, \
+             {pictures} other pictures; something moves in {moved} steps, {same} of them with the same dots; {beside} wrong after playing, \
+             {jumps} jumps playing on; a step takes {:?}, 1 in 100 over {:?}, at most {:?}",
+            took[took.len() / 2],
+            took[took.len() * 99 / 100],
+            took[took.len() - 1],
         );
-        wrong += usize::from(slid > 0.01) + skipped + doubled + gone + off_tile + turned + other + differ + from_seek + from_play;
+        wrong += times + pictures + missed + beside + jumps;
     }
     assert_eq!(wrong, 0);
 }
@@ -1232,7 +1255,7 @@ fn a_recording_that_cant_be_drawn_any_more_says_so() {
     assert_eq!(h.state().engine.error().as_deref(), Some("broken"));
     assert!(!h.state().playing && !h.state().ready());
     // nothing waits for it
-    h.state().engine.seek_tick(1.0);
+    h.state().engine.seek(1.0);
     until(&mut h, "the seek", |a| !a.engine.seeking());
     h.state_mut().load(0, false);
     until(&mut h, "the recording again", |a| a.ready() && !a.error);

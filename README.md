@@ -30,7 +30,7 @@ When one is open, RadPlayer downloads the models and textures it and the recordi
 the next time. RuneLite isn't needed.
 
 The settings menu has switches for the free camera, the game's interface, mouse clicks and roofs, where a
-recording has them. Stepping goes from one game tick to the next. The microphone, where it was recorded, is an audio track of its own that a clip can leave out.
+recording has them. Stepping goes from one of the game's own frames (one every 20 ms) to the next. The microphone, where it was recorded, is an audio track of its own that a clip can leave out.
 The minimap and the chat's frame are drawn as the game does. Music isn't in recordings, and neither is
 what other players say in the chat.
 

@@ -1,5 +1,6 @@
 //! What a recording holds, and where everything in it is at a moment.
 
+use super::camera::CYCLE;
 use super::ground::Terrain;
 use super::screen::Screen;
 use super::sky::Sky;
@@ -15,6 +16,10 @@ const MAX_GAP: f64 = 1.2;
 const MAX_STEP: f64 = 8.;
 /// How long after they were last seen someone is still there.
 const SEEN: f64 = 2.;
+/// Rows closer together than this are of one cycle: the camera's comes just before everyone's places.
+const NEAR: f64 = 0.001;
+/// Rows farther apart than this have cycles between them that nothing was recorded in.
+const HOLE: f64 = 0.035;
 
 #[derive(Default)]
 pub struct Recording {
@@ -224,9 +229,37 @@ impl Recording {
         last_by(&self.scenes, t, |s| s.start).unwrap_or(0)
     }
 
-    /// When the game's ticks were, from where the player was at each.
-    pub fn ticks(&self) -> Vec<f64> {
-        self.scenes.iter().filter_map(|s| s.actor("player")).flat_map(|a| a.ticks.iter().map(|s| s.t)).collect()
+    /// The times steps go to: the start, each of the game's cycles as it was recorded, and the end. The
+    /// rows of positions and of the camera tell when those were, as one is written in each cycle that
+    /// something moves in. Where there's none, it's every 20 ms.
+    pub fn stops(&self) -> Vec<f64> {
+        let mut all = vec![self.duration];
+        for s in &self.scenes {
+            all.extend(s.actors.iter().flat_map(|a| a.moves.iter().map(|m| m.t)));
+            all.extend(s.boats.iter().flat_map(|b| b.poses.iter().map(|p| p.0)));
+            all.extend(s.cameras.iter().map(|c| c.t));
+        }
+        // the start shows how it was at the opening
+        let opening = self.scenes.first().map_or(0., Scene::opening);
+        all.retain(|t| *t > opening);
+        all.sort_by(f64::total_cmp);
+        let (mut out, mut last) = (vec![0.], 0.);
+        for t in all {
+            if t - last >= NEAR {
+                if t - last > HOLE {
+                    let from = last;
+                    out.extend((1..).map(|i| from + f64::from(i) * CYCLE).take_while(|x| *x < t - CYCLE / 2.));
+                }
+                out.push(t);
+            } else if let [_, .., end] = &mut out[..] {
+                // the last of them has everything in it
+                *end = t;
+            } else {
+                continue;
+            }
+            last = t;
+        }
+        out
     }
 
     /// Whether there's anything above the ground floor. An instance's roofs aren't known.
@@ -283,10 +316,10 @@ impl Scene {
     }
 
     /// Where the camera looks: at the player who recorded, or where they were last while they aren't seen.
-    pub fn centre(&self, t: f64, still: bool) -> Option<Sample> {
+    pub fn centre(&self, t: f64) -> Option<Sample> {
         let player = self.actor("player");
-        let near = |p: &Actor| p.place(t, still).or_else(|| p.moves.first().copied()).or_else(|| p.ticks.first().copied());
-        player.and_then(near).or_else(|| self.actors.iter().find_map(|a| a.sample(t, still)))
+        let near = |p: &Actor| p.place(t).or_else(|| p.moves.first().copied()).or_else(|| p.ticks.first().copied());
+        player.and_then(near).or_else(|| self.actors.iter().find_map(|a| a.sample(t)))
     }
 
     /// When who's there is first known, a moment after the start. Until then it's shown as it is then.
@@ -297,33 +330,29 @@ impl Scene {
 }
 
 impl Actor {
-    /// Where they are at `t`: on the way from tile to tile as the game draws them, or if `still`, on the
-    /// tile they had in that tick. The game draws them up to a few tiles behind it.
-    pub fn sample(&self, t: f64, still: bool) -> Option<Sample> {
+    /// Where they are at `t`: on the way from tile to tile as the game draws them, up to a few
+    /// tiles behind the one they're on.
+    pub fn sample(&self, t: f64) -> Option<Sample> {
         let i = last_by(&self.ticks, t, |s| s.t)?;
         let tick = &self.ticks[i];
         let state = last(&self.present, t);
         let shown = last(&self.npcs, t);
         let gone = state.is_some_and(|(since, here)| !here || tick.t < *since) || shown.is_some_and(|(_, npc)| *npc < 0);
-        if gone || t - tick.t > SEEN { None } else { self.place(t, still) }
+        if gone || t - tick.t > SEEN { None } else { self.place(t) }
     }
 
     /// The same, or if they aren't seen then, where they last were.
-    fn place(&self, t: f64, still: bool) -> Option<Sample> {
+    fn place(&self, t: f64) -> Option<Sample> {
         let i = last_by(&self.ticks, t, |s| s.t)?;
         let tick = &self.ticks[i];
         let state = last(&self.present, t);
         let shown = last(&self.npcs, t);
         let fine = last_by(&self.moves, t, |s| s.t).filter(|m| {
-            if still {
-                return false;
-            }
             let m = &self.moves[*m];
             m.plane == tick.plane && state.is_none_or(|(since, here)| !here || m.t >= *since)
         });
         let mut s = match fine {
             Some(m) => self.between(&self.moves, m, t),
-            None if still => *tick,
             None => self.between(&self.ticks, i, t),
         };
         s.npc = shown.map_or(tick.npc, |(_, npc)| *npc);
@@ -425,15 +454,15 @@ pub fn angle(radians: f64) -> i32 {
 }
 
 impl Effect {
-    /// Where it is at `t`, or `None` if it isn't shown on `plane` then. `still` is as in `Actor::sample`,
-    /// and `size` gives a creature's.
-    pub fn at(&self, scene: &Scene, plane: i32, t: f64, still: bool, mut size: impl FnMut(i32) -> i32) -> Option<Place> {
+    /// Where it is at `t`, or `None` if it isn't shown on `plane` then. `size` gives a
+    /// creature's.
+    pub fn at(&self, scene: &Scene, plane: i32, t: f64, mut size: impl FnMut(i32) -> i32) -> Option<Place> {
         if !(t >= self.start && t < self.end) {
             return None;
         }
         let mut place = |e: &End, t: f64| {
             let actor = e.actor.as_ref().and_then(|a| scene.actor(a));
-            actor.and_then(|a| Some((a, a.sample(t, still)?))).map_or((e.x, e.y, e.plane), |(a, s)| {
+            actor.and_then(|a| Some((a, a.sample(t)?))).map_or((e.x, e.y, e.plane), |(a, s)| {
                 let npc = if s.npc >= 0 { s.npc } else { a.npc };
                 let off = if npc < 0 || s.fine { 0. } else { f64::from(size(npc) - 1) * 0.5 };
                 (s.x + off, s.y + off, s.plane)
@@ -586,7 +615,7 @@ mod tests {
     #[test]
     fn people_move_smoothly_but_not_when_they_jump_or_leave() {
         let mut a = walker();
-        let x = |a: &Actor, t| a.sample(t, false).map(|s| s.x);
+        let x = |a: &Actor, t| a.sample(t).map(|s| s.x);
         assert_eq!((x(&a, -0.1), x(&a, 0.3), x(&a, 0.9), x(&a, 1.3)), (None, Some(1.5), Some(2.), Some(20.)));
         assert_eq!((x(&a, 3.2), x(&a, 3.3)), (Some(20.), None), "gone when not seen for two seconds");
         a.present = vec![(0.5, false)];
@@ -600,7 +629,7 @@ mod tests {
         let mut scene = Scene::new(0., "");
         scene.names.insert("player".into(), 0);
         scene.actors.push(walker());
-        let x = |s: &Scene, t| s.centre(t, false).map(|s| s.x);
+        let x = |s: &Scene, t| s.centre(t).map(|s| s.x);
         assert_eq!((x(&scene, -1.), x(&scene, 0.3), x(&scene, 60.)), (Some(1.), Some(1.5), Some(20.)));
         // where they were drawn, a little behind their tile
         scene.actors[0].moves = vec![sample(0., 1.), sample(1.2, 19.5)];
@@ -610,11 +639,43 @@ mod tests {
     }
 
     #[test]
+    fn steps_stop_at_each_cycle_as_it_was_recorded() {
+        let near = |a: &[f64], b: &[f64]| assert!(a.len() == b.len() && a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-9), "{a:?}");
+        let mut scene = Scene::new(0., "");
+        scene.names.insert("player".into(), 0);
+        // it's shown as it is at 0.004 until then
+        let moves = [0.004, 0.0262, 0.0403, 0.0415, 0.0722, 0.1522];
+        let moves = moves.iter().enumerate().map(|(i, t)| sample(*t, i as f64)).collect();
+        scene.actors.push(Actor { ticks: vec![sample(0.004, 1.)], moves, npc: -1, ..Actor::default() });
+        // in the same cycles, or where nobody moved
+        let seen = |t| Seen { t, at: [0.; 3], yaw: 0., pitch: 0., zoom: 1. };
+        scene.cameras = [0.0261, 0.0717, 0.1522, 0.1712].map(seen).into();
+        let mut r = Recording { duration: 0.2, scenes: vec![scene], ..Recording::default() };
+        let all = r.stops();
+        near(&all, &[0., 0.0262, 0.0403, 0.0415, 0.0722, 0.0922, 0.1122, 0.1322, 0.1522, 0.1712, 0.2]);
+        let x = |t| r.scenes[0].actors[0].sample(t).unwrap().x;
+        assert_eq!([x(all[1]), x(all[2]), x(all[3]), x(all[8])], [1., 2., 3., 5.], "exactly as recorded");
+        // the last cycle right at the end
+        r.duration = 0.1717;
+        near(&r.stops()[9..], &[0.1717]);
+        // no two are so close that a step skips one
+        r.scenes[0].cameras = [0.03, 0.0306, 0.0312, 0.0322].map(seen).into();
+        r.scenes[0].actors[0].moves = vec![];
+        r.duration = 0.05;
+        near(&r.stops(), &[0., 0.0312, 0.0322, 0.05]);
+        // an older recording, with neither
+        (r.scenes[0].actors[0].moves, r.scenes[0].cameras) = (vec![], vec![]);
+        r.duration = 0.069;
+        near(&r.stops(), &[0., 0.02, 0.04, 0.069]);
+        near(&Recording::default().stops(), &[0.]);
+    }
+
+    #[test]
     fn turning_goes_the_short_way() {
         let mut a = walker();
         a.ticks[0].orientation = 2000;
         a.ticks[1].orientation = 48;
-        assert_eq!(a.sample(0.3, false).unwrap().orientation, 0);
+        assert_eq!(a.sample(0.3).unwrap().orientation, 0);
     }
 
     #[test]
@@ -637,12 +698,12 @@ mod tests {
         let flight = Some(Flight { to: end(4.5), height: 20., slope: 0., lead: 128. });
         let shot = Effect { id: 1, start: 1., end: 2., frame: 0, ran: 0., from: end(0.5), height: 100., flight };
         let scene = Scene::new(0., "");
-        let at = |t| shot.at(&scene, 0, t, false, |_| 1);
+        let at = |t| shot.at(&scene, 0, t, |_| 1);
         assert_eq!((at(0.9), at(2.)), (None, None));
         let p = at(1.).unwrap();
         assert_eq!((p.x, p.y, p.height, p.yaw), (1.5, 0.5, 100., 1536), "a tile from its start, facing east");
         let p = at(1.999_999).unwrap();
         assert!((p.x - 4.5).abs() < 0.01 && (p.height - 20.).abs() < 0.01);
-        assert!(shot.at(&scene, 1, 1.5, false, |_| 1).is_none());
+        assert!(shot.at(&scene, 1, 1.5, |_| 1).is_none());
     }
 }

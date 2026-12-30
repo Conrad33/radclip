@@ -894,20 +894,20 @@ impl App {
         self.run_steps();
     }
 
-    /// Steps go to the next frame, or a recording's next game tick.
+    /// Steps go to the next frame, or in a recording to the game's next cycle, every 20 ms.
     fn run_steps(&mut self) {
         while self.step_q != 0 && !self.engine.seeking() {
             let dir = self.step_q.signum();
             if self.recording() {
                 let kept = |t: &f64| self.clip_range().is_none_or(|(s, e)| *t >= s - 0.0005 && *t <= e + 0.0005);
-                let Some(t) = self.engine.tick(dir).filter(kept) else {
+                let Some(t) = self.engine.stop(dir).filter(kept) else {
                     self.step_q = 0;
                     return;
                 };
                 self.step_q -= dir;
-                self.stepped = true;
                 self.pos = Some(t);
-                self.engine.seek_tick(t);
+                // the sound goes along, so playing goes on from here as it is
+                self.engine.seek(t);
                 self.dirty = true;
                 return;
             }

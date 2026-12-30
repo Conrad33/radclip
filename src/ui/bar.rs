@@ -100,9 +100,8 @@ fn row(ui: &mut Ui, app: &mut App, w: f32, h: f32) {
         let focused = ui
             .scope(|ui| {
                 ui.set_opacity(k);
-                let (b, f) = if app.recording() { ("Previous tick", "Next tick") } else { ("Previous frame", "Next frame") };
-                let back = frame_button(ui, rect(x + 4.0, y + 4.0, bw, 40.0), icons::BACK1, 24.0 * k, (b, ","), -1, app);
-                let fwd = frame_button(ui, rect(x + 4.0 + bw + tw, y + 4.0, bw, 40.0), icons::FWD1, 24.0 * k, (f, "."), 1, app);
+                let back = frame_button(ui, rect(x + 4.0, y + 4.0, bw, 40.0), icons::BACK1, 24.0 * k, ("Previous frame", ","), -1, app);
+                let fwd = frame_button(ui, rect(x + 4.0 + bw + tw, y + 4.0, bw, 40.0), icons::FWD1, 24.0 * k, ("Next frame", "."), 1, app);
                 back.has_focus() || fwd.has_focus()
             })
             .inner;
@@ -180,7 +179,7 @@ fn row(ui: &mut Ui, app: &mut App, w: f32, h: f32) {
     }
 }
 
-/// A button that steps to a frame, or a recording's tick: pressing steps once, holding keeps stepping.
+/// A button that steps one frame: pressing steps once, holding keeps stepping.
 fn frame_button(ui: &mut Ui, r: Rect, icon: icons::Icon, size: f32, tip_: Tip, dir: i32, app: &mut App) -> egui::Response {
     let resp = button_at(ui, r, icon, size, tip_, false, false);
     let held = Id::unique(("held", dir));

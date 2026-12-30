@@ -83,8 +83,8 @@ decoded ones.
   last picture stays, then it's black with a bar (`Player::wait`), and the clock is held. What's needed now
   is fetched before what's asked for ahead of time (`Cache::ahead`). Only with the camera away from the
   player is it shown without what's still missing, and drawn again as that comes.
-- The game draws people up to a few tiles behind where they are. A step goes to a game tick and shows them
-  on that tick's tile (`still`); playing shows them as the game drew them.
+- Playing draws a frame every 1/60 s, but the game moves in cycles of about 20 ms, recorded at uneven times. A step
+  goes to the exact time of one (`Recording::stops`) and shows what playing does then; a seek is exact too.
 - The game paints tile by tile, farthest first: what's under a bridge, the ground, walls at the back with what
   hangs on them, what's on the ground (kind 22), dropped items, then scenery, people, effects and projectiles
   by distance, items on tables, and walls at the front. A floor comes after everything on the floors below. We draw by
