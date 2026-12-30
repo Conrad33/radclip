@@ -6,6 +6,7 @@ use super::camera::{Camera, Room};
 use super::draw::Painter;
 use super::film::Film;
 use super::mix::{Mixer, TRACKS};
+use super::needs::{Going, Needs};
 use super::online::{Files, Ready, Shared, Supply};
 use super::read;
 use super::recording::Scene;
@@ -23,8 +24,8 @@ use std::time::{Duration, Instant};
 pub const FPS: f64 = 60.;
 /// How long what's on screen stays while something downloads, before that's shown instead.
 const LONG: Duration = Duration::from_millis(600);
-/// How many seconds have to be here once something had to be downloaded.
-const SOON: f64 = 3.;
+/// How long a frame can take to work out what the recording needs, before the engine looks at anything else.
+const NEEDS: Duration = Duration::from_millis(50);
 /// The size clips are made from.
 pub const SIZE: (u32, u32) = (1920, 1080);
 
@@ -88,6 +89,9 @@ pub struct Player {
     short: Option<u64>,
     /// since when it can't be, whether that's for a download, and how much was here (0 to 1)
     waiting: Option<(Instant, bool, Option<f32>)>,
+    /// what the recording needs, until all of that is here, and where it's noted that it was
+    needs: Option<Needs>,
+    ready: Ready,
     /// where looking ahead for what to download is, and whether this time through found something
     ahead: Option<f64>,
     ahead_later: bool,
@@ -110,7 +114,9 @@ impl Player {
         }
         let cache = Cache::new(Files::new(rec.revision, rec.made, supply.clone()));
         let mixer = Mixer::new(&rec);
-        let stage = Stage::new(Arc::new(rec), Assets::new(cache));
+        let (rec, ready) = (Arc::new(rec), Ready::new(path));
+        let needs = (!ready.is()).then(|| Needs::new(rec.clone(), mixer.all()));
+        let stage = Stage::new(rec, Assets::new(cache));
         Ok(Self {
             stage,
             painter: None,
@@ -127,6 +133,8 @@ impl Player {
             far: true,
             short: None,
             waiting: None,
+            needs,
+            ready,
             ahead: Some(0.),
             ahead_later: false,
             mixer,
@@ -262,12 +270,36 @@ impl Player {
         self.stage.assets.cache.settled();
     }
 
+    /// Gets all the recording needs, a little at a time, so nothing has to be downloaded while it plays. True
+    /// once it's here, or can't be had.
+    fn prepared(&mut self) -> bool {
+        let Some(needs) = &mut self.needs else { return true };
+        let assets = &mut self.stage.assets;
+        (assets.cache.wait, assets.cache.ahead) = (Instant::now(), false);
+        let arrived = assets.cache.arrived();
+        let going = needs.get(assets, Instant::now() + NEEDS);
+        // more arriving while it's gone through counts as new
+        self.short = Some(if going == Going::More { u64::MAX } else { arrived });
+        if going != Going::Done {
+            return false;
+        }
+        self.needs = None;
+        if !self.supply().failed {
+            self.ready.note();
+        }
+        true
+    }
+
     /// Draws a frame, waiting up to `wait` for things that aren't here yet. None if some still aren't: a
     /// scene without them isn't shown. While the camera is away from the player, it's shown without them.
+    /// The first comes once everything the recording needs is here.
     pub fn draw(&mut self, up: &Uploader, i: i64, wait: Duration) -> Result<Option<Frame>, String> {
         #[cfg(test)]
         if self.supply().broken {
             return Err("broken".into());
+        }
+        if !self.prepared() {
+            return Ok(None);
         }
         let arrived = self.stage.assets.cache.arrived();
         (self.stage.assets.cache.wait, self.stage.assets.cache.ahead) = (Instant::now() + wait, false);
@@ -280,10 +312,7 @@ impl Player {
         // what there was no time for doesn't wait for anything
         let since = if self.stage.unfinished { u64::MAX } else { arrived };
         self.lacking = ((loose && !whole) || self.more).then_some(since);
-        let mut frame = (whole || loose).then_some(frame);
-        if whole && !loose && self.waiting.is_some_and(|w| w.1) && !self.soon(t) {
-            frame = None;
-        }
+        let frame = (whole || loose).then_some(frame);
         self.short = frame.is_none().then_some(arrived);
         if frame.is_some() {
             self.stage.assets.cache.settled();
@@ -292,18 +321,6 @@ impl Player {
             f.pts = i as f64 / FPS;
             f
         }))
-    }
-
-    /// Whether what's needed a little after `t` is here too, so playing doesn't stop again at once.
-    fn soon(&mut self, t: f64) -> bool {
-        let mut at = Some(t);
-        let mut here = true;
-        while let Some(next) = at.filter(|a| *a < t + SOON) {
-            let later;
-            (at, later) = self.stage.look_ahead(next);
-            here &= !later;
-        }
-        here
     }
 
     /// A black frame.
@@ -385,16 +402,31 @@ pub struct Shot {
 /// Gets everything a recording needs onto this computer, for when it's opened, until `go_on` says to stop.
 /// It works half the time, so what's playing isn't slowed down, and not at all if it's known to be there.
 pub fn fetch(path: &str, go_on: &dyn Fn() -> bool) -> Result<(), String> {
-    let ready = Ready::new(path);
-    if ready.is() {
+    if Ready::new(path).is() {
         return Ok(());
     }
     let supply = Arc::new(Mutex::new(Supply { quiet: true, ..Supply::default() }));
     let mut p = Player::open(path, supply, go_on)?;
     (p.stage.show, p.stage.size, p.stage.slice, p.stage.bare) = (View::default().show, SIZE, WHOLE, true);
+    let mut own = p.needs.take();
+    while let Some(needs) = &mut own {
+        if !go_on() {
+            return Err("cancelled".into());
+        }
+        if p.supply().failed {
+            return Err("Download failed".into());
+        }
+        let since = Instant::now();
+        p.stage.assets.cache.wait = since;
+        match needs.get(&mut p.stage.assets, since + NEEDS) {
+            Going::Done => own = None,
+            Going::More => std::thread::sleep(since.elapsed()),
+            Going::Waits => std::thread::sleep(NEEDS),
+        }
+    }
     loop {
         p.stage.assets.cache.wait = Instant::now();
-        let (mut at, mut later) = (Some(0.), p.mixer.all(&mut p.stage.assets));
+        let (mut at, mut later) = (Some(0.), false);
         while let Some(t) = at {
             if !go_on() {
                 return Err("cancelled".into());
@@ -412,7 +444,7 @@ pub fn fetch(path: &str, go_on: &dyn Fn() -> bool) -> Result<(), String> {
             if p.supply().failed {
                 return Err("Download failed".into());
             }
-            ready.note();
+            p.ready.note();
             return Ok(());
         }
         std::thread::sleep(Duration::from_millis(50));
@@ -571,6 +603,41 @@ mod tests {
             assert_eq!((at("player"), at("npc:cat")), (f64::from(tile(i - 1)) + 0.5, f64::from(tile(i - 1)) + 0.5));
         }
         assert!((scene.actor("npc:cat").unwrap().sample(0.8296, false).unwrap().x - 3200.7).abs() < 0.01, "but not while it plays");
+    }
+
+    /// The game's files, one at a time, each when it's let through.
+    struct Slow(super::super::cache::tests::Fake, std::sync::mpsc::Receiver<()>);
+
+    impl super::super::cache::Groups for Slow {
+        fn fetch(&mut self, wants: &[super::super::cache::Want]) -> Vec<super::super::bytes::Res<Vec<u8>>> {
+            let _ = self.1.recv();
+            self.0.fetch(wants)
+        }
+    }
+
+    #[test]
+    fn nothing_shows_until_all_the_recording_needs_is_here() {
+        use super::super::cache::{SOUNDS, tests::Fake};
+        let sound = serde_json::json!({"type": "osrs.sound", "elapsed_s": 3.9, "payload": {"sound": 0}});
+        let file = std::env::temp_dir().join(format!("radplayer-needs-{}.e4d", std::process::id()));
+        std::fs::write(&file, read::tests::file(4, &[sound])).unwrap();
+        let mut p = Player::open(&file.to_string_lossy(), Shared::default(), || true).unwrap();
+        let mut fake = Fake::default();
+        fake.add(SOUNDS, &[(0, &[&[0]])]);
+        let (go, wait) = std::sync::mpsc::channel();
+        p.stage.assets = Assets::new(Cache::new(Slow(fake, wait)));
+        assert!(!p.prepared() && p.stuck(), "the sound at the end isn't here");
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(!p.prepared() && p.stuck());
+        drop(go);
+        let since = Instant::now();
+        while !p.prepared() {
+            assert!(since.elapsed() < Duration::from_secs(20));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(p.needs.is_none() && p.ready.is(), "it's not gone through again");
+        std::fs::remove_file(p.ready.0.as_ref().unwrap()).unwrap();
+        std::fs::remove_file(file).unwrap();
     }
 
     #[test]

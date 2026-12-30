@@ -380,6 +380,12 @@ impl Cache {
         self.shared.lock().arrived
     }
 
+    /// What was ever asked for.
+    #[cfg(test)]
+    pub fn asked(&self) -> HashSet<Key> {
+        self.shared.lock().asked.clone()
+    }
+
     pub fn downloading(&self) -> bool {
         self.traffic.busy.load(Ordering::Relaxed)
     }

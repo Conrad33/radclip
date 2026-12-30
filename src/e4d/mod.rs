@@ -20,6 +20,7 @@ mod maps;
 mod minimap;
 mod mix;
 mod model;
+mod needs;
 pub mod online;
 mod play;
 pub mod read;

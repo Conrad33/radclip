@@ -80,6 +80,11 @@ decoded ones.
 - All of these files are untrusted: keep the limits on sizes and counts, and return `Bad` for what's wrong.
 - Drawing never waits long for a file: what isn't here is left out and drawn once it is. A clip waits for
   everything, or fails and says why.
+- Nothing the recording needs is downloaded while it plays: `needs.rs` lists all of it from the `Recording`, and
+  `Player::prepared` gives no frame until it's here or can't be had. What's drawn in a new way has to be listed
+  there too: `drawing_a_recording_asks_for_nothing_it_wasnt_found_to_need` compares the two, and
+  `real_recordings_ask_for_nothing_more` does for real recordings. Only the world past what was recorded can come
+  later. `Ready` notes that a recording had everything, and it isn't gone through again for a week.
 - A scene is only shown whole: `Player::draw` gives no frame until everything in it that was recorded is here. Meanwhile the
   last picture stays, then it's black with a bar (`Player::wait`), and the clock is held. What's needed now
   is fetched before what's asked for ahead of time (`Cache::ahead`). Only with the camera away from the

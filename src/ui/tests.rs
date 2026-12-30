@@ -1184,7 +1184,7 @@ fn a_video_next_to_recordings_downloads_nothing() {
 #[test]
 fn a_long_download_shows_how_far_it_is() {
     let (mut h, dir) = recording("downloading");
-    until(&mut h, "the failure", |a| a.engine.supply().failed);
+    until(&mut h, "the failure", |a| a.ready() && !a.engine.seeking() && a.engine.supply().failed && !a.engine.supply().loading);
     h.state_mut().set_playing(false);
     h.state().engine.set_supply(|s| s.bar = true);
     h.run_steps(2);

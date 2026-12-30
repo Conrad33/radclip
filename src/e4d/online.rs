@@ -134,7 +134,7 @@ const READY: Duration = Duration::from_hours(7 * 24);
 
 /// Notes that everything a recording needs is here, so that isn't gone through each time the app starts.
 /// Only a number made from its name, size and time is kept.
-pub struct Ready(Option<PathBuf>);
+pub struct Ready(pub(super) Option<PathBuf>);
 
 impl Ready {
     pub fn new(path: &str) -> Self {

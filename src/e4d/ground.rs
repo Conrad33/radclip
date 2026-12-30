@@ -2,7 +2,7 @@
 
 use super::bytes::{Bad, Res, check};
 use super::json::{Json, array, number};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// Tiles along a side of what the game has loaded.
 pub const SCENE: usize = 104;
@@ -104,6 +104,11 @@ impl Terrain {
         Some(Tile { x, y, entry, heights: [h(0, 0)?, h(1, 0)?, h(1, 1)?, h(0, 1)?] })
     }
 
+    /// The textures anywhere on it.
+    pub fn textures(&self) -> HashSet<i32> {
+        textures(self.blocks.values().flat_map(|b| b.tiles.iter().flatten().map(|t| &t[..])))
+    }
+
     pub fn corner_height(&self, x: i32, y: i32, plane: i32) -> Option<f32> {
         if let Some(h) = self.kept(plane, x, y) {
             return Some(-h as f32);
@@ -129,6 +134,15 @@ impl Terrain {
     pub fn height(&self, x: f64, y: f64, plane: i32) -> Option<f32> {
         self.stored_height(x, y, self.stored_plane(x.floor() as i32, y.floor() as i32, plane))
     }
+}
+
+/// The textures of tiles, from their numbers.
+pub fn textures<'a>(tiles: impl Iterator<Item = &'a [i32]>) -> HashSet<i32> {
+    let mut all = HashSet::new();
+    for entry in tiles {
+        Tile { x: 0, y: 0, entry, heights: [0.; 4] }.faces(|_, t| _ = (t >= 0).then(|| all.insert(t)));
+    }
+    all
 }
 
 /// A height within a tile, from those of its corners.

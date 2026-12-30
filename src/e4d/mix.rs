@@ -85,9 +85,9 @@ impl Mixer {
         (out, later)
     }
 
-    /// Asks for everything that's heard, and says whether some of it isn't here yet.
-    pub fn all(&self, assets: &mut Assets) -> bool {
-        self.cues.iter().filter(|c| matches!(assets.sound(c.id), Got::Later)).count() > 0
+    /// Every effect that's heard.
+    pub fn all(&self) -> impl Iterator<Item = i32> {
+        self.cues.iter().map(|c| c.id)
     }
 
     /// Asks for what's heard soon after sample number `from`.
