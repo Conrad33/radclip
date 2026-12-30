@@ -4,6 +4,8 @@
 # Downloads what NVIDIA, Steam and Discord ship today and puts their overlays' DLLs in a folder, for the
 # test that checks RadPlayer still keeps them out (src/overlays.rs, .github/workflows/overlays.yml).
 # Fails, naming the overlay, if one no longer has the DLL RadPlayer looks for, or can't be downloaded.
+# RTSS is checked too, for its opt-out; its only plain download is a mirror that's often unreachable, so
+# not getting it is only a warning.
 # AMD's, Overwolf's, Epic's, EA's, Ubisoft's and Medal's have no plain download, so they aren't checked.
 #
 #   tools/overlay-dlls.sh <folder>
@@ -70,20 +72,22 @@ rtss() {
   v=$(get "${auth[@]}" "$dir" | jq -r '.[] | select(.type == "dir") | .name' | sort -V | tail -n1)
   url=$(get "https://raw.githubusercontent.com/microsoft/winget-pkgs/HEAD/manifests/g/Guru3D/RTSS/$v/Guru3D.RTSS.installer.yaml" |
     tr -d '\r' | sed -n 's/^ *InstallerUrl: *//p' | head -n1)
-  get -g -o "$tmp/rtss.zip" "$url"
+  get -g --retry 1 -o "$tmp/rtss.zip" "$url"
   7z x -y -bso0 -bsp0 -o"$tmp/rtss-setup" "$tmp/rtss.zip"
   7z x -y -bso0 -bsp0 -o"$tmp/RTSS" "$(find "$tmp/rtss-setup" -name '*.exe' -print -quit)"
 }
 
 # each in its own shell, so one that fails doesn't stop the others being checked
-# (`(…) || problem` would turn `set -e` off inside)
+# (`(…) || …` would turn `set -e` off inside)
 try() {
   local ok
   set +e
   (set -e; "$1")
   ok=$?
   set -e
-  [ "$ok" = 0 ] || problem "$2 couldn't be downloaded or unpacked. If that lasts, fix $1 in tools/overlay-dlls.sh."
+  [ "$ok" != 0 ] || return 0
+  local what="$2 couldn't be downloaded or unpacked. If that lasts, fix $1 in tools/overlay-dlls.sh."
+  if [ "$1" = rtss ]; then echo "::warning::$what"; else problem "$what"; fi
 }
 
 try nvidia NVIDIA
