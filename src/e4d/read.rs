@@ -444,8 +444,9 @@ impl Reader {
     }
 
     fn said(&mut self, t: f64, who: &str, p: &Json) -> Res<()> {
-        let text = plain(text(p, "text", ""));
-        if !text.is_empty() && self.sign() {
+        // its colours stay
+        let text: String = text(p, "text", "").chars().take(400).collect();
+        if !plain(&text).is_empty() && self.sign() {
             let end = t + float(p, "overhead_remaining", 3.)?.clamp(0., 10.);
             let a = self.actor(who)?;
             self.scene().actors[a].said.push(Said { start: t, end, text });
@@ -623,7 +624,7 @@ fn tall(height: i32, left: i32, whole: i32) -> (i32, Option<(i32, i32)>) {
 }
 
 /// Text without the tags that colour it.
-pub fn plain(text: &str) -> String {
+fn plain(text: &str) -> String {
     let mut out = String::new();
     let mut rest = text;
     while let Some(i) = rest.find('<') {
@@ -779,7 +780,7 @@ pub mod tests {
         assert_eq!(shown(0.85), [(0, 0), (1, 1), (2, 2), (3, 3)]);
         assert_eq!(shown(0.95), [(1, 1), (2, 2), (3, 3), (4, 0)], "the fifth goes where the first was");
         assert_eq!(shown(1.8), [(4, 0), (9, 1)]);
-        assert_eq!([0.6, 1.2, 1.5].map(|t| a.says_at(t)), [Some("one <3 <3"), Some("two"), None]);
+        assert_eq!([0.6, 1.2, 1.5].map(|t| a.says_at(t)), [Some("<col=ff0000>one</col> <lt>3 <3"), Some("two"), None]);
         assert_eq!((a.icons_at(0.4), a.icons_at(0.6)), (&[][..], &[(440, 2), (9, 1)][..]));
     }
 
