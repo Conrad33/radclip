@@ -198,12 +198,18 @@ pub fn least_pitch(higher: f64) -> f64 {
     (higher * 0.75).clamp(PITCH.0, PITCH.1)
 }
 
-/// The middle mouse button turning the camera: it catches up with the pointer over a few cycles, and
-/// slows down over a few when let go.
+/// Twice how far the arrow keys turn the camera in a cycle, right and up, once it's at full speed.
+const ARROWS: [i32; 2] = [24, 12];
+
+/// The middle mouse button and the arrow keys turning the camera: with the button it catches up with the
+/// pointer over a few cycles, with the keys it gets going over a few, and it slows down over a few when
+/// they're let go. The button counts if both are held.
 #[derive(Default)]
 pub struct Turn {
     /// the pointer it has caught up with, while the button is held
     last: Option<[i32; 2]>,
+    /// which way the arrow keys that are held turn it: right and up, each -1, 0 or 1
+    keys: [i32; 2],
     /// twice how far it turns in a cycle
     speed: [i32; 2],
     /// what the cycle now turns it by, and how much of that is done
@@ -221,9 +227,14 @@ impl Turn {
         self.last = None;
     }
 
+    /// The arrow keys that are held now.
+    pub fn keys(&mut self, keys: [i32; 2]) {
+        self.keys = keys;
+    }
+
     /// Whether it's still turning, or may.
     pub fn active(&self) -> bool {
-        self.last.is_some() || self.speed != [0; 2] || self.now != [0.; 2]
+        self.last.is_some() || self.keys != [0; 2] || self.speed != [0; 2] || self.now != [0.; 2]
     }
 
     /// How far the camera turns in some seconds, right and up, with the pointer at a place.
@@ -251,7 +262,11 @@ impl Turn {
             self.speed = [by[0] * -2, by[1] * 2];
             *last = std::array::from_fn(|i| if by[i].abs() == 1 { at[i] } else { i32::midpoint(last[i], at[i]) });
         } else {
-            self.speed = self.speed.map(|s| s / 2);
+            self.speed = std::array::from_fn(|i| {
+                let s = self.speed[i];
+                // whole numbers, as in the game: it stops one short of full speed
+                if self.keys[i] == 0 { s / 2 } else { s + (self.keys[i] * ARROWS[i] - s) / 2 }
+            });
         }
         self.speed.map(|s| s / 2)
     }
@@ -300,6 +315,48 @@ mod tests {
         assert_eq!((t.go(1., [5, 5]), t.active()), ([0.; 2], true));
         t.release();
         assert!(!t.active());
+    }
+
+    /// How far the arrow keys turn it, held for some seconds and then let go.
+    fn arrows(keys: [i32; 2], frame: f64, held: f64) -> [f64; 2] {
+        let mut t = Turn::default();
+        t.keys(keys);
+        let (mut sum, mut time) = ([0.; 2], 0.);
+        while t.active() {
+            if time >= held - 1e-9 {
+                t.keys([0; 2]);
+            }
+            let by = t.go(frame, [0; 2]);
+            (0..2).for_each(|i| sum[i] += by[i]);
+            time += frame;
+        }
+        sum
+    }
+
+    #[test]
+    fn the_arrow_keys_turn_it_as_the_game_does() {
+        // it gets going, goes on at 11 and 5 a cycle, and slows down
+        let right = 6. + 9. + 10. + 7. * 11. + (5. + 2. + 1.);
+        let up = 3. + 4. + 5. + 7. * 5. + (2. + 1.);
+        assert_eq!(arrows([1, 1], CYCLE, 10. * CYCLE), [right, up]);
+        assert_eq!(arrows([-1, -1], CYCLE, 10. * CYCLE), [-right, -up]);
+        assert_eq!(arrows([0, 1], CYCLE, 10. * CYCLE), [0., up]);
+        // as fast whatever the frame rate
+        for fps in [25., 100., 200.] {
+            let [x, y] = arrows([1, -1], 1. / fps, 1.);
+            assert!((x - (right + 40. * 11.)).abs() < 1e-6 && (y + up + 40. * 5.).abs() < 1e-6, "{fps}: {x} {y}");
+        }
+    }
+
+    #[test]
+    fn a_drag_counts_before_the_arrow_keys() {
+        let mut t = Turn::default();
+        t.press([100, 100]);
+        t.keys([1, 1]);
+        assert_eq!(t.go(CYCLE, [110, 100]), [-10., 0.]);
+        t.release();
+        // on from the speed it had
+        assert_eq!(t.go(CYCLE, [110, 100]), [1., 3.]);
     }
 
     #[test]

@@ -16,7 +16,7 @@ fn all(app: &App) -> Rect {
 
 /// The video itself: a click plays or pauses (or only closes the open menu, panel or list), a double
 /// click goes full screen, and a right click opens its menu. In a recording, dragging with the middle button
-/// turns the camera, as in the game, and the wheel zooms, from where the recorded camera was if that's what
+/// and the arrow keys turn the camera, as in the game, and the wheel zooms, from where the recorded camera was if that's what
 /// is shown. W, A, S and D move what it looks at away from the player.
 pub fn video(ui: &mut Ui, app: &mut App) {
     let recording = app.recording() && app.ready();
@@ -53,11 +53,27 @@ pub fn video(ui: &mut Ui, app: &mut App) {
     }
 }
 
-/// How far the middle mouse button turns a recording's camera in this frame.
+/// Whether keys are for a recording's camera, and not for a menu or something that has the keyboard.
+fn camera_has_keys(ui: &Ui, app: &App) -> bool {
+    !app.about.open && !ui.ctx().egui_wants_keyboard_input() && !egui::Popup::is_any_open(ui.ctx())
+}
+
+/// Which of two opposite keys is held, as 1 or -1: of both the first counts, as in the game.
+fn one(i: &egui::InputState, a: Key, b: Key) -> i32 {
+    if i.key_down(a) { 1 } else { -i32::from(i.key_down(b)) }
+}
+
+/// How far the middle mouse button and the arrow keys turn a recording's camera in this frame.
 fn turned(ui: &Ui, app: &mut App, video: &egui::Response) -> [f64; 2] {
     let (down, from, at, dt) = ui.input(|i| (i.pointer.middle_down(), i.pointer.press_origin(), i.pointer.latest_pos(), i.unstable_dt));
     let dots = |p: Option<egui::Pos2>| p.map_or([0; 2], |p| [p.x as i32, p.y as i32]);
     let going = app.turn.active();
+    let has_keys = camera_has_keys(ui, app);
+    app.turn.keys(if has_keys {
+        ui.input(|i| [-one(i, Key::ArrowLeft, Key::ArrowRight), one(i, Key::ArrowUp, Key::ArrowDown)])
+    } else {
+        [0; 2]
+    });
     if !down {
         app.turn.release();
     } else if video.is_pointer_button_down_on() {
@@ -72,19 +88,30 @@ fn turned(ui: &Ui, app: &mut App, video: &egui::Response) -> [f64; 2] {
 }
 
 /// The keys that move a recording's camera.
-pub const CAMERA_KEYS: [Key; 8] = [Key::W, Key::S, Key::A, Key::D, Key::R, Key::F, Key::PageUp, Key::PageDown];
+pub const CAMERA_KEYS: [Key; 12] = [
+    Key::W,
+    Key::S,
+    Key::A,
+    Key::D,
+    Key::R,
+    Key::F,
+    Key::PageUp,
+    Key::PageDown,
+    Key::ArrowLeft,
+    Key::ArrowRight,
+    Key::ArrowUp,
+    Key::ArrowDown,
+];
 
 /// Moves what a recording's camera looks at by the keys that are held.
 fn roamed(ui: &Ui, app: &mut App) {
     let on = app.free_camera() == Some(true);
     let (mut held, mut faster, dt) = (e4d::Held::default(), 0, ui.input(|i| i.unstable_dt));
-    if !app.about.open && !ui.ctx().egui_wants_keyboard_input() {
+    if camera_has_keys(ui, app) {
         ui.input(|i| {
-            // of two opposite ones the first counts, as in the game
-            let one = |a, b| if i.key_down(a) { 1 } else { -i32::from(i.key_down(b)) };
             // up only once it's on, and down once it has left the player: until then F is full screen
-            let up = if on && (app.away() || i.key_down(Key::R)) { one(Key::R, Key::F) } else { 0 };
-            held = e4d::Held { to: [-one(Key::A, Key::D), one(Key::W, Key::S), up], slow: i.modifiers.shift };
+            let up = if on && (app.away() || i.key_down(Key::R)) { one(i, Key::R, Key::F) } else { 0 };
+            held = e4d::Held { to: [-one(i, Key::A, Key::D), one(i, Key::W, Key::S), up], slow: i.modifiers.shift };
             faster = i.num_presses(Key::PageUp) as i32 - i.num_presses(Key::PageDown) as i32;
         });
     }

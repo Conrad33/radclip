@@ -935,6 +935,94 @@ fn leaving_the_recorded_camera_says_so_once() {
 }
 
 #[test]
+fn the_arrow_keys_turn_a_recordings_camera() {
+    use egui::Key;
+    let (mut h, dir) = recording_with_camera("arrows");
+    let start = h.state().engine.pose().unwrap().camera;
+    let view = |h: &Harness<'_, App>| h.state().engine.view().camera;
+    // how far some keys held together turn it, until it stops
+    let turned = |h: &mut Harness<'_, App>, keys: &[Key]| {
+        let was = view(h);
+        for k in keys {
+            h.key_down(*k);
+        }
+        h.run_steps(10);
+        for k in keys {
+            h.key_up(*k);
+        }
+        h.run_steps(1);
+        while h.state().turn.active() || h.state().roam.active() {
+            h.run_steps(1);
+        }
+        let now = view(h);
+        [(now.yaw - was.yaw + 1024.0).rem_euclid(2048.0) - 1024.0, now.pitch - was.pitch]
+    };
+    // on the recorded camera the first press leaves it, from exactly where it was
+    h.key_down(Key::ArrowRight);
+    h.run_steps(3);
+    h.key_up(Key::ArrowRight);
+    while h.state().turn.active() {
+        h.run_steps(1);
+    }
+    let v = h.state().engine.view();
+    assert!(!v.recorded && v.loose.is_none());
+    assert!((v.camera.pitch - start.pitch).abs() < 1e-6 && (v.camera.zoom - start.zoom).abs() < 1e-6, "{v:?} {start:?}");
+    let by = (v.camera.yaw - start.yaw).rem_euclid(2048.0);
+    assert!(by > 1.0 && by < 200.0, "{by}");
+    assert_eq!(said(&mut h).as_deref(), Some("Free camera enabled"));
+    // each its own way, and the first of two opposite ones
+    let [x, y] = turned(&mut h, &[Key::ArrowRight]);
+    assert!(x > 10.0 && y == 0.0, "{x} {y}");
+    let [x, y] = turned(&mut h, &[Key::ArrowLeft]);
+    assert!(x < -10.0 && y == 0.0, "{x} {y}");
+    let [x, y] = turned(&mut h, &[Key::ArrowUp]);
+    assert!(x == 0.0 && y > 5.0, "{x} {y}");
+    let [x, y] = turned(&mut h, &[Key::ArrowDown]);
+    assert!(x == 0.0 && y < -5.0, "{x} {y}");
+    let [x, y] = turned(&mut h, &[Key::ArrowRight, Key::ArrowLeft, Key::ArrowDown, Key::ArrowUp]);
+    assert!(x < -10.0 && y > 5.0, "{x} {y}");
+    assert_eq!(said(&mut h), None);
+    // along with the keys that move it
+    assert!(turned(&mut h, &[Key::ArrowRight, Key::W])[0] > 10.0 && h.state().away());
+    // held to the end of how far it goes
+    h.key_down(Key::ArrowUp);
+    h.run_steps(300);
+    assert!((view(&h).pitch - 383.0).abs() < 1e-6, "{}", view(&h).pitch);
+    // it stops when another window is used
+    h.key_down(Key::ArrowLeft);
+    h.run_steps(5);
+    h.event(egui::Event::WindowFocused(false));
+    h.run_steps(60);
+    assert!(!h.state().turn.active());
+    h.event(egui::Event::WindowFocused(true));
+    h.run_steps(2);
+    // not with About open, or while something has the keyboard
+    h.state_mut().about.open = true;
+    h.run_steps(2);
+    assert_eq!(turned(&mut h, &[Key::ArrowRight]), [0.0; 2]);
+    h.state_mut().about.open = false;
+    h.run_steps(2);
+    h.get_by_label("Settings").focus();
+    h.run_steps(2);
+    assert_eq!(turned(&mut h, &[Key::ArrowRight]), [0.0; 2]);
+    drop(h);
+    std::fs::remove_dir_all(dir).unwrap();
+    // with no camera of the game's they turn around the player, as a drag does, and say nothing
+    let (mut h, dir) = recording("arrows-around-player");
+    h.state_mut().set_playing(false);
+    until(&mut h, "a frame", |a| a.engine.pose().is_some());
+    let was = view(&h);
+    h.key_down(Key::ArrowLeft);
+    h.run_steps(10);
+    h.key_up(Key::ArrowLeft);
+    h.run_steps(30);
+    assert!(view(&h).yaw != was.yaw && !h.state().away() && said(&mut h).is_none());
+    assert!(h.query_by_label("Exit free camera").is_none());
+    drop(h);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn a_button_goes_back_to_the_recorded_camera() {
     let name = "Exit free camera";
     let (mut h, dir) = recording_with_camera("back");

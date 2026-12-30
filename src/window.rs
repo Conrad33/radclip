@@ -1782,6 +1782,20 @@ mod tests {
         with(|h| h.app.set_playing(false));
         let at = || with(|h| h.app.engine.view().loose).unwrap();
         assert!(f_fills_the_screen());
+        // the arrow keys turn it, and don't seek or change the volume
+        let now = || with(|h| (h.app.shown_t(), h.app.prefs.volume, h.app.engine.view().recorded)).unwrap();
+        let start = now();
+        for (key, i, way) in [(VK_RIGHT, 0, 1.), (VK_LEFT, 0, -1.), (VK_UP, 1, 1.), (VK_DOWN, 1, -1.)] {
+            let camera = || with(|h| h.app.engine.pose()).flatten().map(|p| [p.camera.yaw, p.camera.pitch]).unwrap();
+            let was = camera();
+            held(key, 200);
+            spin(2000, &|h| !h.app.turn.active());
+            spin(200, &|_| false);
+            let by = camera()[i] - was[i];
+            assert!(((by + 1024.).rem_euclid(2048.) - 1024.) * way > 1., "{key:?}: {by}");
+        }
+        assert_eq!((now(), start.2), ((start.0, start.1, false), true));
+        with(|h| h.app.see_as_recorded(true));
         // turned or zoomed, but still around the player
         with(|h| h.app.see_as_recorded(false));
         assert!(f_fills_the_screen());
@@ -1815,6 +1829,22 @@ mod tests {
         std::fs::write(&path, file(4, &[serde_json::json!({"type": "osrs.camera", "elapsed_s": 0.1, "payload": camera})])).unwrap();
         camera_keys(&path.to_string_lossy());
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn the_arrow_keys_still_seek_in_a_video() {
+        let _alone = hidden(&format!("{}/test/media/alpha.mp4", env!("CARGO_MANIFEST_DIR")));
+        assert!(spin(20_000, &|h| h.app.ready() && h.app.starting.is_none()), "the video didn't open");
+        with(|h| {
+            h.app.set_playing(false);
+            h.app.seek_to(0.);
+        });
+        assert!(spin(20_000, &|h| !h.app.engine.seeking() && h.app.shown_t() < 0.1));
+        pressed(VK_RIGHT);
+        assert!(spin(20_000, &|h| h.app.shown_t() > 0.5), "it didn't seek");
+        pressed(VK_LEFT);
+        assert!(spin(20_000, &|h| h.app.shown_t() < 0.1), "it didn't seek back");
+        HOST.with(|h| h.borrow_mut().take());
     }
 
     #[test]
