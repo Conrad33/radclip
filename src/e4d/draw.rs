@@ -916,8 +916,8 @@ mod tests {
         assert_eq!(shown(0.8, [0.; 3], 1000., 1024.), [0; 3], "and only in its own direction");
     }
 
-    /// How long each part of a picture takes while the camera flies around and turns in `RADCLIP_E4D`'s
-    /// first recording, playing and paused.
+    /// How long each part of a picture takes while `RADCLIP_E4D`'s first recording plays, with the camera left
+    /// alone, turned and flown, and while it's paused and the camera flies, in the sizes `RADCLIP_SHAPE` gives.
     #[test]
     #[ignore = "needs a recording, and downloads from the archive"]
     fn a_flight_is_measured() {
@@ -938,53 +938,52 @@ mod tests {
             q.unwrap()
         };
         let (whole, from, to) = (query(D3D11_QUERY_TIMESTAMP_DISJOINT), query(D3D11_QUERY_TIMESTAMP), query(D3D11_QUERY_TIMESTAMP));
-        let size = (2560, 1440);
-        stage.size = size;
-        println!("{} pieces, {} of them in view", stage.at(3.).things.len(), {
-            let mut p = stage.at(3.);
-            let eye = stage.eye(&mut p, 3., &Camera::default(), false);
-            p.things.iter().filter(|t| eye.shows(middle(t, p.focus), t.mesh.about().reach, 16. / 9.)).count()
-        });
-        for playing in [true, false] {
-            let mut took: [Vec<f64>; 4] = Default::default();
-            for i in 0..700 {
-                let t = 3. + if playing { f64::from(i) / 60. } else { 0. };
-                let turn = f64::from(i) / 700. * std::f64::consts::TAU;
-                let c = stage.rec.scenes[0].centre(t, false).unwrap();
-                stage.loose = Some([(c.x + 15. * turn.sin()) * 128., (c.y + 15. * turn.cos()) * 128., 200.]);
-                let start = std::time::Instant::now();
-                let mut p = stage.at(t);
-                let eye = stage.eye(&mut p, t, &Camera { yaw: f64::from(i) * 9., pitch: 200., zoom: 512. }, false);
-                let staged = start.elapsed();
-                // SAFETY: the queries are alive, and read into locals of their sizes once they're done.
-                let shown = unsafe {
-                    gpu.ctx.Begin(&whole);
-                    gpu.ctx.End(&from);
+        let shapes = std::env::var("RADCLIP_SHAPE").unwrap_or("1600x1000;2560x1440".into());
+        for shape in shapes.split(';') {
+            let (w, h) = shape.split_once('x').unwrap();
+            let size = (w.parse().unwrap(), h.parse().unwrap());
+            stage.size = size;
+            for (way, playing, turning, flying) in
+                [("playing", true, false, false), ("turning", true, true, false), ("flying", true, true, true), ("paused", false, true, true)]
+            {
+                let mut took: [Vec<f64>; 4] = Default::default();
+                for i in 0..700 {
+                    let t = 3. + if playing { f64::from(i) / 60. } else { 0. };
+                    let turn = f64::from(i) / 700. * std::f64::consts::TAU;
+                    let c = stage.rec.scenes[0].centre(t, false).unwrap();
+                    stage.loose = flying.then(|| [(c.x + 15. * turn.sin()) * 128., (c.y + 15. * turn.cos()) * 128., 200.]);
+                    let yaw = if turning { f64::from(i) * 9. } else { 0. };
                     let start = std::time::Instant::now();
-                    up.drawn(size, 0., 0., |to| painter.draw(&p, &eye, &mut stage.assets, to, size).map(|_| ())).unwrap();
-                    let drawn = start.elapsed();
-                    gpu.ctx.End(&to);
-                    gpu.ctx.End(&whole);
-                    let (mut d, mut a, mut b) = (D3D11_QUERY_DATA_TIMESTAMP_DISJOINT::default(), 0u64, 0u64);
-                    while gpu.ctx.GetData(&whole, Some((&raw mut d).cast()), size_of_val(&d) as u32, 0).is_err() || d.Frequency == 0 {}
-                    while gpu.ctx.GetData(&from, Some((&raw mut a).cast()), 8, 0).is_err() || a == 0 {}
-                    while gpu.ctx.GetData(&to, Some((&raw mut b).cast()), 8, 0).is_err() || b == 0 {}
-                    [staged.as_secs_f64(), drawn.as_secs_f64(), (b - a) as f64 / d.Frequency as f64]
-                };
-                // the first ones load things
-                if i >= 100 {
-                    let all = [shown[0], shown[1], shown[2], shown[0] + shown[1]];
-                    took.iter_mut().zip(all).for_each(|(t, v)| t.push(v * 1000.));
+                    let mut p = stage.at(t);
+                    let eye = stage.eye(&mut p, t, &Camera { yaw, pitch: 200., zoom: 512. }, false);
+                    let staged = start.elapsed();
+                    // SAFETY: the queries are alive, and read into locals of their sizes once they're done.
+                    let shown = unsafe {
+                        gpu.ctx.Begin(&whole);
+                        gpu.ctx.End(&from);
+                        let start = std::time::Instant::now();
+                        up.drawn(size, 0., 0., |to| painter.draw(&p, &eye, &mut stage.assets, to, size).map(|_| ())).unwrap();
+                        let drawn = start.elapsed();
+                        gpu.ctx.End(&to);
+                        gpu.ctx.End(&whole);
+                        let (mut d, mut a, mut b) = (D3D11_QUERY_DATA_TIMESTAMP_DISJOINT::default(), 0u64, 0u64);
+                        while gpu.ctx.GetData(&whole, Some((&raw mut d).cast()), size_of_val(&d) as u32, 0).is_err() || d.Frequency == 0 {}
+                        while gpu.ctx.GetData(&from, Some((&raw mut a).cast()), 8, 0).is_err() || a == 0 {}
+                        while gpu.ctx.GetData(&to, Some((&raw mut b).cast()), 8, 0).is_err() || b == 0 {}
+                        [staged.as_secs_f64(), drawn.as_secs_f64(), (b - a) as f64 / d.Frequency as f64]
+                    };
+                    // the first ones load things
+                    if i >= 100 {
+                        let all = [shown[0], shown[1], shown[2], shown[0] + shown[1]];
+                        took.iter_mut().zip(all).for_each(|(t, v)| t.push(v * 1000.));
+                    }
                 }
-            }
-            for (name, t) in ["what's in view", "drawing", "graphics card", "both on the processor"].iter().zip(&mut took) {
-                t.sort_by(f64::total_cmp);
-                let average = t.iter().sum::<f64>() / t.len() as f64;
-                println!(
-                    "playing {playing}, {name}: average {average:.2} ms, 99% {:.2}, worst {:.2}",
-                    t[t.len() * 99 / 100],
-                    t[t.len() - 1]
-                );
+                for (name, t) in ["what's in view", "drawing", "graphics card", "both on the processor"].iter().zip(&mut took) {
+                    t.sort_by(f64::total_cmp);
+                    let average = t.iter().sum::<f64>() / t.len() as f64;
+                    let (most, worst) = (t[t.len() * 99 / 100], t[t.len() - 1]);
+                    println!("{shape} {way}, {name}: average {average:.2} ms, 99% {most:.2}, worst {worst:.2}");
+                }
             }
         }
     }
