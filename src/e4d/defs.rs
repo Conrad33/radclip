@@ -274,13 +274,14 @@ pub fn object(data: &[u8]) -> Res<ObjectDef> {
             op @ (1 | 5 | 6 | 7) => {
                 let count = b.u8()?;
                 let (kinds, wide) = (op == 1 || op == 6, op >= 6);
-                if count > 0 {
-                    (d.models, d.kinds) = (vec![], vec![]);
-                }
+                // a second list has simpler ones, for the game's low detail
+                let more = !d.models.is_empty();
                 for _ in 0..count {
-                    d.models.push(model(&mut b, wide)? as u32);
-                    if kinds {
-                        d.kinds.push(b.u8()?);
+                    let one = model(&mut b, wide)? as u32;
+                    let kind = if kinds { Some(b.u8()?) } else { None };
+                    if !more {
+                        d.models.push(one);
+                        d.kinds.extend(kind);
                     }
                 }
             }
@@ -560,6 +561,14 @@ mod tests {
         let d = object(&data).unwrap();
         assert_eq!((d.models, d.kinds, d.size, d.animation), (vec![5, 6], vec![10, 22], (3, 1), -1));
         assert_eq!((d.paint.colours, d.mirrored, d.offset), (vec![(1, 2)], true, [-1, 0, 0]));
+    }
+
+    #[test]
+    fn an_objects_first_models_are_the_ones_drawn() {
+        for data in [&[6, 1, 0, 0, 0, 5, 12, 6, 2, 0, 0, 0, 6, 12, 0, 0, 0, 7, 13, 62, 0][..], &[1, 1, 0, 5, 12, 5, 1, 0, 6, 62, 0]] {
+            let d = object(data).unwrap();
+            assert_eq!((d.models, d.kinds, d.mirrored), (vec![5], vec![12], true), "the second list is for low detail");
+        }
     }
 
     #[test]
