@@ -57,6 +57,8 @@ pub struct ObjectDef {
     pub offset: [i32; 3],
     /// how thick it is as a wall, which moves what hangs on it
     pub thick: i32,
+    /// what's dropped on it lies on top
+    pub table: bool,
 }
 
 /// A creature or an effect.
@@ -72,7 +74,7 @@ pub struct FigureDef {
     pub height: i32,
     /// tiles a creature takes along a side
     pub size: i32,
-    /// a creature drawn instead of players on its tile
+    /// a creature drawn instead of other players on its tile
     pub first: bool,
     /// a creature that isn't on the minimap
     pub unlisted: bool,
@@ -101,6 +103,8 @@ pub struct ItemDef {
     pub moved: [i32; 2],
     /// its number shows even if there's one
     pub stacks: bool,
+    /// what it costs in the game's shops
+    pub price: i32,
     /// a note, something bought back and a placeholder: of which item, and which looks like it (or -1)
     pub note: [i32; 2],
     pub bought: [i32; 2],
@@ -270,12 +274,15 @@ pub fn object(data: &[u8]) -> Res<ObjectDef> {
     let mut d = ObjectDef { size: (1, 1), animation: -1, scene: -1, sign: -1, scale: [128; 3], thick: THICK, ..ObjectDef::default() };
     // if it doesn't say, things with actions can be used, and those only for the ground
     let (mut says, mut acts) = (None, false);
+    // and things in the way have what's dropped on top
+    let (mut holds, mut blocks) = (None, true);
     loop {
         match next_named(&mut b, &mut d.paint, &mut acts, 100, 42)? {
             2 => b.skip_text()?,
             0 => {
                 let thing = !d.models.is_empty() && d.kinds.first().is_none_or(|k| *k == 10);
                 d.used = says.unwrap_or(thing || acts);
+                d.table = holds.unwrap_or(blocks);
                 return Ok(d);
             }
             19 => says = Some(b.u8()? == 1),
@@ -295,9 +302,12 @@ pub fn object(data: &[u8]) -> Res<ObjectDef> {
             }
             14 => d.size.0 = b.u8()?,
             15 => d.size.1 = b.u8()?,
-            17 | 18 | 22 | 23 | 27 | 73 | 74 | 89 | 90 | 94 => {}
+            17 => blocks = false,
+            27 => blocks = true,
+            75 => holds = Some(b.u8()? == 1),
+            18 | 22 | 23 | 73 | 74 | 89 | 90 | 94 => {}
             28 => d.thick = b.u8()?,
-            69 | 75 | 81 | 91 | 95 | 96 => b.skip(1)?,
+            69 | 81 | 91 | 95 | 96 => b.skip(1)?,
             21 => d.contoured = true,
             64 => d.bright = true,
             24 => d.animation = Some(b.u16()?).filter(|a| *a != 0xffff).unwrap_or(-1),
@@ -480,7 +490,7 @@ pub fn npc(data: &[u8]) -> Res<FigureDef> {
 
 pub fn item(data: &[u8]) -> Res<ItemDef> {
     let mut b = Bytes::new(data);
-    let mut d = ItemDef { model: -1, male: [-1; 3], female: [-1; 3], scale: [128; 3], zoom: 2000, ..ItemDef::default() };
+    let mut d = ItemDef { model: -1, male: [-1; 3], female: [-1; 3], scale: [128; 3], zoom: 2000, price: 1, ..ItemDef::default() };
     (d.note, d.bought, d.placeholder) = ([-1; 2], [-1; 2], [-1; 2]);
     let signed = |v: i32| if v > 32_767 { v - 65_536 } else { v };
     loop {
@@ -498,7 +508,8 @@ pub fn item(data: &[u8]) -> Res<ItemDef> {
             2 | 3 | 9 | 35..=39 => b.skip_text()?,
             11 => d.stacks = true,
             15 | 16 | 65 | 160 | 251 => {}
-            12 | 51..=54 => b.skip(4)?,
+            12 => d.price = b.i32()?,
+            51..=54 => b.skip(4)?,
             13 | 14 | 27 | 42 | 115 => b.skip(1)?,
             op @ (23 | 45) => (d.male[0], d.male_offset) = (model(&mut b, op == 45)?, b.u8()?),
             op @ (24 | 46) => d.male[1] = model(&mut b, op == 46)?,

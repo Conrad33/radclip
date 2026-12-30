@@ -11,12 +11,12 @@ use super::ground::{self, SCENE, Terrain, Tile};
 use super::maps::{self, Map};
 use super::minimap::{self, Around, Ground, Mark};
 use super::model::{UNSEEN, rgb};
-use super::recording::{Actor, Afloat, Boat, Look, Object, Recording, Sample, Scene, Seen, last_by};
+use super::recording::{Actor, Afloat, Boat, Drop, Look, Object, Recording, Sample, Scene, Seen, last_by};
 use super::screen::{Drawn, Fit, Show};
 use super::signs::{self, Person};
 use super::sky::Sky;
 use std::cell::Cell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::mem::swap;
 use std::ops::RangeInclusive;
@@ -60,7 +60,7 @@ const SCENES: i32 = 317;
 /// How far from the middle of the minimap its edge can be, in dots.
 const MAP_EDGE: f64 = 108.;
 /// On top of others by this much, for faces in the same place.
-const LAYER: f32 = 0.6;
+pub const LAYER: f32 = 0.6;
 const DECORATION: f32 = 2.;
 
 /// A corner of a triangle, as the shader takes it.
@@ -77,6 +77,12 @@ pub struct Vertex {
     /// how much nearer it counts as when things are in the same place
     pub lift: f32,
 }
+
+/// Set in a vertex's texture if it's of something that comes and goes: it's drawn over what lies under it.
+pub const PASSING: u32 = 1 << 31;
+/// How far below what lies under it something can be, and still be drawn over it. The game paints a tile's
+/// ground, and all floors below that one, before anyone or anything passing there, however high those are.
+pub const UNDER: f32 = 16.;
 
 pub struct Mesh {
     /// tells meshes apart
@@ -96,6 +102,8 @@ pub struct About {
     /// a ball around all of it: its middle and how far it reaches from there
     pub middle: [f32; 3],
     pub reach: f32,
+    /// how high it is
+    top: f32,
     /// as one more than each's number
     textures: HashSet<u32>,
 }
@@ -120,7 +128,7 @@ impl Mesh {
             let middle = [0, 1, 2].map(|i| side(i).iter().sum::<f32>() / 2.);
             let far = |v: &Vertex| (0..3).map(|i| (v.at[i] - middle[i]).powi(2)).sum::<f32>();
             let reach = all().map(far).fold(0., f32::max).sqrt();
-            About { middle, reach, textures: all().step_by(3).map(|v| v.texture).filter(|t| *t > 0).collect() }
+            About { middle, reach, top: side(2)[1], textures: all().step_by(3).map(|v| v.texture).filter(|t| *t > 0).collect() }
         })
     }
 }
@@ -132,6 +140,8 @@ pub struct Placed {
     /// in the game's angles, 2048 to a turn
     pub yaw: i32,
     pub pitch: i32,
+    /// it's ground, or like it: the game paints it before anyone and anything passing there
+    pub low: bool,
 }
 
 /// Everything at a moment, in the order it's drawn.
@@ -145,8 +155,10 @@ pub struct Picture {
     pub floor: Vec<Placed>,
     /// under a bridge
     pub under: Vec<Placed>,
-    pub people: Vec<Placed>,
     pub things: Vec<Placed>,
+    pub people: Vec<Placed>,
+    /// effects, projectiles and what's dropped
+    pub passing: Vec<Placed>,
     /// more of what's under bridges and of things, by square
     pub sets: Vec<Arc<Set>>,
     /// what's flat, over everything else
@@ -987,12 +999,7 @@ impl Stage {
                 icons: a.icons_at(now.t),
             };
             signs::over(&mut self.assets, &person, out);
-            let order = match () {
-                () if first && look.is_none() => 0,
-                () if a.name == "player" => 1,
-                () if npc < 0 || look.is_some() => 2,
-                () => 3,
-            };
+            let order = turn(&a.name, npc, look.is_some(), first);
             let middle = |v: f64| (v * TILE).round() as i32;
             let tile = Some((middle(s.x), middle(s.y))).filter(|(x, y)| size == 1 && x & 127 == 64 && y & 127 == 64);
             all.push(((order, s.slot, i), tile, (s, npc, look)));
@@ -1000,7 +1007,7 @@ impl Stage {
         for (_, _, (s, npc, look)) in one_to_a_tile(all).into_iter().take(MOST) {
             let at = [s.x * TILE, s.y * TILE, now.height(s.x, s.y)];
             match self.person(&s, npc, look, now.t) {
-                Got::Here(mesh) => out.people.push(Placed { mesh, at, yaw: s.orientation, pitch: 0 }),
+                Got::Here(mesh) => out.people.push(Placed { mesh, at, yaw: s.orientation, pitch: 0, low: false }),
                 Got::Later => out.partial = true,
                 Got::Never => {}
             }
@@ -1008,7 +1015,7 @@ impl Stage {
             match self.spell(g.id, 0, now.t - g.start, false) {
                 Got::Here((mesh, turned)) => {
                     let at = [at[0], at[1], at[2] + f64::from(g.height)];
-                    out.things.push(Placed { mesh, at, yaw: s.orientation + turned, pitch: 0 });
+                    out.pass(Got::Here(mesh), at, s.orientation + turned, 0);
                 }
                 Got::Later => out.partial = true,
                 Got::Never => {}
@@ -1048,13 +1055,63 @@ impl Stage {
     }
 
     fn drops(&mut self, now: &Moment, out: &mut Picture) {
+        let mut piles: BTreeMap<(i32, i32), Vec<&Drop>> = BTreeMap::new();
         for d in now.scene.drops.iter().filter(|d| now.t >= d.start && now.t < d.end && d.plane == now.centre.plane) {
             let (x, y) = (f64::from(d.x) + 0.5, f64::from(d.y) + 0.5);
             if now.shows(x, y) {
-                let mesh = self.mesh(&Key::Item(d.id, d.quantity), None, None);
-                out.put(mesh, [x * TILE, y * TILE, now.height(x, y)], 0, 0);
+                piles.entry((d.x, d.y)).or_default().push(d);
             }
         }
+        for ((x, y), all) in piles {
+            let mut dearest: Option<(i64, usize)> = None;
+            for (i, d) in all.iter().enumerate() {
+                let price = self.price(d);
+                out.partial |= matches!(price, Got::Later);
+                let Got::Here(price) = price else { continue };
+                if dearest.is_none_or(|(most, _)| price > most) {
+                    dearest = Some((price, i));
+                }
+            }
+            let up = self.table(now, x, y);
+            let (x, y) = (f64::from(x) + 0.5, f64::from(y) + 0.5);
+            let at = [x * TILE, y * TILE, now.height(x, y) + f64::from(up)];
+            for d in on_top(&all, dearest.map_or(0, |d| d.1), |d| d.id) {
+                let mesh = self.mesh(&Key::Item(d.id, d.quantity), None, None);
+                out.pass(mesh, at, 0, 0);
+            }
+        }
+    }
+
+    /// What the game goes by for which of the items on a tile are shown.
+    fn price(&mut self, d: &Drop) -> Got<i64> {
+        let own = here!(self.assets.item(d.id));
+        let price = if own.note[1] >= 0 { here!(self.assets.item(own.note[0])).price } else { own.price };
+        let stacks = own.stacks || own.note[1] >= 0;
+        Got::Here(i64::from(price) * if stacks { i64::from(d.quantity) + 1 } else { 1 })
+    }
+
+    /// How high what's on a tile is, for something dropped on it.
+    fn table(&mut self, now: &Moment, x: i32, y: i32) -> f32 {
+        let mut up = 0f32;
+        let (sx, sy) = (x.div_euclid(SQUARE), y.div_euclid(SQUARE));
+        for key in (sx - 1..=sx).flat_map(|sx| (sy - 1..=sy).map(move |sy| (now.centre.plane, sx, sy))) {
+            for i in self.squares.get(&key).cloned().unwrap_or_default() {
+                let Some(track) = now.scene.objects.get(i) else { continue };
+                let Some(o) = last_by(track, now.t, |o| o.t).map(|j| &track[j]) else { continue };
+                if !o.present || !matches!(o.kind, 10 | 11) || o.x > x || o.y > y {
+                    continue;
+                }
+                let Some(def) = self.assets.object(o.id).here().filter(|d| d.table) else { continue };
+                let (cx, cy) = Assets::centre(&def, o);
+                if f64::from(x) + 0.5 < 2. * cx - f64::from(o.x) && f64::from(y) + 0.5 < 2. * cy - f64::from(o.y) {
+                    // what moves has no height
+                    if let Some((p, false)) = self.object(now, o).here() {
+                        up = up.max(p.mesh.about().top);
+                    }
+                }
+            }
+        }
+        up
     }
 
     fn effects(&mut self, now: &Moment, out: &mut Picture) {
@@ -1068,7 +1125,7 @@ impl Stage {
             let from = if e.flight.is_some() { now.height(p.x, p.y) } else { 0. };
             match self.spell(e.id, e.frame, now.t - e.start + e.ran, true) {
                 Got::Here((mesh, turned)) => {
-                    out.put(Got::Here(mesh), [p.x * TILE, p.y * TILE, from + p.height], p.yaw + turned, p.pitch);
+                    out.pass(Got::Here(mesh), [p.x * TILE, p.y * TILE, from + p.height], p.yaw + turned, p.pitch);
                 }
                 Got::Later => out.partial = true,
                 Got::Never => {}
@@ -1118,7 +1175,14 @@ impl Stage {
     }
 
     /// Adds the ground of a square, once it's made: `make` gives nothing if it can't be yet.
-    fn put_floor(&mut self, tops: bool, key: (i32, i32, i32), far: bool, out: &mut Picture, make: impl FnOnce(&mut Self) -> Option<Mesh>) {
+    fn put_floor(
+        &mut self,
+        (tops, low): (bool, bool),
+        key: (i32, i32, i32),
+        far: bool,
+        out: &mut Picture,
+        make: impl FnOnce(&mut Self) -> Option<Mesh>,
+    ) {
         let kept = |s: &Self| if tops { s.tops.get(&key).cloned() } else { s.floors.get(&key).cloned() };
         let mesh = if let Some(m) = kept(self) {
             m
@@ -1134,14 +1198,14 @@ impl Stage {
         };
         if !mesh.solid.is_empty() {
             let at = [f64::from(key.1 * SQUARE) * TILE, f64::from(key.2 * SQUARE) * TILE, 0.];
-            out.floor.push(Placed { mesh, at, yaw: 0, pitch: 0 });
+            out.floor.push(Placed { mesh, at, yaw: 0, pitch: 0, low });
         }
     }
 
     fn ground(&mut self, now: &Moment, planes: RangeInclusive<i32>, out: &mut Picture) {
         self.each(now, planes, out, |s, key @ (plane, sx, sy), far, out| {
             let (x0, y0) = (sx * SQUARE, sy * SQUARE);
-            s.put_floor(false, key, far, out, |s| {
+            s.put_floor((false, plane <= now.centre.plane), key, far, out, |s| {
                 if now.is_past((sx, sy)) && matches!(s.fill(now, (sx, sy)), Got::Later) {
                     return None;
                 }
@@ -1171,7 +1235,7 @@ impl Stage {
             if !known || (now.is_past((sx, sy)) && s.filled.get(&(sx, sy)) != Some(&true)) {
                 return;
             }
-            s.put_floor(true, key, far, out, |s| {
+            s.put_floor((true, false), key, far, out, |s| {
                 let map = maps::number(x0, y0).and_then(|n| s.assets.map(n).here())?;
                 let terrain = s.land(now, x0, y0);
                 let mut tiles = vec![];
@@ -1390,8 +1454,9 @@ impl Stage {
                     }
                 }
             };
-            if let Some(p) = placed {
+            if let Some(mut p) = placed {
                 let under = self.under(now, o);
+                p.low = under || plane < now.centre.plane || lies(o.kind, &p.mesh);
                 if let Some(s) = &mut whole {
                     if self.moving.contains(&i) {
                         s.moving.push(i);
@@ -1483,7 +1548,7 @@ impl Stage {
         } else {
             here!(self.mesh(&key, frame, None))
         };
-        Got::Here((Placed { mesh, at, yaw: 0, pitch: 0 }, frame.is_some()))
+        Got::Here((Placed { mesh, at, yaw: 0, pitch: 0, low: false }, frame.is_some()))
     }
 
     fn scenery_frame(&mut self, o: &Object, t: f64, thick: i32) -> Got<(Key, Option<(i32, usize)>)> {
@@ -1510,7 +1575,7 @@ impl Stage {
                 Arc::new(mesh)
             });
             let at = [m.at.x * TILE, m.at.y * TILE, m.base];
-            out.floor.push(Placed { mesh: deck.clone(), at, yaw, pitch: 0 });
+            out.floor.push(Placed { mesh: deck.clone(), at, yaw, pitch: 0, low: true });
             let Some(i) = last_by(&m.boat.looks, now.t, |l| l.0) else { continue };
             for o in &m.boat.looks[i].1 {
                 let Some(def) = self.assets.object(o.id).here() else { continue };
@@ -1518,7 +1583,14 @@ impl Stage {
                 let height = m.base + f64::from(m.boat.height(x, y, o.plane));
                 let (x, y) = m.boat.place(m.at, x, y);
                 let mesh = self.scenery_frame(o, now.t, THICK).then(|(key, frame)| self.mesh(&key, frame, None));
-                out.put(mesh, [x * TILE, y * TILE, height], yaw, 0);
+                match mesh {
+                    Got::Here(mesh) => {
+                        let low = lies(o.kind, &mesh);
+                        out.things.push(Placed { mesh, at: [x * TILE, y * TILE, height], yaw, pitch: 0, low });
+                    }
+                    Got::Later => out.partial = true,
+                    Got::Never => {}
+                }
             }
         }
     }
@@ -1550,9 +1622,9 @@ impl Picture {
         self.seen.map(|s| Camera { yaw: s.yaw.rem_euclid(2048.), pitch: s.pitch, zoom: Camera::zoom_of(s.zoom) })
     }
 
-    fn put(&mut self, mesh: Got<Arc<Mesh>>, at: [f64; 3], yaw: i32, pitch: i32) {
+    fn pass(&mut self, mesh: Got<Arc<Mesh>>, at: [f64; 3], yaw: i32, pitch: i32) {
         match mesh {
-            Got::Here(mesh) => self.things.push(Placed { mesh, at, yaw, pitch }),
+            Got::Here(mesh) => self.passing.push(Placed { mesh, at, yaw, pitch, low: false }),
             Got::Later => self.partial = true,
             Got::Never => {}
         }
@@ -1567,7 +1639,7 @@ impl Picture {
 
     /// The textures it needs, as one more than each's number.
     pub fn textures(&self) -> HashSet<u32> {
-        let mut all = self.textures_of([&self.floor, &self.under, &self.people, &self.things].into_iter().flatten());
+        let mut all = self.textures_of([&self.floor, &self.under, &self.things, &self.people, &self.passing].into_iter().flatten());
         all.extend(self.sets.iter().flat_map(|s| &s.textures));
         all
     }
@@ -1594,6 +1666,17 @@ fn clicked(now: &Moment, t: f64, to: [f64; 2]) -> Option<[f64; 3]> {
         .find(|p: &[f64; 3]| now.terrain.height(p[0] / TILE, p[1] / TILE, now.centre.plane).is_some_and(|h| p[2] <= f64::from(h)))
 }
 
+/// When it's someone's turn, as in the game's client: the player, creatures that go before others, other
+/// players, and the rest. `dressed` is for a player, who can look like a creature.
+fn turn(name: &str, npc: i32, dressed: bool, first: bool) -> i32 {
+    match () {
+        () if name == "player" => 0,
+        () if first && !dressed => 1,
+        () if npc < 0 || dressed => 2,
+        () => 3,
+    }
+}
+
 /// Someone: what they're ordered by, and the tile they're in the middle of.
 type Standing<K, T> = (K, Option<(i32, i32)>, T);
 
@@ -1604,6 +1687,20 @@ fn one_to_a_tile<K: Ord + Copy, T>(mut all: Vec<Standing<K, T>>) -> Vec<Standing
     let mut taken = HashSet::new();
     all.retain(|p| p.1.is_none_or(|tile| taken.insert(tile)));
     all
+}
+
+/// Of what's on a tile, oldest first, what the game shows: the dearest and at most two others that aren't
+/// the same. It's drawn last.
+fn on_top<T: Copy>(all: &[T], dearest: usize, id: impl Fn(T) -> i32) -> Vec<T> {
+    let Some(first) = all.get(dearest).copied() else { return vec![] };
+    let mut shown: Vec<T> = vec![];
+    for one in all.iter().copied() {
+        if shown.len() < 2 && id(one) != id(first) && shown.iter().all(|s| id(*s) != id(one)) {
+            shown.push(one);
+        }
+    }
+    shown.push(first);
+    shown
 }
 
 /// The tiles from one to another, the way the game looks for roofs between them.
@@ -1687,6 +1784,11 @@ fn lift(kind: i32) -> f32 {
         4..=8 => LAYER,
         _ => 0.,
     }
+}
+
+/// Whether scenery is on the ground, or as flat as that.
+fn lies(kind: i32, mesh: &Mesh) -> bool {
+    kind == 22 || matches!(kind, 10 | 11) && mesh.about().top <= UNDER
 }
 
 /// Until when meshes were last used that have to go, so no more than `most` corners are left: `all` is when
@@ -1909,8 +2011,76 @@ pub mod tests {
     fn one_of_those_on_a_tile_is_shown() {
         let shown = |all: &[Standing<i32, &'static str>]| one_to_a_tile(all.to_vec()).iter().map(|p| p.2).collect::<Vec<_>>();
         let (here, there) = (Some((64, 64)), Some((192, 64)));
-        assert_eq!(shown(&[(3, here, "cat"), (1, here, "player"), (2, there, "other")]), ["player", "other"]);
-        assert_eq!(shown(&[(1, here, "player"), (0, here, "banker"), (3, None, "giant")]), ["banker", "giant"]);
+        assert_eq!(shown(&[(3, here, "cat"), (0, here, "player"), (2, there, "other")]), ["player", "other"]);
+        assert_eq!(shown(&[(2, here, "other"), (1, here, "banker"), (3, None, "giant")]), ["banker", "giant"]);
+    }
+
+    #[test]
+    fn the_player_shows_first_then_creatures_that_go_before_others() {
+        // a creature that goes first, the player, one that doesn't, and another player who looks like one
+        let all = [("npc:1", 7, false, true), ("player", -1, true, false), ("npc:2", 8, false, false), ("other", 9, true, true)];
+        let shown = |here: &[usize]| {
+            let one = |i: &usize| {
+                let (name, npc, dressed, first) = all[*i];
+                (turn(name, npc, dressed, first), Some((64, 64)), name)
+            };
+            one_to_a_tile(here.iter().map(one).collect()).iter().map(|p| p.2).collect::<Vec<_>>()
+        };
+        assert_eq!(shown(&[0, 1, 2, 3]), ["player"], "over their own followers too");
+        assert_eq!(shown(&[2, 3, 0]), ["npc:1"]);
+        assert_eq!(shown(&[2, 3]), ["other"]);
+        assert_eq!(shown(&[2]), ["npc:2"]);
+    }
+
+    #[test]
+    fn whats_dropped_on_a_table_lies_on_it() {
+        use super::super::cache::tests::{Fake, later};
+        use super::super::cache::{CONFIG, Cache, MODELS};
+        use super::super::defs::{ITEM, OBJECT};
+        use super::super::{model, read};
+        use serde_json::json;
+        let row = |kind: &str, p| json!({"type": kind, "elapsed_s": 0., "payload": p});
+        let ground = json!({"base_x": 3192, "base_y": 3192, "plane": 0, "x": 0,
+            "tiles": vec![vec![json!([23_484, 0, 0, 0]); 104]; 20], "heights": vec![vec![0; 105]; 21]});
+        let object = |x: i32, id: i32, kind: i32| json!({"x": x, "y": 3200, "plane": 0, "id": id, "type": kind, "orientation": 0});
+        // a table of two tiles, one that doesn't hold anything, something flat, and something on the ground
+        let all = [object(3200, 0, 10), object(3203, 1, 10), object(3205, 2, 10), object(3207, 3, 22)];
+        let items: Vec<_> = [3200, 3201, 3202, 3203, 3205].iter().map(|x| json!([x, 3200, 0, 0, 1])).collect();
+        let rows = [
+            row("osrs.region", json!({"base_x": 3192, "base_y": 3192})),
+            row("osrs.ground", ground),
+            row("osrs.object", json!({"scope": "baseline", "objects": all})),
+            row("osrs.ground_items", json!({"scope": "spawned", "items": items})),
+        ];
+        let mut fake = Fake::default();
+        let up = [71, 0xff, 0xce];
+        let table = [&[1, 1, 0, 0, 10, 14, 2][..], &up, &[0]].concat();
+        let holds_none = [&[1, 1, 0, 0, 10, 75, 0][..], &up, &[0]].concat();
+        let objects: [&[u8]; 4] = [&table, &holds_none, &[1, 1, 0, 0, 10, 0], &[1, 1, 0, 0, 22, 0]];
+        fake.add(CONFIG, &[(OBJECT as u16, &objects), (ITEM as u16, &[&[1, 0, 0, 12, 0, 0, 0, 5, 0]])]);
+        fake.add(MODELS, &[(0, &[&model::tests::square()])]);
+        let rec = read::recording(&read::tests::file(1, &rows)[..], || true).unwrap();
+        let mut cache = Cache::new(fake);
+        cache.wait = later();
+        let p = Stage::new(Arc::new(rec), Assets::new(cache)).at(0.5);
+        let mut high: Vec<_> = p.passing.iter().map(|d| ((d.at[0] / TILE) as i32, d.at[2] as i32)).collect();
+        high.sort_unstable();
+        assert_eq!(high, [(3200, 50), (3201, 50), (3202, 0), (3203, 0), (3205, 0)]);
+        // only what's flat is like the ground
+        let [things, _] = p.scenery();
+        let mut low: Vec<_> = things.iter().map(|t| ((t.at[0] / TILE) as i32, t.low)).collect();
+        low.sort_unstable();
+        assert_eq!(low, [(3201, false), (3203, false), (3205, true), (3207, true)]);
+        assert!(p.floor.iter().all(|f| f.low));
+    }
+
+    #[test]
+    fn the_dearest_things_dropped_on_a_tile_show() {
+        let shown = |all: &[(i32, char)], dearest| on_top(all, dearest, |d| d.0).iter().map(|d| d.1).collect::<String>();
+        assert_eq!(shown(&[(1, 'a')], 0), "a");
+        assert_eq!(shown(&[(1, 'a'), (2, 'b'), (3, 'c'), (4, 'd')], 2), "abc");
+        assert_eq!(shown(&[(1, 'a'), (1, 'b'), (2, 'c'), (2, 'd'), (3, 'e')], 1), "ceb", "one of each");
+        assert_eq!(shown(&[], 0), "");
     }
 
     #[test]

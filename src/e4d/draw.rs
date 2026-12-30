@@ -3,7 +3,7 @@
 use super::assets::{Assets, SIDE};
 use super::cache::Got;
 use super::flat::{Anchor, Piece, Sign, Sprite};
-use super::scene::{Eye, Mesh, Picture, Placed, Vertex, painter};
+use super::scene::{Eye, LAYER, Mesh, PASSING, Picture, Placed, UNDER, Vertex, painter};
 use super::sky::BRIGHTNESS;
 use crate::gpu::{Gpu, shader};
 use std::collections::{HashMap, HashSet};
@@ -23,6 +23,10 @@ const FORGET: u64 = 600;
 const FORGET_BODY: u64 = 150;
 /// And the order someone's triangles were drawn in.
 const REORDER: u64 = 8;
+/// What's drawn, by what the game paints before anyone and anything passing: how it's marked, and how much
+/// higher what's passing counts as over it.
+const MARKS: [(u32, f32); 2] = [(1, UNDER), (0, LAYER)];
+const DEPTH: DXGI_FORMAT = DXGI_FORMAT_D32_FLOAT_S8X24_UINT;
 /// The side of the texture with all flat pictures.
 const SHEET: u32 = 2048;
 
@@ -97,8 +101,8 @@ pub struct Painter {
     flow: ID3D11Buffer,
     sampler: ID3D11SamplerState,
     raster: ID3D11RasterizerState,
-    /// writes depth, and only tests it
-    depth: [ID3D11DepthStencilState; 2],
+    /// by `Depth`
+    depth: [ID3D11DepthStencilState; 4],
     blend: ID3D11BlendState,
     /// changes no colours
     blank: ID3D11BlendState,
@@ -121,6 +125,17 @@ pub struct Painter {
 }
 // SAFETY: D3D11 objects are free-threaded except the context, which only its owner uses.
 unsafe impl Send for Painter {}
+
+/// What drawing does with depth, and with the marks.
+#[derive(Clone, Copy)]
+enum Depth {
+    Test,
+    /// marking what's drawn
+    Write,
+    /// only where that mark is
+    TestMarked,
+    WriteMarked,
+}
 
 /// A run of triangles in the moving buffer.
 type Run = std::ops::Range<u32>;
@@ -188,11 +203,24 @@ impl Painter {
             MultisampleEnable: true.into(),
             ..Default::default()
         };
-        let depth = |write| D3D11_DEPTH_STENCIL_DESC {
-            DepthEnable: true.into(),
-            DepthWriteMask: write,
-            DepthFunc: D3D11_COMPARISON_GREATER_EQUAL,
-            ..Default::default()
+        let depth = |write, marks: Option<(D3D11_COMPARISON_FUNC, D3D11_STENCIL_OP)>| {
+            let (func, pass) = marks.unwrap_or((D3D11_COMPARISON_ALWAYS, D3D11_STENCIL_OP_KEEP));
+            let face = D3D11_DEPTH_STENCILOP_DESC {
+                StencilFailOp: D3D11_STENCIL_OP_KEEP,
+                StencilDepthFailOp: D3D11_STENCIL_OP_KEEP,
+                StencilPassOp: pass,
+                StencilFunc: func,
+            };
+            D3D11_DEPTH_STENCIL_DESC {
+                DepthEnable: true.into(),
+                DepthWriteMask: write,
+                DepthFunc: D3D11_COMPARISON_GREATER_EQUAL,
+                StencilEnable: marks.is_some().into(),
+                StencilReadMask: 0xff,
+                StencilWriteMask: 0xff,
+                FrontFace: face,
+                BackFace: face,
+            }
         };
         let mut blend = D3D11_BLEND_DESC::default();
         blend.RenderTarget[0] = D3D11_RENDER_TARGET_BLEND_DESC {
@@ -220,9 +248,13 @@ impl Painter {
                 ..Default::default()
             },
         )?;
-        let depth = [depth(D3D11_DEPTH_WRITE_MASK_ALL), depth(D3D11_DEPTH_WRITE_MASK_ZERO)];
+        let (all, none) = (D3D11_DEPTH_WRITE_MASK_ALL, D3D11_DEPTH_WRITE_MASK_ZERO);
+        let (mark, marked) =
+            (Some((D3D11_COMPARISON_ALWAYS, D3D11_STENCIL_OP_REPLACE)), Some((D3D11_COMPARISON_EQUAL, D3D11_STENCIL_OP_KEEP)));
+        let descs = [depth(none, None), depth(all, mark), depth(none, marked), depth(all, marked)];
+        let mut depth = [const { None }; 4];
         let (mut ctx, mut vs, mut ps, mut depth_ps, mut layout) = (None, None, None, None, None);
-        let (mut samp, mut rast, mut write, mut test, mut mix, mut none, mut view) = (None, None, None, None, None, None, None);
+        let (mut samp, mut rast, mut mix, mut none, mut view) = (None, None, None, None, None);
         // SAFETY: COM calls on a live device; every descriptor, slice and out pointer outlives its call.
         unsafe {
             gpu.dev.CreateDeferredContext(0, Some(&raw mut ctx))?;
@@ -232,12 +264,14 @@ impl Painter {
             gpu.dev.CreateInputLayout(&elements, &vs_code, Some(&raw mut layout))?;
             gpu.dev.CreateSamplerState(&raw const sampler, Some(&raw mut samp))?;
             gpu.dev.CreateRasterizerState(&raw const raster, Some(&raw mut rast))?;
-            gpu.dev.CreateDepthStencilState(&raw const depth[0], Some(&raw mut write))?;
-            gpu.dev.CreateDepthStencilState(&raw const depth[1], Some(&raw mut test))?;
+            for (desc, state) in descs.iter().zip(&mut depth) {
+                gpu.dev.CreateDepthStencilState(&raw const *desc, Some(&raw mut *state))?;
+            }
             gpu.dev.CreateBlendState(&raw const blend, Some(&raw mut mix))?;
             gpu.dev.CreateBlendState(&raw const blank, Some(&raw mut none))?;
             gpu.dev.CreateShaderResourceView(&textures, None, Some(&raw mut view))?;
         }
+        let [test, write, test_marked, write_marked] = depth;
         Ok(Self {
             ctx: made(ctx)?,
             vs: made(vs)?,
@@ -249,7 +283,7 @@ impl Painter {
             flow: constants(&gpu, 16 * TEXTURES as usize)?,
             sampler: made(samp)?,
             raster: made(rast)?,
-            depth: [made(write)?, made(test)?],
+            depth: [made(test)?, made(write)?, made(test_marked)?, made(write_marked)?],
             blend: made(mix)?,
             blank: made(none)?,
             textures,
@@ -308,7 +342,7 @@ impl Painter {
         self.target = None;
         // SAFETY: a COM call that only fills in a local.
         let fine = |f| unsafe { self.gpu.dev.CheckMultisampleQualityLevels(f, 4) }.is_ok_and(|q| q > 0);
-        let samples = if fine(DXGI_FORMAT_B8G8R8A8_UNORM) && fine(DXGI_FORMAT_D32_FLOAT) { 4 } else { 1 };
+        let samples = if fine(DXGI_FORMAT_B8G8R8A8_UNORM) && fine(DEPTH) { 4 } else { 1 };
         let desc = |format, bind: D3D11_BIND_FLAG| D3D11_TEXTURE2D_DESC {
             Width: size.0,
             Height: size.1,
@@ -321,7 +355,7 @@ impl Painter {
             ..Default::default()
         };
         let colour = texture(&self.gpu, &desc(DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_BIND_RENDER_TARGET))?;
-        let depth = texture(&self.gpu, &desc(DXGI_FORMAT_D32_FLOAT, D3D11_BIND_DEPTH_STENCIL))?;
+        let depth = texture(&self.gpu, &desc(DEPTH, D3D11_BIND_DEPTH_STENCIL))?;
         let (mut view, mut depth_view) = (None, None);
         // SAFETY: the textures were made to be drawn into, and the out pointers are live.
         unsafe {
@@ -343,10 +377,11 @@ impl Painter {
         let from = |at: [f64; 3]| std::array::from_fn(|i| (at[i] - focus[i]) as f32);
         let sets: Vec<_> = p.sets.iter().filter(|s| eye.shows(from(s.middle), s.reach, wide)).collect();
         let seen = |p: &&Placed| eye.shows(middle(p, focus), p.mesh.about().reach, wide);
-        let [on_floor, in_people] = [&p.floor, &p.people].map(|all| all.iter().filter(seen).collect::<Vec<_>>());
-        let in_under: Vec<_> = sets.iter().flat_map(|s| &s.under).chain(&p.under).filter(seen).collect();
-        let in_things: Vec<_> = sets.iter().flat_map(|s| &s.things).chain(&p.things).filter(seen).collect();
-        let seen = [&on_floor, &in_under, &in_things, &in_people].into_iter().flatten().copied();
+        let [in_people, in_passing] = [&p.people, &p.passing].map(|all| all.iter().filter(seen).collect::<Vec<_>>());
+        let under = sets.iter().flat_map(|s| &s.under).chain(&p.under);
+        let things = sets.iter().flat_map(|s| &s.things).chain(&p.things);
+        let (low, high): (Vec<_>, Vec<_>) = p.floor.iter().chain(under).chain(things).filter(seen).partition(|p| p.low);
+        let seen = [&low, &high, &in_people, &in_passing].into_iter().flatten().copied();
         let lacks = self.load_textures(p.textures_of(seen), assets) || p.partial;
         if lacks && !p.anyway {
             return Ok(false);
@@ -357,10 +392,10 @@ impl Painter {
             add(&mut moving);
             from..moving.len() as u32
         };
-        let floor = run(&mut |out| moved(out, &on_floor, focus));
-        let under = run(&mut |out| moved(out, &in_under, focus));
-        let things = run(&mut |out| moved(out, &in_things, focus));
-        let clear = run(&mut |out| see_through(out, on_floor.iter().chain(&in_under).chain(&in_things), focus, eye));
+        let lows = run(&mut |out| moved(out, low.iter().filter(|p| moves(p)), focus, 0));
+        let highs = run(&mut |out| moved(out, high.iter().filter(|p| moves(p)), focus, 0));
+        let passing = run(&mut |out| moved(out, in_passing.iter(), focus, PASSING));
+        let clear = run(&mut |out| see_through(out, low.iter().chain(&high), &in_passing, focus, eye));
         let dome = run(&mut |out| out.extend(p.dome.iter().flat_map(|d| &d.corners)));
         self.fill(&moving)?;
         let people = self.painted(&in_people, eye)?;
@@ -395,7 +430,7 @@ impl Painter {
             c.UpdateSubresource(&self.flow, 0, None, flow.as_ptr().cast(), 0, 0);
             c.OMSetRenderTargets(Some(&[Some(view.clone())]), &depth);
             c.ClearRenderTargetView(&view, &[sky[0], sky[1], sky[2], 1.]);
-            c.ClearDepthStencilView(&depth, D3D11_CLEAR_DEPTH.0, 0., 0);
+            c.ClearDepthStencilView(&depth, D3D11_CLEAR_DEPTH.0 | D3D11_CLEAR_STENCIL.0, 0., 0);
             c.RSSetViewports(Some(&[viewport]));
             c.RSSetState(&self.raster);
             c.IASetInputLayout(&self.layout);
@@ -408,30 +443,37 @@ impl Painter {
             c.PSSetSamplers(0, Some(&[Some(self.sampler.clone())]));
         }
         // it goes where the camera does, and everything is drawn over it
-        self.state(false, Some(&self.blend));
-        let [x, y, z] = eye.place();
-        self.run_at(dome, [x, y, z]);
-        self.state(true, None);
-        for (list, run) in [(&on_floor, floor), (&in_under, under), (&in_things, things)] {
-            self.run(run);
+        self.state(Depth::Test, 0, Some(&self.blend));
+        self.run_at(dome, eye.place(), 0.);
+        for (list, run, mark) in [(&low, lows, 1), (&high, highs, 0)] {
+            self.state(Depth::Write, mark, None);
+            self.run_at(run, [0.; 3], 0.);
             self.stored(list, focus)?;
         }
         for (p, r) in in_people.iter().zip(people) {
-            self.state(false, Some(&self.blend));
-            self.body(p, focus);
-            // SAFETY: the run is within the buffer with the order, and that only has corners of this mesh.
-            unsafe { c.DrawIndexed(r.len() as u32, r.start, 0) };
-            // it was drawn in its own order: now what's behind it is known
-            self.state(true, Some(&self.blank));
-            // SAFETY: the shaders are alive, and the run is as above.
-            unsafe {
-                c.PSSetShader(&self.depth_ps, None);
-                c.DrawIndexed(r.len() as u32, r.start, 0);
-                c.PSSetShader(&self.ps, None);
+            for (mark, up) in MARKS {
+                self.state(Depth::TestMarked, mark, Some(&self.blend));
+                self.body(p, focus, up);
+                // SAFETY: the run is within the buffer with the order, and that only has corners of this mesh.
+                unsafe { c.DrawIndexed(r.len() as u32, r.start, 0) };
+                // it was drawn in its own order: now what's behind it is known
+                self.state(Depth::WriteMarked, mark, Some(&self.blank));
+                // SAFETY: the shaders are alive, and the run is as above.
+                unsafe {
+                    c.PSSetShader(&self.depth_ps, None);
+                    c.DrawIndexed(r.len() as u32, r.start, 0);
+                    c.PSSetShader(&self.ps, None);
+                }
             }
         }
-        self.state(false, Some(&self.blend));
-        self.run(clear);
+        for (mark, up) in MARKS {
+            self.state(Depth::WriteMarked, mark, None);
+            self.run_at(passing.clone(), [0.; 3], up);
+        }
+        for (mark, up) in MARKS {
+            self.state(Depth::TestMarked, mark, Some(&self.blend));
+            self.run_at(clear.clone(), [0.; 3], up);
+        }
         self.signs(p, eye, size)?;
 
         let mut list = None;
@@ -465,7 +507,8 @@ impl Painter {
         for p in all {
             let id = p.mesh.id;
             if !self.bodies.contains_key(&id) && !p.mesh.order.is_empty() {
-                let whole: Vec<Vertex> = p.mesh.solid.iter().chain(&p.mesh.clear).copied().collect();
+                let whole = p.mesh.solid.iter().chain(&p.mesh.clear).map(|v| Vertex { texture: v.texture | PASSING, ..*v });
+                let whole: Vec<_> = whole.collect();
                 self.bodies.insert(id, self.store(&whole)?);
             }
             if let Some(b) = self.bodies.get_mut(&id) {
@@ -488,10 +531,10 @@ impl Painter {
     }
 
     /// Makes someone's mesh what's drawn next. Their own order says what's in front, so nothing is lifted.
-    fn body(&self, p: &Placed, focus: [f64; 3]) {
+    fn body(&self, p: &Placed, focus: [f64; 3], up: f32) {
         if let Some(b) = self.bodies.get(&p.mesh.id) {
             let ([x, y, z], (sin, cos)) = (from_focus(p, focus), yaw(p));
-            self.vertices(&b.buffer, [x, y, z, 0., sin, cos, 0., 0.]);
+            self.vertices(&b.buffer, [x, y, z, 0., sin, cos, 0., up]);
         }
     }
 
@@ -530,7 +573,7 @@ impl Painter {
         copied(&self.gpu, &self.ctx, &mut f.corners, &corners, D3D11_BIND_VERTEX_BUFFER)?;
         let to = [2. / size.0 as f32, 2. / size.1 as f32, 1. / SHEET as f32, 0., 0., 0., 0., 0.];
         let (stride, offset, bound) = (size_of::<Corner>() as u32, 0, f.corners.as_ref().map(|c| c.0.clone()));
-        self.state(false, None);
+        self.state(Depth::Test, 0, None);
         let (Some(f), c) = (&self.flat, &self.ctx) else { return Ok(()) };
         // SAFETY: every object is alive until the commands are handed over, `to` is as long as the
         // constants, and the buffer holds `corners`.
@@ -549,10 +592,10 @@ impl Painter {
         Ok(())
     }
 
-    fn state(&self, write: bool, blend: Option<&ID3D11BlendState>) {
+    fn state(&self, depth: Depth, mark: u32, blend: Option<&ID3D11BlendState>) {
         // SAFETY: the states are alive.
         unsafe {
-            self.ctx.OMSetDepthStencilState(&self.depth[usize::from(!write)], 0);
+            self.ctx.OMSetDepthStencilState(&self.depth[depth as usize], mark);
             self.ctx.OMSetBlendState(blend, None, u32::MAX);
         }
     }
@@ -566,14 +609,11 @@ impl Painter {
         }
     }
 
-    /// Draws triangles that move.
-    fn run(&self, r: Run) {
-        self.run_at(r, [0.; 3]);
-    }
-
-    fn run_at(&self, r: Run, at: [f32; 3]) {
+    /// Draws triangles that move. What's passing counts as `up` higher.
+    fn run_at(&self, r: Run, at: [f32; 3], up: f32) {
         if let Some((buffer, _)) = self.moving.as_ref().filter(|_| !r.is_empty()) {
-            self.vertices(buffer, unturned(at));
+            let [x, y, z] = at;
+            self.vertices(buffer, [x, y, z, 0., 0., 1., 1., up]);
             // SAFETY: the run is within what `fill` copied.
             unsafe { self.ctx.Draw(r.len() as u32, r.start) };
         }
@@ -589,7 +629,8 @@ impl Painter {
             let Some(m) = self.meshes.get_mut(&p.mesh.id) else { continue };
             m.used = self.pictures;
             let (buffer, count) = (m.buffer.clone(), m.count);
-            self.vertices(&buffer, unturned(from_focus(p, focus)));
+            let [x, y, z] = from_focus(p, focus);
+            self.vertices(&buffer, [x, y, z, 0., 0., 1., 1., 0.]);
             // SAFETY: the buffer holds that many vertices.
             unsafe { self.ctx.Draw(count, 0) };
         }
@@ -810,19 +851,14 @@ fn placed(p: &Placed, focus: [f64; 3]) -> impl Fn(&Vertex) -> Vertex + use<> {
     }
 }
 
-fn moved(out: &mut Vec<Vertex>, all: &[&Placed], focus: [f64; 3]) {
-    for p in all.iter().filter(|p| moves(p)) {
-        out.extend(p.mesh.solid.iter().map(placed(p, focus)));
+fn moved<'a>(out: &mut Vec<Vertex>, all: impl Iterator<Item = &'a &'a Placed>, focus: [f64; 3], mark: u32) {
+    for p in all {
+        out.extend(p.mesh.solid.iter().map(placed(p, focus)).map(|v| Vertex { texture: v.texture | mark, ..v }));
     }
 }
 
 fn distance(eye: &Eye, t: &[Vertex]) -> f32 {
     t.iter().map(|v| eye.see(v.at)[2]).sum::<f32>() / 3.
-}
-
-/// Where a mesh that isn't turned is, for the shader.
-fn unturned([x, y, z]: [f32; 3]) -> [f32; 8] {
-    [x, y, z, 0., 0., 1., 1., 0.]
 }
 
 /// The sine and cosine of how far someone is turned.
@@ -847,10 +883,16 @@ fn painted_from(m: &Mesh, way: [f32; 3]) -> Vec<u32> {
 }
 
 /// See-through triangles of everything but people, farthest first.
-fn see_through<'a>(out: &mut Vec<Vertex>, from: impl Iterator<Item = &'a &'a Placed>, focus: [f64; 3], eye: &Eye) {
+fn see_through<'a>(
+    out: &mut Vec<Vertex>,
+    stay: impl Iterator<Item = &'a &'a Placed>,
+    passing: &'a [&'a Placed],
+    focus: [f64; 3],
+    eye: &Eye,
+) {
     let mut all = vec![];
-    for m in from.filter(|m| !m.mesh.clear.is_empty()) {
-        all.extend(m.mesh.clear.iter().map(placed(m, focus)));
+    for (m, mark) in stay.map(|m| (m, 0)).chain(passing.iter().map(|m| (m, PASSING))).filter(|m| !m.0.mesh.clear.is_empty()) {
+        all.extend(m.mesh.clear.iter().map(placed(m, focus)).map(|v| Vertex { texture: v.texture | mark, ..v }));
     }
     let mut order: Vec<(f32, &[Vertex; 3])> = all.as_chunks::<3>().0.iter().map(|t| (distance(eye, t), t)).collect();
     order.sort_by(|a, b| b.0.total_cmp(&a.0));
@@ -937,8 +979,13 @@ mod tests {
         };
         let (wall, on) = (face([0, 0, 255, 255], 0., 300., [0, 1, 2, 0, 2, 3]), face([255, 0, 0, 255], 0.6, 97., [0, 1, 3, 1, 2, 3]));
         let mut shown = |first: &[Vertex], second: &[Vertex], yaw: f64, pitch: f64, distance: f64| {
-            let place =
-                |solid: &[Vertex]| Placed { mesh: Arc::new(super::super::scene::tests::mesh(solid)), at: [0.; 3], yaw: 0, pitch: 0 };
+            let place = |solid: &[Vertex]| Placed {
+                mesh: Arc::new(super::super::scene::tests::mesh(solid)),
+                at: [0.; 3],
+                yaw: 0,
+                pitch: 0,
+                low: false,
+            };
             let p = Picture { focus: [0., 0., 100.], things: vec![place(first), place(second)], ..Picture::default() };
             let mut dots = vec![];
             Uploader::new(gpu.clone())
@@ -957,6 +1004,97 @@ mod tests {
                 // whichever is drawn first
                 let both = [shown(&wall, &on, yaw, pitch, distance), shown(&on, &wall, yaw, pitch, distance)];
                 assert_eq!(both, [alone; 2], "{yaw} {pitch} {distance}");
+            }
+        }
+    }
+
+    /// Of each pair that can be in the same place, the one the game paints last shows, and what's really in
+    /// front hides both.
+    #[test]
+    fn whats_passing_goes_over_whats_under_it_and_behind_whats_in_front() {
+        use super::super::cache::tests::Fake;
+        let gpu = Gpu::new().unwrap();
+        let mut painter = Painter::new(gpu.clone()).unwrap();
+        let mut assets = Assets::new(Cache::new(Fake::default()));
+        // flat, facing up, and a wall facing south at `y`
+        let flat = |half: f32, z: f32, colour: [u8; 4]| {
+            let c = [[-half, -half, z], [half, -half, z], [half, half, z], [-half, half, z]];
+            [0, 1, 2, 0, 2, 3].map(|i| Vertex { at: c[i], colour, ..Vertex::default() })
+        };
+        let wall = |half: f32, y: f32, high: f32, colour: [u8; 4]| {
+            let c = [[-half, y, 0.], [half, y, 0.], [half, y, high], [-half, y, high]];
+            [0, 1, 2, 0, 2, 3].map(|i| Vertex { at: c[i], colour, ..Vertex::default() })
+        };
+        let (blue, red, faint) = ([0, 0, 255, 255], [255, 0, 0, 255], [255, 0, 0, 200]);
+        let place = |all: &[Vertex], low: bool| {
+            let mut mesh = super::super::scene::tests::mesh(all);
+            if all[0].colour[3] < 255 {
+                std::mem::swap(&mut mesh.solid, &mut mesh.clear);
+            }
+            Placed { mesh: Arc::new(mesh), at: [0.; 3], yaw: 0, pitch: 0, low }
+        };
+        let mut red_dots = |p: &Picture, (yaw, pitch): (f64, f64), distance: f64| {
+            let mut dots = vec![];
+            Uploader::new(gpu.clone())
+                .drawn((256, 256), 0., 0., |to| {
+                    painter.draw(p, &Eye::new(yaw, pitch, distance, 1.), &mut assets, to, (256, 256))?;
+                    dots = gpu.read(to, 256, 256)?;
+                    Ok(())
+                })
+                .unwrap();
+            dots.as_chunks::<4>().0.iter().filter(|d| d[2] > 100).count()
+        };
+        let ways = [(0., 383.), (0., 128.), (300., 200.), (1000., 128.), (1500., 300.)];
+        for distance in [400., 1000., 2500.] {
+            for way in ways {
+                let mut check = |name: &str, scenery: Vec<Placed>, effect: &[Vertex], shows: bool| {
+                    let picture = |things: Vec<Placed>, person: bool| {
+                        let one = vec![place(effect, false)];
+                        let (people, passing) = if person { (one, vec![]) } else { (vec![], one) };
+                        Picture { things, people, passing, ..Picture::default() }
+                    };
+                    for person in [false, true] {
+                        let alone = red_dots(&picture(vec![], person), way, distance);
+                        let with = red_dots(&picture(scenery.clone(), person), way, distance);
+                        assert!(alone > 0);
+                        let right = if shows { with.abs_diff(alone) <= alone / 50 } else { with == 0 };
+                        assert!(right, "{name}, {person}: {with} of {alone} from {way:?} at {distance}");
+                    }
+                };
+                for colour in [red, faint] {
+                    // the ground, what's on it, or the floor below's: 5 above to 1 below, all under it
+                    for above in [-3., 0., 1., 6.] {
+                        check("on the ground", vec![place(&flat(300., above, blue), true)], &flat(40., 0., colour), true);
+                    }
+                    // a table hides what's under it
+                    check("under a table", vec![place(&flat(300., 60., blue), false)], &flat(30., 0., colour), false);
+                    check("under a low roof", vec![place(&flat(300., 60., blue), true)], &flat(30., 0., colour), false);
+                }
+            }
+            for colour in [red, faint] {
+                // from the south, over and behind a wall that stands on the ground
+                let both = |y: f32| vec![place(&flat(600., 5., blue), true), place(&wall(600., y, 400., blue), false)];
+                for (y, shows) in [(-60., false), (60., true)] {
+                    for person in [false, true] {
+                        let one = vec![place(&flat(40., 0., colour), false)];
+                        let (people, passing) = if person { (one, vec![]) } else { (vec![], one) };
+                        let p = Picture { things: both(y), people, passing, ..Picture::default() };
+                        let n = red_dots(&p, (0., 128.), distance);
+                        assert_eq!(n > 0, shows, "{n} with a wall at {y}, {person}, {distance}");
+                    }
+                }
+            }
+            // a person hides what's behind them, and what's before them shows over them
+            for (y, shows) in [(-20., true), (20., false)] {
+                let person = place(&wall(60., 0., 200., blue), false);
+                let effect = place(&wall(30., y, 60., red), false);
+                let p = Picture {
+                    things: vec![place(&flat(600., 5., blue), true)],
+                    people: vec![person],
+                    passing: vec![effect],
+                    ..Picture::default()
+                };
+                assert_eq!(red_dots(&p, (0., 128.), distance) > 0, shows, "{y} {distance}");
             }
         }
     }

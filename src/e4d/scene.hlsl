@@ -11,7 +11,8 @@ cbuffer Eye : register(b0) {
 };
 cbuffer Place : register(b1) {
     float4 place;     // where the mesh is, from what the camera turns around
-    float4 turned;    // sine and cosine of its own yaw, and how much of what lifts its triangles counts
+    float4 turned;    // sine and cosine of its own yaw, how much of what lifts its triangles counts, and how
+                      // much higher what's passing counts as
 };
 cbuffer Flow : register(b2) {
     float4 flow[256]; // how far each texture has moved
@@ -40,13 +41,18 @@ V scene_vs(I i) {
     float away = p.y * turn.y - p.x * turn.x;
     float far = distance + away * turn.w - p.z * turn.z;
     float up = away * turn.z + p.z * turn.w;
+    float nearer = i.lift * turned.z;
+    // where what the camera sees there would be, were it that much higher
+    float over = distance * turn.z - p.z;
+    if (i.tex >> 31 && over > 0) nearer += turned.w * min(far / over, 4);
+    uint tex = i.tex & 0x7fffffff;
     V o;
     // depth is one over the distance, so nearer is greater
-    o.pos = float4(right * scale.x + shift.x * far, up * scale.y + shift.y * far, near * far / max(far - i.lift * turned.z, 1), far);
+    o.pos = float4(right * scale.x + shift.x * far, up * scale.y + shift.y * far, near * far / max(far - nearer, 1), far);
     o.colour = i.colour;
     o.uv = i.uv;
-    o.tex = i.tex;
-    if (i.tex > 0 && i.tex <= 256) o.uv += flow[i.tex - 1].xy;
+    o.tex = tex;
+    if (tex > 0 && tex <= 256) o.uv += flow[tex - 1].xy;
     return o;
 }
 
