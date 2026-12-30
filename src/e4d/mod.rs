@@ -3,6 +3,7 @@
 
 mod anim;
 mod assets;
+mod beyond;
 mod bytes;
 mod bzip2;
 mod cache;

@@ -2,12 +2,13 @@
 
 use super::anim::{self, At, Moves, frame_at};
 use super::assets::{Assets, Key, Thing, eighth, quarter};
+use super::beyond::{self, AROUND};
 use super::cache::{Got, here};
 use super::camera::{CYCLE, Camera, Room, ahead, distance, least_pitch};
 use super::defs::Sequence;
 use super::flat::{Anchor, Piece, Sign, Sprite};
 use super::ground::{self, SCENE, Terrain, Tile};
-use super::maps;
+use super::maps::{self, Map};
 use super::minimap::{self, Around, Ground, Mark};
 use super::model::{UNSEEN, rgb};
 use super::recording::{Actor, Afloat, Boat, Look, Object, Recording, Sample, Scene, Seen, last_by};
@@ -19,30 +20,35 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::RangeInclusive;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
 
 /// The game's units along a tile.
 pub const TILE: f64 = 128.;
-/// How far away what isn't scenery is shown, in tiles, as RuneLite does unless it's changed.
-const FAR: f64 = 50.;
 /// How high the game's picture is taken to be when a recording doesn't have its window, in dots.
 const GAME_HEIGHT: f32 = 540.;
 /// More than the game has at once.
 const MOST: usize = 2048;
 /// For how many of its cycles where the camera was before still tells where it is.
 const CYCLES: i32 = 400;
-/// Tiles along a side of the squares the ground and scenery are kept in, and how many of those are shown
-/// each way.
+/// Tiles along a side of the squares the ground and scenery are kept in, and how many of those each way
+/// have to be here before a picture is shown.
 const SQUARE: i32 = 8;
 const SQUARES: i32 = 6;
-/// Tiles along a side of what the game has loaded.
+/// Tiles along a side of what the game has loaded, and how many past that the maps give: as many as
+/// RuneLite can.
 const LOADED: i32 = 104;
+const PAST: i32 = 40;
+/// How long a picture can take to make things that are far away, so playing goes on meanwhile.
+const SLICE: Duration = Duration::from_millis(4);
 /// Looking down this far or more, the game only minds a roof over the player.
 const STEEP: f64 = 310.;
 /// The farthest down it looks, and how far over the ground a camera away from the player stays.
 const STEEPEST: f64 = 383.;
 const OVER: f64 = 48.;
-/// How many meshes to keep that may not be needed again.
-const KEEP: usize = 4096;
+/// How many corners of meshes to keep (64 MB) before those that weren't in this many of the last pictures
+/// are forgotten.
+const KEEP: usize = 2 << 20;
+const LATELY: u64 = 150;
 /// The game's sprites on the minimap: the compass, dots (for items, creatures and players, in that order),
 /// and what stands for scenery.
 const COMPASS: i32 = 169;
@@ -92,6 +98,18 @@ pub struct About {
 }
 
 impl Mesh {
+    fn corners(&self) -> usize {
+        self.solid.len() + self.clear.len()
+    }
+
+    /// Without room for more.
+    fn made(mut self) -> Self {
+        self.solid.shrink_to_fit();
+        self.clear.shrink_to_fit();
+        self.order.shrink_to_fit();
+        self
+    }
+
     pub fn about(&self) -> &About {
         self.about.get_or_init(|| {
             let all = || self.solid.iter().chain(&self.clear);
@@ -134,6 +152,8 @@ pub struct Picture {
     pub fit: Option<Fit>,
     /// something isn't here yet
     pub partial: bool,
+    /// nor is something far away, which isn't waited for
+    pub more: bool,
     /// it's shown without that
     pub anyway: bool,
     /// who is in it, as sampled
@@ -191,6 +211,9 @@ pub struct Stage {
     pub size: (u32, u32),
     /// shows everyone on the tile they had in the tick, instead of on the way to it
     pub still: bool,
+    /// how many tiles past what the game had loaded are shown, and how long a picture can take over what's far
+    pub past: i32,
+    pub slice: Duration,
     /// what the camera turns around, if that's not the player
     pub loose: Option<[f64; 3]>,
     /// it's seen as in the game
@@ -206,7 +229,12 @@ pub struct Stage {
     tops: HashMap<(i32, i32, i32), Arc<Mesh>>,
     /// scenery that never moves, by its list and place in it
     placed: HashMap<(usize, usize), Option<Placed>>,
-    meshes: HashMap<Pose, Arc<Mesh>>,
+    /// models as they stand, with the picture each was last in, how many corners
+    /// they have, and how many to keep for now
+    meshes: HashMap<Pose, (Arc<Mesh>, u64)>,
+    corners: usize,
+    keep: usize,
+    pictures: u64,
     decks: HashMap<usize, Arc<Mesh>>,
     /// how high the highest ground around a tile is
     highs: HashMap<(i32, i32, i32), f32>,
@@ -215,6 +243,20 @@ pub struct Stage {
     maps: HashMap<u32, bool>,
     added: Vec<Object>,
     above: HashMap<(i32, i32, i32), Vec<usize>>,
+    /// the ground past what the game had loaded, what it's made from, and which squares of it there are
+    outer: Terrain,
+    maker: beyond::Around,
+    filled: HashMap<(i32, i32), bool>,
+    /// all the scenery of squares past what the game had loaded, by the plane the player is on: what stands
+    /// still, what of that is under bridges, and what moves
+    sets: HashMap<(i32, Square), Arc<Set>>,
+    /// scenery that moves
+    moving: HashSet<usize>,
+    /// until when what's far can be made in this picture, and whether some was left for the next
+    until: Option<Instant>,
+    pub unfinished: bool,
+    /// whether looking ahead last found that something far away isn't here
+    pub more: bool,
     /// what's shown of the interface, and how it looked last with the state it was in
     pub show: Show,
     screen: Option<((usize, i32, i32), Arc<Drawn>)>,
@@ -228,6 +270,17 @@ struct Pose {
     key: Key,
     action: Option<(i32, usize)>,
     movement: Option<(i32, usize)>,
+}
+
+/// A plane, and a square on it.
+type Square = (i32, i32, i32);
+
+/// The scenery of a square that's all here.
+#[derive(Default)]
+struct Set {
+    things: Vec<Placed>,
+    under: Vec<Placed>,
+    moving: Vec<usize>,
 }
 
 /// A boat at a moment.
@@ -256,19 +309,28 @@ struct Moment<'a> {
     centre: Sample,
     /// what's around here is shown, in tiles
     middle: [f64; 2],
+    /// the south-west tile of what the game had loaded, or as much around the player if that isn't
+    /// recorded, and how many tiles past that are shown
+    base: [i32; 2],
+    past: i32,
     scene: &'a Scene,
     boats: Vec<Moored<'a>>,
 }
 
 impl<'a> Moment<'a> {
     /// A moment in a scene, without its boats.
-    fn new(rec: &'a Recording, scene: usize, t: f64, still: bool) -> Option<Self> {
+    fn new(rec: &'a Recording, scene: usize, t: f64, still: bool, past: i32) -> Option<Self> {
         let scene = rec.scenes.get(scene)?;
         let t = t.max(scene.opening());
         // boats don't move by tiles, and those on them go along
         let still = still && scene.boats.is_empty();
         let centre = scene.centre(t, still)?;
-        Some(Self { terrain: &scene.terrain, t, still, middle: [centre.x, centre.y], centre, scene, boats: vec![] })
+        let (at, base) = ([centre.x, centre.y].map(|v| v.floor() as i32), scene.terrain.base);
+        let known = (0..LOADED).contains(&(at[0] - base.0)) && (0..LOADED).contains(&(at[1] - base.1));
+        let around = |v: i32| (v - LOADED / 2).div_euclid(SQUARE) * SQUARE;
+        let past = if known && !scene.terrain.instance && base.0 % SQUARE == 0 && base.1 % SQUARE == 0 { past } else { 0 };
+        let base = if known { base.into() } else { at.map(around) };
+        Some(Self { terrain: &scene.terrain, t, still, middle: [centre.x, centre.y], base, past, centre, scene, boats: vec![] })
     }
 
     /// How high someone stands.
@@ -277,8 +339,31 @@ impl<'a> Moment<'a> {
         deck.unwrap_or_else(|| f64::from(self.terrain.height(x, y, self.centre.plane).unwrap_or(0.)))
     }
 
-    fn near(&self, x: f64, y: f64, tiles: f64) -> bool {
-        (x - self.middle[0]).abs() <= tiles && (y - self.middle[1]).abs() <= tiles
+    /// Whether a tile is one the game had loaded, or at most so many past those.
+    fn within(&self, x: i32, y: i32, past: i32) -> bool {
+        [x - self.base[0], y - self.base[1]].iter().all(|v| (-past..LOADED + past).contains(v))
+    }
+
+    /// Whether a place is in what's shown.
+    fn shows(&self, x: f64, y: f64) -> bool {
+        self.within(x.floor() as i32, y.floor() as i32, self.past)
+    }
+
+    /// The squares that are shown, on some planes: those that a picture needs, and then the others, from
+    /// the nearest on.
+    fn squares(&self, planes: RangeInclusive<i32>) -> [Vec<(i32, i32, i32)>; 2] {
+        let [x, y] = self.middle.map(|v| (v.floor() as i32).div_euclid(SQUARE));
+        let side = |i: usize| (self.base[i] - self.past).div_euclid(SQUARE)..=(self.base[i] + LOADED + self.past - 1).div_euclid(SQUARE);
+        let far = |s: &(i32, i32)| (s.0 - x).abs().max((s.1 - y).abs());
+        let all = side(0).flat_map(|x| side(1).map(move |y| (x, y)));
+        let (near, mut others): (Vec<_>, Vec<_>) = all.partition(|s| far(s) <= SQUARES && !self.is_past(*s));
+        others.sort_by_key(far);
+        [near, others].map(|l| planes.clone().flat_map(|p| l.iter().map(move |s| (p, s.0, s.1))).collect())
+    }
+
+    /// Whether a square is past what the game had loaded.
+    fn is_past(&self, square: (i32, i32)) -> bool {
+        self.past > 0 && !self.within(square.0 * SQUARE, square.1 * SQUARE, 0)
     }
 }
 
@@ -287,6 +372,8 @@ impl Stage {
         let mut s = Self {
             size: (1280, 720),
             still: false,
+            past: PAST,
+            slice: SLICE,
             loose: None,
             own: true,
             rec,
@@ -297,11 +384,22 @@ impl Stage {
             tops: HashMap::new(),
             placed: HashMap::new(),
             meshes: HashMap::new(),
+            corners: 0,
+            keep: KEEP,
+            pictures: 0,
             decks: HashMap::new(),
             highs: HashMap::new(),
             maps: HashMap::new(),
             added: vec![],
             above: HashMap::new(),
+            outer: Terrain::default(),
+            maker: beyond::Around::default(),
+            filled: HashMap::new(),
+            sets: HashMap::new(),
+            moving: HashSet::new(),
+            until: None,
+            unfinished: false,
+            more: false,
             show: Show::default(),
             screen: None,
             chart: None,
@@ -324,6 +422,10 @@ impl Stage {
         self.maps.clear();
         self.added.clear();
         self.above.clear();
+        (self.outer, self.maker) = Default::default();
+        self.filled.clear();
+        self.sets.clear();
+        self.moving.clear();
         let Some(scene) = self.rec.scenes.get(scene) else { return };
         for (i, o) in scene.objects.iter().enumerate().filter_map(|(i, track)| Some((i, track.first()?))) {
             self.squares.entry(square(scene, o)).or_default().push(i);
@@ -336,26 +438,37 @@ impl Stage {
         self.enter(rec.scene_at(t));
         let now = self.moment(&rec, t)?;
         let c = [now.centre.x, now.centre.y];
-        let (base, half) = ([now.terrain.base.0, now.terrain.base.1].map(f64::from), f64::from(LOADED) / 2.);
-        // what the game had loaded, or as much around the player if that isn't recorded
-        let known = (0..2).all(|i| (base[i]..base[i] + 2. * half).contains(&c[i]));
-        let from: [f64; 2] = std::array::from_fn(|i| if known { base[i] } else { c[i] - half });
-        let to = from.map(|v| (v + 2. * half - 1.) * TILE);
-        let from = from.map(|v| (v + 1.) * TILE);
+        // no farther than there's ground
+        let past = if self.filled.is_empty() || self.filled.values().any(|f| *f) { now.past } else { 0 };
+        let from = now.base.map(|v| f64::from(v - past + 1) * TILE);
+        let to = now.base.map(|v| f64::from(v + LOADED + past - 1) * TILE);
         let [x, y] = std::array::from_fn(|i| over[i].clamp(from[i], to[i]) / TILE);
         // a floor above the ground only counts where there is one
         let floor = |p: i32| {
             let (tx, ty) = (x.floor() as i32, y.floor() as i32);
-            let stored = now.terrain.stored_plane(tx, ty, p);
-            now.terrain.tile(tx, ty, stored).and_then(|_| now.terrain.stored_height(x, y, stored))
+            let land = self.land(&now, tx, ty);
+            let stored = land.stored_plane(tx, ty, p);
+            land.tile(tx, ty, stored).and_then(|_| land.stored_height(x, y, stored))
         };
-        let ground = (0..=now.centre.plane).rev().find_map(floor).or_else(|| now.terrain.height(x, y, 0));
+        let ground =
+            (0..=now.centre.plane).rev().find_map(floor).or_else(|| self.land(&now, x.floor() as i32, y.floor() as i32).height(x, y, 0));
         Some(Room { from, to, ground: ground.map_or_else(|| now.height(c[0], c[1]), f64::from) })
+    }
+
+    /// The ground at a tile: as recorded, or from the maps past that.
+    fn land<'a>(&'a self, now: &Moment<'a>, x: i32, y: i32) -> &'a Terrain {
+        if now.past == 0 || now.within(x, y, 0) { now.terrain } else { &self.outer }
+    }
+
+    /// How high the ground is at a point, on the plane it's stored on: at the edge of what's recorded, the
+    /// maps say what's next to it.
+    fn stored_height(&self, now: &Moment, x: f64, y: f64, plane: i32) -> Option<f32> {
+        now.terrain.stored_height(x, y, plane).or_else(|| self.outer.stored_height(x, y, plane))
     }
 
     /// A moment as it's seen from here.
     fn moment<'a>(&self, rec: &'a Recording, t: f64) -> Option<Moment<'a>> {
-        let mut now = Moment::new(rec, self.scene, t, self.still)?;
+        let mut now = Moment::new(rec, self.scene, t, self.still, self.past)?;
         if let Some(at) = self.loose {
             now.middle = [at[0] / TILE, at[1] / TILE];
         }
@@ -364,6 +477,8 @@ impl Stage {
 
     pub fn at(&mut self, t: f64) -> Picture {
         let rec = self.rec.clone();
+        (self.until, self.unfinished) = (None, false);
+        self.pictures += 1;
         self.enter(rec.scene_at(t));
         let sky = rec.sky_at(t).to_be_bytes();
         let mut out = Picture { sky: [sky[1], sky[2], sky[3]], tick: (t * 50. + 1e-7).floor(), ..Picture::default() };
@@ -371,7 +486,7 @@ impl Stage {
         let Some(mut now) = self.moment(&rec, t) else { return out };
         let (scene, centre, t) = (now.scene, now.centre, now.t);
         for (index, boat) in scene.boats.iter().enumerate() {
-            let Some(at) = boat.at(t).filter(|p| p.plane == centre.plane && now.near(p.x, p.y, 48.)) else { continue };
+            let Some(at) = boat.at(t).filter(|p| p.plane == centre.plane && now.shows(p.x, p.y)) else { continue };
             let sea = now.terrain.height(at.x, at.y, at.plane).unwrap_or(0.);
             let deck = boat.height(f64::from(boat.size.0) / 2., f64::from(boat.size.1) / 2., 0);
             now.boats.push(Moored { index, boat, at, base: f64::from(sea - deck) });
@@ -510,7 +625,7 @@ impl Stage {
                 let Some(t) = now.terrain.tile(x, y, p) else { continue };
                 let floor = map.as_ref().and_then(|m| m.floor(p, x, y)).map_or(Got::Never, |f| self.assets.floor(f));
                 later |= matches!(floor, Got::Later);
-                let own = floor.here().and_then(|f| *f).map(|f| rgb(minimap::floor(f)));
+                let own = floor.here().and_then(|f| f.mapped()).map(|f| rgb(minimap::floor(f)));
                 g.tile(&t, own, |texture, colour| {
                     if texture < 0 {
                         return rgb(colour as u16);
@@ -592,7 +707,9 @@ impl Stage {
     /// Whether a camera that looks at a point is higher than the ground it's over.
     fn over_ground(&self, at: [f64; 3], eye: &Eye) -> bool {
         let [x, y, up] = eye.place().map(f64::from);
-        let ground = self.rec.scenes.get(self.scene).and_then(|s| s.terrain.height((at[0] + x) / TILE, (at[1] + y) / TILE, 0));
+        let (x, y) = ((at[0] + x) / TILE, (at[1] + y) / TILE);
+        let recorded = self.rec.scenes.get(self.scene).and_then(|s| s.terrain.height(x, y, 0));
+        let ground = recorded.or_else(|| self.outer.height(x, y, 0));
         ground.is_none_or(|g| at[2] + up > f64::from(g) + OVER)
     }
 
@@ -624,8 +741,7 @@ impl Stage {
         if pitch < STEEP {
             let from = from.map(|v| v.floor() as i32);
             let ([x, y], base) = (from, now.terrain.base);
-            let loaded = |v: i32, base: i32| (0..LOADED).contains(&(v - base));
-            if !loaded(x, base.0) || !loaded(y, base.1) {
+            if !(0..LOADED).contains(&(x - base.0)) || !(0..LOADED).contains(&(y - base.1)) {
                 return true;
             }
             way = line(from, to);
@@ -669,7 +785,7 @@ impl Stage {
     }
 
     /// Asks for what's in the recording from `t` on, a little at a time, without waiting for it. Returns
-    /// when to go on from, or None at the end, and whether something there isn't here yet.
+    /// when to go on from, or None at the end, and whether something there isn't here yet: `more` is for what's far.
     pub fn look_ahead(&mut self, t: f64) -> (Option<f64>, bool) {
         self.assets.cache.wait = std::time::Instant::now();
         (self.still, self.loose) = (false, None);
@@ -677,10 +793,11 @@ impl Stage {
         if self.show.roofs {
             // the camera can be moved until then
             let rec = self.rec.clone();
-            if let Some(now) = Moment::new(&rec, self.scene, t, false) {
+            if let Some(now) = Moment::new(&rec, self.scene, t, false, self.past) {
                 self.upstairs(&now, &mut picture);
             }
         }
+        self.more = picture.more;
         let mut later = picture.partial;
         for id in picture.textures() {
             later |= matches!(self.assets.texture(id as i32), Got::Later);
@@ -691,7 +808,8 @@ impl Stage {
     /// A model at a moment of its animations, which start at a frame and a time.
     fn mesh(&mut self, key: &Key, action: Option<(i32, usize)>, movement: Option<(i32, usize)>) -> Got<Arc<Mesh>> {
         let pose = Pose { key: key.clone(), action, movement };
-        if let Some(m) = self.meshes.get(&pose) {
+        if let Some((m, used)) = self.meshes.get_mut(&pose) {
+            *used = self.pictures;
             return Got::Here(m.clone());
         }
         let thing = here!(self.assets.thing(key));
@@ -717,10 +835,17 @@ impl Stage {
         posed.vertices = turn(&posed.vertices, thing.quarter);
         let lift = if matches!(key, Key::Object { kind: 22, .. }) { DECORATION } else { 0. };
         let mesh = Arc::new(build(&thing, &posed, still, lift, |_, _| 0.));
-        if self.meshes.len() >= KEEP {
-            self.meshes.clear();
+        self.corners += mesh.corners();
+        if self.corners > self.keep {
+            let now = self.pictures;
+            let old: Vec<_> = self.meshes.extract_if(|_, m| now - m.1 >= LATELY).collect();
+            // that many take a while to free
+            std::thread::spawn(move || drop(old));
+            let left: usize = self.meshes.values().map(|m| m.0.corners()).sum();
+            self.corners = left + mesh.corners();
+            self.keep = KEEP.max(self.corners * 3 / 2);
         }
-        self.meshes.insert(pose, mesh.clone());
+        self.meshes.insert(pose, (mesh.clone(), self.pictures));
         Got::Here(mesh)
     }
 
@@ -738,7 +863,7 @@ impl Stage {
 
     /// Someone who's near, if they are.
     fn standing<'a>(&mut self, a: &Actor, now: &Moment, rec: &'a Recording) -> Option<Present<'a>> {
-        let mut s = a.sample(now.t, now.still).filter(|s| s.plane == now.centre.plane && now.near(s.x, s.y, FAR))?;
+        let mut s = a.sample(now.t, now.still).filter(|s| s.plane == now.centre.plane && now.shows(s.x, s.y))?;
         let look = rec.look(&a.name, now.t);
         let npc = look.map(|l| l.npc).filter(|n| *n >= 0).unwrap_or(if s.npc >= 0 { s.npc } else { a.npc });
         let (size, first) = if npc < 0 { (1, false) } else { self.assets.npc(npc).here().map_or((1, false), |d| (d.size, d.first)) };
@@ -826,7 +951,7 @@ impl Stage {
     fn drops(&mut self, now: &Moment, out: &mut Picture) {
         for d in now.scene.drops.iter().filter(|d| now.t >= d.start && now.t < d.end && d.plane == now.centre.plane) {
             let (x, y) = (f64::from(d.x) + 0.5, f64::from(d.y) + 0.5);
-            if now.near(x, y, FAR) {
+            if now.shows(x, y) {
                 let mesh = self.mesh(&Key::Item(d.id, d.quantity), None, None);
                 out.put(mesh, [x * TILE, y * TILE, now.height(x, y)], 0, 0);
             }
@@ -837,7 +962,7 @@ impl Stage {
         let mut left = MOST;
         for e in &now.scene.effects {
             let Some(p) = e.at(now.scene, now.centre.plane, now.t, now.still, |npc| self.size(npc)) else { continue };
-            if !now.near(p.x, p.y, FAR) || left == 0 {
+            if !now.shows(p.x, p.y) || left == 0 {
                 continue;
             }
             left -= 1;
@@ -852,18 +977,75 @@ impl Stage {
         }
     }
 
-    /// The squares around the camera's middle, on some planes.
-    fn around(now: &Moment, planes: RangeInclusive<i32>) -> impl Iterator<Item = (i32, i32, i32)> + use<> {
-        let [x, y] = now.middle.map(|v| (v as i32).div_euclid(SQUARE));
-        let each = -SQUARES..=SQUARES;
-        planes.flat_map(move |p| each.clone().flat_map(move |dx| (-SQUARES..=SQUARES).map(move |dy| (p, x + dx, y + dy))))
+    /// Goes through the squares that are shown. What the far ones lack isn't waited for.
+    fn each(
+        &mut self,
+        now: &Moment,
+        planes: RangeInclusive<i32>,
+        out: &mut Picture,
+        mut f: impl FnMut(&mut Self, (i32, i32, i32), bool, &mut Picture),
+    ) {
+        let [near, far] = now.squares(planes);
+        for key in near {
+            f(self, key, false, out);
+        }
+        let (partial, wait, ahead) = (out.partial, self.assets.cache.wait, self.assets.cache.ahead);
+        (self.assets.cache.wait, self.assets.cache.ahead) = (Instant::now(), true);
+        self.until.get_or_insert(self.assets.cache.wait + self.slice);
+        out.partial = false;
+        for key in far {
+            f(self, key, true, out);
+        }
+        out.more |= out.partial;
+        out.partial = partial;
+        (self.assets.cache.wait, self.assets.cache.ahead) = (wait, ahead);
+    }
+
+    /// Whether there's no time left to make something far away in this picture.
+    fn late(&mut self, far: bool) -> bool {
+        let late = far && self.until.is_some_and(|t| Instant::now() > t);
+        self.unfinished |= late;
+        late
+    }
+
+    /// Whether the textures of something far away are here.
+    fn textured(&mut self, mesh: &Mesh) -> bool {
+        let mut here = true;
+        for t in &mesh.about().textures {
+            here &= !matches!(self.assets.texture(*t as i32 - 1), Got::Later);
+        }
+        here
+    }
+
+    /// Adds the ground of a square, once it's made: `make` gives nothing if it can't be yet.
+    fn put_floor(&mut self, tops: bool, key: (i32, i32, i32), far: bool, out: &mut Picture, make: impl FnOnce(&mut Self) -> Option<Mesh>) {
+        let kept = |s: &Self| if tops { s.tops.get(&key).cloned() } else { s.floors.get(&key).cloned() };
+        let mesh = if let Some(m) = kept(self) {
+            m
+        } else {
+            let mesh = if self.late(far) { None } else { make(self) };
+            let Some(mesh) = mesh.filter(|m| !far || self.textured(m)) else {
+                out.partial = true;
+                return;
+            };
+            let mesh = Arc::new(mesh);
+            if tops { &mut self.tops } else { &mut self.floors }.insert(key, mesh.clone());
+            mesh
+        };
+        if !mesh.solid.is_empty() {
+            let at = [f64::from(key.1 * SQUARE) * TILE, f64::from(key.2 * SQUARE) * TILE, 0.];
+            out.floor.push(Placed { mesh, at, yaw: 0, pitch: 0 });
+        }
     }
 
     fn ground(&mut self, now: &Moment, planes: RangeInclusive<i32>, out: &mut Picture) {
-        let terrain = now.terrain;
-        for key @ (plane, sx, sy) in Self::around(now, planes) {
+        self.each(now, planes, out, |s, key @ (plane, sx, sy), far, out| {
             let (x0, y0) = (sx * SQUARE, sy * SQUARE);
-            let mesh = self.floors.entry(key).or_insert_with(|| {
+            s.put_floor(false, key, far, out, |s| {
+                if now.is_past((sx, sy)) && matches!(s.fill(now, (sx, sy)), Got::Later) {
+                    return None;
+                }
+                let terrain = s.land(now, x0, y0);
                 let mut tiles = vec![];
                 for (x, y) in (x0..x0 + SQUARE).flat_map(|x| (y0..y0 + SQUARE).map(move |y| (x, y))) {
                     // a bridge's planes are each kept one higher
@@ -875,67 +1057,120 @@ impl Stage {
                     }
                     tiles.extend(terrain.tile(x, y, terrain.stored_plane(x, y, plane)));
                 }
-                Arc::new(floor(&tiles, [x0, y0], true))
+                Some(floor(&tiles, [x0, y0], true))
             });
-            if !mesh.solid.is_empty() {
-                let at = [f64::from(x0) * TILE, f64::from(y0) * TILE, 0.];
-                out.floor.push(Placed { mesh: mesh.clone(), at, yaw: 0, pitch: 0 });
-            }
-        }
+        });
     }
 
     /// The ground from the planes above that the game shows from the player's too, whatever roofs do: the
     /// tops of walls, say.
     fn tops(&mut self, now: &Moment, out: &mut Picture) {
-        for key @ (plane, sx, sy) in Self::around(now, now.centre.plane..=now.centre.plane) {
+        self.each(now, now.centre.plane..=now.centre.plane, out, |s, key @ (plane, sx, sy), far, out| {
             let (x0, y0) = (sx * SQUARE, sy * SQUARE);
-            if !self.tops.contains_key(&key) {
-                let Some(n) = maps::number(x0, y0).filter(|n| self.maps.get(n) == Some(&true)) else { continue };
-                let Got::Here(map) = self.assets.map(n) else { continue };
+            let known = maps::number(x0, y0).is_some_and(|n| s.maps.get(&n) == Some(&true));
+            if !known || (now.is_past((sx, sy)) && s.filled.get(&(sx, sy)) != Some(&true)) {
+                return;
+            }
+            s.put_floor(true, key, far, out, |s| {
+                let map = maps::number(x0, y0).and_then(|n| s.assets.map(n).here())?;
+                let terrain = s.land(now, x0, y0);
                 let mut tiles = vec![];
                 for (x, y) in (x0..x0 + SQUARE).flat_map(|x| (y0..y0 + SQUARE).map(move |y| (x, y))) {
-                    let above = now.terrain.stored_plane(x, y, plane) + 1..=3;
-                    tiles.extend(above.filter(|p| map.shown(*p, x, y)).filter_map(|p| now.terrain.tile(x, y, p)));
+                    let above = terrain.stored_plane(x, y, plane) + 1..=3;
+                    tiles.extend(above.filter(|p| map.shown(*p, x, y)).filter_map(|p| terrain.tile(x, y, p)));
                 }
-                self.tops.insert(key, Arc::new(floor(&tiles, [x0, y0], true)));
-            }
-            let mesh = &self.tops[&key];
-            if !mesh.solid.is_empty() {
-                out.floor.push(Placed { mesh: mesh.clone(), at: [f64::from(x0) * TILE, f64::from(y0) * TILE, 0.], yaw: 0, pitch: 0 });
-            }
-        }
+                Some(floor(&tiles, [x0, y0], true))
+            });
+        });
     }
 
-    /// Reads the maps around the camera's middle, for what the recording lacks from them.
+    /// A map, if it's of the same build as the scene, with what it adds.
+    fn fitting(&mut self, now: &Moment, n: u32) -> Got<Arc<Map>> {
+        if let Some(fits) = self.maps.get(&n) {
+            return if *fits { self.assets.map(n) } else { Got::Never };
+        }
+        let map = match self.assets.map(n) {
+            Got::Later => return Got::Later,
+            got => got.here(),
+        };
+        let mut fits = map.as_ref().map_or(Some(false), |m| m.fits(n, now.scene));
+        if fits.is_none() && now.past > 0 {
+            // there's nothing recorded on it to tell by, but there is on those next to it
+            let ends = [0, LOADED / 2, LOADED - 1];
+            let near = ends.iter().flat_map(|x| ends.map(|y| (now.base[0] + x, now.base[1] + y)));
+            for n in near.filter_map(|(x, y)| maps::number(x, y)).collect::<HashSet<_>>() {
+                let m = match self.assets.map(n) {
+                    Got::Later => return Got::Later,
+                    got => got.here(),
+                };
+                if m.is_some_and(|m| m.fits(n, now.scene) == Some(true)) {
+                    fits = Some(true);
+                }
+            }
+        }
+        let map = map.filter(|_| fits == Some(true));
+        self.maps.insert(n, map.is_some());
+        let Some(map) = map else { return Got::Never };
+        for o in map.under_bridges(now.scene) {
+            self.squares.entry(square(now.scene, &o)).or_default().push(now.scene.objects.len() + self.added.len());
+            self.added.push(o);
+        }
+        if now.past > 0 {
+            for o in map.things.iter().filter(|o| !now.within(o.x, o.y, 0) && now.within(o.x, o.y, now.past)) {
+                // what's under a bridge is kept on the top plane, and the rest of it one lower
+                let plane = if map.bridge(o.x, o.y) { (o.plane + 3) % 4 } else { o.plane };
+                let shown = if plane == 3 && map.bridge(o.x, o.y) { 0 } else { plane };
+                let key = (shown, o.x.div_euclid(SQUARE), o.y.div_euclid(SQUARE));
+                self.squares.entry(key).or_default().push(now.scene.objects.len() + self.added.len());
+                self.added.push(Object { plane, ..o.clone() });
+            }
+            self.maker.add(n, map.clone());
+        }
+        Got::Here(map)
+    }
+
+    /// Makes the ground of a square past what's recorded.
+    fn fill(&mut self, now: &Moment, square: (i32, i32)) -> Got<()> {
+        if let Some(f) = self.filled.get(&square) {
+            return if *f { Got::Here(()) } else { Got::Never };
+        }
+        let at = [square.0 * SQUARE, square.1 * SQUARE];
+        let ends = [-AROUND, SQUARE - 1 + AROUND];
+        let (mut own, mut later) = (false, false);
+        for n in
+            ends.iter().flat_map(|x| ends.map(|y| (at[0] + x, at[1] + y))).filter_map(|(x, y)| maps::number(x, y)).collect::<HashSet<_>>()
+        {
+            match self.fitting(now, n) {
+                Got::Here(_) => own |= maps::number(at[0], at[1]) == Some(n),
+                Got::Later => later = true,
+                Got::Never => {}
+            }
+        }
+        if later || (own && !self.maker.ready(&mut self.assets, square)) {
+            return Got::Later;
+        }
+        if own {
+            self.maker.fill(&mut self.outer, at, SQUARE, |plane, x, y| now.terrain.kept(plane, x, y));
+        }
+        self.filled.insert(square, own);
+        if own { Got::Here(()) } else { Got::Never }
+    }
+
+    /// Reads the maps of what the game had loaded, for what the recording lacks from them.
     fn read_maps(&mut self, now: &Moment, out: &mut Picture) {
         if now.scene.terrain.instance {
             return;
         }
-        let numbers: HashSet<u32> = Self::around(now, 0..=0).filter_map(|(_, x, y)| maps::number(x * SQUARE, y * SQUARE)).collect();
-        for n in numbers {
-            if self.maps.contains_key(&n) {
-                continue;
-            }
-            let fits = match self.assets.map(n) {
-                Got::Here(m) => m.fits(n, now.scene).then_some(m),
-                Got::Later => {
-                    out.partial = true;
-                    continue;
-                }
-                Got::Never => None,
-            };
-            self.maps.insert(n, fits.is_some());
-            for o in fits.iter().flat_map(|m| m.under_bridges(now.scene)) {
-                self.squares.entry(square(now.scene, &o)).or_default().push(now.scene.objects.len() + self.added.len());
-                self.added.push(o);
-            }
+        let [near, _] = now.squares(0..=0);
+        for n in near.into_iter().filter_map(|(_, x, y)| maps::number(x * SQUARE, y * SQUARE)).collect::<HashSet<_>>() {
+            out.partial |= matches!(self.fitting(now, n), Got::Later);
         }
     }
 
     /// What the maps added: scenery under bridges, and what's shown from above.
     #[cfg(test)]
     pub fn added(&self) -> (Vec<[i32; 4]>, Vec<[i32; 3]>) {
-        let above = self.above.values().flatten().map(|i| &self.rec.scenes[self.scene].objects[*i][0]);
+        let above = self.above.values().flatten().filter_map(|i| self.rec.scenes[self.scene].objects.get(*i)?.first());
         (self.added.iter().map(|o| [o.id, o.x, o.y, o.plane]).collect(), above.map(|o| [o.x, o.y, o.plane]).collect())
     }
 
@@ -944,13 +1179,17 @@ impl Stage {
         let (plane, x, y) = key;
         let Some(n) = maps::number(x * SQUARE, y * SQUARE).filter(|n| self.maps.get(n) == Some(&true)) else { return vec![] };
         let Got::Here(map) = self.assets.map(n) else { return vec![] };
-        let squares = &self.squares;
+        let (squares, added, outer) = (&self.squares, &self.added, &self.outer);
+        let terrain = if now.is_past((x, y)) { outer } else { now.terrain };
+        let recorded = now.scene.objects.len();
         let find = || {
             let all = (plane + 1..=3).filter_map(|p| squares.get(&(p, x, y))).flatten().copied();
             let shown = |i: &usize| {
-                let Some(o) = now.scene.objects.get(*i).and_then(|t| t.first()) else { return false };
-                let up = o.plane + i32::from(now.terrain.is_bridge(o.x, o.y));
-                let ground = now.terrain.stored_height(f64::from(o.x), f64::from(o.y), up.min(3));
+                let o =
+                    if *i < recorded { now.scene.objects[*i].first() } else { added.get(*i - recorded).filter(|_| now.is_past((x, y))) };
+                let Some(o) = o else { return false };
+                let up = o.plane + i32::from(terrain.is_bridge(o.x, o.y));
+                let ground = terrain.stored_height(f64::from(o.x), f64::from(o.y), up.min(3));
                 map.shown(up, o.x, o.y) && ground.is_some()
             };
             all.filter(shown).collect()
@@ -960,63 +1199,127 @@ impl Stage {
 
     fn scenery(&mut self, now: &Moment, planes: RangeInclusive<i32>, out: &mut Picture) {
         self.read_maps(now, out);
-        for key @ (plane, x, y) in Self::around(now, planes) {
-            let mut tracks = self.squares.get(&key).cloned().unwrap_or_default();
-            if plane >= now.centre.plane {
-                let above = self.above(now, (now.centre.plane, x, y));
-                if plane == now.centre.plane {
-                    tracks.extend(above);
-                } else {
-                    // it's there already
-                    tracks.retain(|i| !above.contains(i));
-                }
+        self.each(now, planes, out, |s, key, far, out| s.scenery_of(now, key, far, out));
+    }
+
+    fn scenery_of(&mut self, now: &Moment, key: (i32, i32, i32), far: bool, out: &mut Picture) {
+        let (plane, x, y) = key;
+        // it stands on the ground there
+        if now.is_past((x, y)) && self.filled.get(&(x, y)) != Some(&true) {
+            if !self.filled.contains_key(&(x, y)) && !self.late(far) {
+                self.fill(now, (x, y));
             }
-            for i in tracks {
-                let added;
-                let (j, o) = if let Some(track) = now.scene.objects.get(i) {
-                    let Some(j) = last_by(track, now.t, |o| o.t) else { continue };
-                    (j, &track[j])
-                } else {
-                    added = self.added[i - now.scene.objects.len()].clone();
-                    (0, &added)
-                };
-                if !o.present {
-                    continue;
-                }
-                let placed = if let Some(p) = self.placed.get(&(i, j)) {
-                    p.clone()
-                } else {
-                    match self.object(now, o) {
-                        Got::Here((p, moves)) => {
-                            if !moves {
-                                self.placed.insert((i, j), Some(p.clone()));
-                            }
-                            Some(p)
-                        }
-                        Got::Later => {
-                            out.partial = true;
-                            None
-                        }
-                        Got::Never => {
-                            self.placed.insert((i, j), None);
-                            None
-                        }
-                    }
-                };
-                if let Some(p) = placed {
-                    if under_bridge(now.scene, o) { out.under.push(p) } else { out.things.push(p) }
-                }
+            out.partial |= !self.filled.contains_key(&(x, y));
+            return;
+        }
+        if far && !now.is_past((x, y)) && !now.scene.terrain.instance {
+            let n = maps::number(x * SQUARE, y * SQUARE);
+            out.partial |= n.is_some_and(|n| matches!(self.fitting(now, n), Got::Later));
+        }
+        let set = (now.centre.plane, key);
+        let kept = self.sets.get(&set).cloned();
+        if let Some(s) = &kept {
+            out.things.extend_from_slice(&s.things);
+            out.under.extend_from_slice(&s.under);
+        }
+        let mut tracks = kept.as_ref().map_or_else(|| self.squares.get(&key).cloned().unwrap_or_default(), |s| s.moving.clone());
+        let mut whole = kept.is_none().then(Set::default).filter(|_| now.is_past((x, y)));
+        if kept.is_none() && plane >= now.centre.plane {
+            let above = self.above(now, (now.centre.plane, x, y));
+            if plane == now.centre.plane {
+                tracks.extend(above);
+            } else {
+                // it's there already
+                tracks.retain(|i| !above.contains(i));
             }
         }
+        for i in tracks {
+            let added;
+            let (j, o) = if let Some(track) = now.scene.objects.get(i) {
+                let Some(j) = last_by(track, now.t, |o| o.t) else { continue };
+                (j, &track[j])
+            } else {
+                added = self.added[i - now.scene.objects.len()].clone();
+                (0, &added)
+            };
+            if !o.present {
+                continue;
+            }
+            let placed = if let Some(p) = self.placed.get(&(i, j)) {
+                p.clone()
+            } else {
+                if !self.moving.contains(&i) && self.late(far) {
+                    (out.partial, whole) = (true, None);
+                    continue;
+                }
+                match self.object(now, o) {
+                    Got::Here((p, moves)) => {
+                        if far && !self.textured(&p.mesh) {
+                            (out.partial, whole) = (true, None);
+                            continue;
+                        }
+                        if moves {
+                            self.moving.insert(i);
+                        } else {
+                            self.placed.insert((i, j), Some(p.clone()));
+                        }
+                        Some(p)
+                    }
+                    Got::Later => {
+                        whole = None;
+                        // at the edge of what's recorded it waits for the ground past that
+                        if self.waits_past(now, o) {
+                            out.more = true;
+                        } else {
+                            out.partial = true;
+                        }
+                        None
+                    }
+                    Got::Never => {
+                        self.placed.insert((i, j), None);
+                        None
+                    }
+                }
+            };
+            if let Some(p) = placed {
+                let under = self.under(now, o);
+                if let Some(s) = &mut whole {
+                    if self.moving.contains(&i) {
+                        s.moving.push(i);
+                    } else {
+                        if under { &mut s.under } else { &mut s.things }.push(p.clone());
+                    }
+                }
+                if under { out.under.push(p) } else { out.things.push(p) }
+            }
+        }
+        if let Some(s) = whole {
+            self.sets.insert(set, Arc::new(s));
+        }
+    }
+
+    /// Whether a piece of scenery is really below a bridge.
+    fn under(&self, now: &Moment, o: &Object) -> bool {
+        o.plane == 3 && self.land(now, o.x, o.y).is_bridge(o.x, o.y)
+    }
+
+    /// Whether the middle of a piece of scenery is on ground that isn't made yet.
+    fn waits_past(&mut self, now: &Moment, o: &Object) -> bool {
+        let Got::Here(def) = self.assets.object(o.id) else { return false };
+        let (x, y) = Assets::centre(&def, o);
+        let square = ((x.floor() as i32).div_euclid(SQUARE), (y.floor() as i32).div_euclid(SQUARE));
+        now.is_past(square) && now.shows(x, y) && !self.filled.contains_key(&square)
     }
 
     /// A piece of scenery in its place, and whether it moves.
     fn object(&mut self, now: &Moment, o: &Object) -> Got<(Placed, bool)> {
         let def = here!(self.assets.object(o.id));
         let (x, y) = Assets::centre(&def, o);
-        let terrain = now.terrain;
-        let plane = if under_bridge(now.scene, o) { 0 } else { terrain.stored_plane(o.x, o.y, o.plane) };
-        let height = terrain.stored_height(x, y, plane).unwrap_or(0.);
+        let plane = if self.under(now, o) { 0 } else { self.land(now, o.x, o.y).stored_plane(o.x, o.y, o.plane) };
+        let Some(height) = self.stored_height(now, x, y, plane) else {
+            // nothing floats where there's no ground
+            return if self.waits_past(now, o) { Got::Later } else { Got::Never };
+        };
         let at = [x * TILE, y * TILE, f64::from(height)];
         let (key, frame) = here!(self.scenery_frame(o, now.t));
         let mesh = if frame.is_none() && def.contoured {
@@ -1025,7 +1328,7 @@ impl Stage {
             let lift = if o.kind == 22 { DECORATION } else { 0. };
             let ground = |dx: f32, dy: f32| {
                 let (x, y) = (x + f64::from(dx) / TILE, y + f64::from(dy) / TILE);
-                terrain.stored_height(x, y, plane).map_or(0., |h| h - height)
+                self.stored_height(now, x, y, plane).map_or(0., |h| h - height)
             };
             Arc::new(build(&thing, &posed, true, lift, ground))
         } else {
@@ -1107,8 +1410,12 @@ impl Picture {
     }
 
     /// The textures it needs, as one more than each's number.
-    pub fn textures(&self) -> std::collections::HashSet<u32> {
-        let all = [&self.floor, &self.under, &self.people, &self.things].into_iter().flatten();
+    pub fn textures(&self) -> HashSet<u32> {
+        self.textures_of([&self.floor, &self.under, &self.people, &self.things].into_iter().flatten())
+    }
+
+    /// The textures some of it needs, with what's around everything.
+    pub fn textures_of<'a>(&self, all: impl Iterator<Item = &'a Placed>) -> HashSet<u32> {
         let dome = self.dome.iter().flat_map(|d| d.corners.iter().step_by(3)).map(|v| v.texture).filter(|t| *t > 0);
         all.flat_map(|p| p.mesh.about().textures.iter().copied()).chain(dome).collect()
     }
@@ -1205,7 +1512,7 @@ fn floor(tiles: &[Tile], [x0, y0]: [i32; 2], still: bool) -> Mesh {
             }));
         });
     }
-    mesh
+    mesh.made()
 }
 
 /// Makes a model's triangles. `ground` gives how much higher the ground is so far east and north.
@@ -1244,7 +1551,7 @@ fn build(thing: &Thing, posed: &anim::Posed, still: bool, lift: f32, ground: imp
         }
     }
     mesh.order.extend(clear_order);
-    mesh
+    mesh.made()
 }
 
 /// Where the camera is, to put points on the screen.
@@ -1603,12 +1910,12 @@ mod tests {
     }
 
     #[test]
-    fn whats_around_a_loose_camera_is_shown() {
+    fn a_loose_camera_sees_all_thats_loaded() {
         let mut s = floored();
         let west = |s: &mut Stage| s.at(0.5).floor.iter().map(|p| (p.at[0] / TILE) as i32).min();
         let near = west(&mut s).unwrap();
         s.loose = Some([3264. * TILE, 3200. * TILE, 0.]);
-        assert!(west(&mut s).unwrap() > near + 40);
+        assert_eq!((near, west(&mut s)), (3168, Some(3168)), "from anywhere");
         // it stays within what's loaded, on the ground
         let room = s.room(0.5, [3400. * TILE, 3200. * TILE]).unwrap();
         assert_eq!((room.from, room.to), ([3169. * TILE; 2], [3271. * TILE; 2]));

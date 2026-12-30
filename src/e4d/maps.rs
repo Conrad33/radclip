@@ -1,6 +1,7 @@
 //! The game's own maps, for scenery that recordings leave out: what's under a bridge, and what's upstairs
 //! but still shown from below. Follows 3D Recorder's SceneryLayers.java (see THIRD-PARTY-NOTICES.txt).
 
+use super::beyond::hills;
 use super::bytes::{Bad, Bytes, Res, check};
 use super::recording::{Object, Scene};
 use std::collections::HashSet;
@@ -10,6 +11,8 @@ const SIDE: i32 = 64;
 const PLANE: usize = (SIDE * SIDE) as usize;
 /// A tile with this setting is shown whichever plane the player is on.
 const SHOWN: u8 = 8;
+/// A tile with this setting is a bridge.
+const BRIDGE: u8 = 2;
 /// A tile with this setting is under a roof.
 const ROOFED: u8 = 4;
 const MOST: usize = 65_536;
@@ -22,7 +25,13 @@ pub struct Map {
     settings: Vec<u8>,
     /// what's laid over the ground: one more than the number of a floor, or 0
     floors: Vec<u16>,
-    things: Vec<Object>,
+    /// its shape, and how that's turned
+    shapes: Vec<(u8, u8)>,
+    /// the ground itself: one more than the number of its colour, or 0
+    unders: Vec<u16>,
+    /// how high the south-west corners are, as the game counts: down
+    heights: Vec<i32>,
+    pub things: Vec<Object>,
 }
 
 /// The number of the map a tile is on, if there can be one.
@@ -39,8 +48,9 @@ impl Map {
     /// Reads a map from its two files: the settings of its tiles, and what's on them.
     pub fn read(number: u32, tiles: &[u8], things: &[u8]) -> Res<Self> {
         let corner = ((number >> 8) as i32 * SIDE, (number & 255) as i32 * SIDE);
-        let (settings, floors) = ground(tiles)?;
-        Ok(Self { settings, floors, things: scenery(things, corner)? })
+        let mut m = ground(tiles, corner)?;
+        m.things = scenery(things, corner)?;
+        Ok(m)
     }
 
     pub fn shown(&self, plane: i32, x: i32, y: i32) -> bool {
@@ -55,13 +65,41 @@ impl Map {
         (0..4).contains(&plane) && self.settings[within(plane, x, y)] & setting != 0
     }
 
+    /// Whether the tile is a bridge: each of its planes is kept one higher.
+    pub fn bridge(&self, x: i32, y: i32) -> bool {
+        self.set(1, x, y, BRIDGE)
+    }
+
+    pub fn unders(&self) -> &[u16] {
+        &self.unders
+    }
+
+    pub fn overs(&self) -> &[u16] {
+        &self.floors
+    }
+
+    pub fn under(&self, plane: i32, x: i32, y: i32) -> u16 {
+        self.unders[within(plane, x, y)]
+    }
+
+    /// What's laid over a tile, its shape, and how that's turned.
+    pub fn over(&self, plane: i32, x: i32, y: i32) -> (u16, u8, u8) {
+        let at = within(plane, x, y);
+        (self.floors[at], self.shapes[at].0, self.shapes[at].1)
+    }
+
+    pub fn height(&self, plane: i32, x: i32, y: i32) -> i32 {
+        self.heights[within(plane, x, y)]
+    }
+
     /// The floor of a tile, by the plane it's stored on.
     pub fn floor(&self, plane: i32, x: i32, y: i32) -> Option<i32> {
         (0..4).contains(&plane).then(|| i32::from(self.floors[within(plane, x, y)]) - 1).filter(|f| *f >= 0)
     }
 
     /// Whether a scene is of the same build as this map: nearly all it started with on the ground is here.
-    pub fn fits(&self, number: u32, scene: &Scene) -> bool {
+    /// None if there's too little to tell.
+    pub fn fits(&self, number: u32, scene: &Scene) -> Option<bool> {
         let place = |o: &Object| [o.x, o.y, o.plane, o.kind, o.orientation];
         let here: HashSet<[i32; 5]> = self.things.iter().map(place).collect();
         let (mut all, mut same) = (0u32, 0u32);
@@ -71,7 +109,7 @@ impl Map {
                 same += u32::from(here.contains(&place(o)));
             }
         }
-        all >= 10 && f64::from(same) >= f64::from(all) * SAME
+        (all >= 10).then(|| f64::from(same) >= f64::from(all) * SAME)
     }
 
     /// What's under bridges, where a scene lacks it, as the game keeps it while it's loaded.
@@ -82,25 +120,40 @@ impl Map {
     }
 }
 
-/// The settings of a map's tiles, and their floors.
-fn ground(data: &[u8]) -> Res<(Vec<u8>, Vec<u16>)> {
+/// What a map has for each tile, without what's on it.
+fn ground(data: &[u8], corner: (i32, i32)) -> Res<Map> {
     let mut b = Bytes::new(data);
-    let (mut out, mut floors) = (vec![0; 4 * PLANE], vec![0; 4 * PLANE]);
-    for (tile, floor) in out.iter_mut().zip(&mut floors) {
-        loop {
+    let all = 4 * PLANE;
+    let mut m = Map {
+        settings: vec![0; all],
+        floors: vec![0; all],
+        shapes: vec![(0, 0); all],
+        unders: vec![0; all],
+        heights: vec![0; all],
+        things: vec![],
+    };
+    for i in 0..all {
+        let below = i.checked_sub(PLANE).map(|i| m.heights[i]);
+        m.heights[i] = loop {
             match b.u16()? {
-                0 => break,
-                1 => {
-                    b.skip(1)?;
-                    break;
+                0 => {
+                    let (x, y) = ((i % PLANE) as i32 / SIDE, i as i32 % SIDE);
+                    break below.map_or_else(|| -8 * hills(corner.0 + x, corner.1 + y), |h| h - 240);
                 }
-                2..=49 => *floor = b.u16()? as u16,
-                n @ 50..=81 => *tile = (n - 49) as u8,
-                _ => {}
+                1 => {
+                    let up = b.u8()?;
+                    break below.unwrap_or(0) - 8 * if up == 1 { 0 } else { up };
+                }
+                n @ 2..=49 => {
+                    m.floors[i] = b.u16()? as u16;
+                    m.shapes[i] = ((n - 2) as u8 / 4, (n - 2) as u8 % 4);
+                }
+                n @ 50..=81 => m.settings[i] = (n - 49) as u8,
+                n => m.unders[i] = (n - 81) as u16,
             }
-        }
+        };
     }
-    Ok((out, floors))
+    Ok(m)
 }
 
 /// Scenery, by what it is and then by where it is, each as the difference from the one before.
@@ -192,7 +245,7 @@ pub mod tests {
         for i in 0..things.len() {
             assert!(scenery(&things[..i], (0, 0)).is_err());
         }
-        assert!(ground(&[0; 9]).is_err());
+        assert!(ground(&[0; 9], (0, 0)).is_err());
         assert_eq!((m.floor(1, 5, 6), m.floor(1, 5, 7), m.floor(4, 5, 6)), (Some(8), None, None));
         assert_eq!((number(3201, 3266), number(-1, 5), number(20_000, 5)), (Some(NUMBER), None, None));
     }

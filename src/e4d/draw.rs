@@ -324,11 +324,6 @@ impl Painter {
     pub fn draw(&mut self, p: &Picture, eye: &Eye, assets: &mut Assets, to: &ID3D11Texture2D, size: (u32, u32)) -> Result<bool> {
         self.pictures += 1;
         self.resize(size)?;
-        let lacks = self.load_textures(p.textures(), assets) || p.partial;
-        if lacks && !p.anyway {
-            return Ok(false);
-        }
-
         let focus = p.focus;
         // what can't be seen isn't worked on
         let wide = size.0 as f32 / size.1 as f32;
@@ -336,6 +331,11 @@ impl Painter {
             let seen = |p: &&Placed| eye.shows(middle(p, focus), p.mesh.about().reach, wide);
             all.iter().filter(seen).collect::<Vec<_>>()
         });
+        let seen = [&on_floor, &in_under, &in_things, &in_people].into_iter().flatten().copied();
+        let lacks = self.load_textures(p.textures_of(seen), assets) || p.partial;
+        if lacks && !p.anyway {
+            return Ok(false);
+        }
         let mut moving = vec![];
         let mut run = |add: &mut dyn FnMut(&mut Vec<Vertex>)| {
             let from = moving.len() as u32;
@@ -888,6 +888,7 @@ mod tests {
         let rec = recording(std::fs::File::open(paths.split(';').next().unwrap()).unwrap(), || true).unwrap();
         let cache = Cache::new(real(rec.revision, rec.made));
         let mut stage = Stage::new(Arc::new(rec), Assets::new(cache));
+        stage.past = super::super::online::tests::past(stage.past);
         all_here(&mut stage);
         stage.assets.cache.wait = super::super::cache::tests::later();
         let gpu = Gpu::new().unwrap();
@@ -902,6 +903,11 @@ mod tests {
         let (whole, from, to) = (query(D3D11_QUERY_TIMESTAMP_DISJOINT), query(D3D11_QUERY_TIMESTAMP), query(D3D11_QUERY_TIMESTAMP));
         let size = (2560, 1440);
         stage.size = size;
+        println!("{} pieces, {} of them in view", stage.at(3.).things.len(), {
+            let mut p = stage.at(3.);
+            let eye = stage.eye(&mut p, 3., &Camera::default(), false);
+            p.things.iter().filter(|t| eye.shows(middle(t, p.focus), t.mesh.about().reach, 16. / 9.)).count()
+        });
         for playing in [true, false] {
             let mut took: [Vec<f64>; 4] = Default::default();
             for i in 0..700 {

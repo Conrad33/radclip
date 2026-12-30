@@ -81,6 +81,9 @@ pub struct Player {
     pub pose: Option<Pose>,
     /// how much had arrived when a frame was last drawn without something, if it still lacks that
     lacking: Option<u64>,
+    /// whether the last picture lacked something far away, and whether `whole` waits for that too
+    more: bool,
+    far: bool,
     /// how things were when a frame last couldn't be drawn as something isn't here, if that's still so
     short: Option<u64>,
     /// since when it can't be, whether that's for a download, and how much was here (0 to 1)
@@ -92,6 +95,9 @@ pub struct Player {
     /// the number of the next sample to mix
     pub heard: i64,
 }
+
+/// How long a picture that isn't played can take to make things that are far away.
+const WHOLE: Duration = Duration::from_millis(200);
 
 impl Player {
     /// Opens a recording. `go_on` is asked now and then while it's read.
@@ -117,6 +123,8 @@ impl Player {
             orbit: None,
             pose: None,
             lacking: None,
+            more: false,
+            far: true,
             short: None,
             waiting: None,
             ahead: Some(0.),
@@ -230,7 +238,7 @@ impl Player {
         let later;
         self.stage.assets.cache.ahead = true;
         (self.ahead, later) = self.stage.look_ahead(t);
-        self.ahead_later |= later;
+        self.ahead_later |= later || self.stage.more;
         if self.ahead.is_none() && self.ahead_later {
             // models ask for more once they're here
             (self.ahead, self.ahead_later) = (Some(0.), false);
@@ -262,7 +270,9 @@ impl Player {
         let t = i as f64 / FPS + if self.stage.still { 1e-4 } else { 0. };
         let loose = self.view.loose.is_some();
         let (frame, whole) = self.frame(up, t, 1. / FPS, self.view.size, loose)?;
-        self.lacking = (loose && !whole).then_some(arrived);
+        // what there was no time for doesn't wait for anything
+        let since = if self.stage.unfinished { u64::MAX } else { arrived };
+        self.lacking = ((loose && !whole) || self.more).then_some(since);
         let mut frame = (whole || loose).then_some(frame);
         if whole && !loose && self.waiting.is_some_and(|w| w.1) && !self.soon(t) {
             frame = None;
@@ -304,7 +314,12 @@ impl Player {
         while go_on() {
             self.stage.assets.cache.wait = Instant::now() + Duration::from_millis(200);
             if let (frame, true) = self.frame(up, t, 0., size, false)? {
-                return Ok(frame);
+                if !(self.far && self.more) {
+                    return Ok(frame);
+                }
+                if !self.stage.unfinished {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
             }
         }
         Err("cancelled".into())
@@ -329,6 +344,7 @@ impl Player {
             Some(c) => c,
             None => Camera { pitch: eye.pitch(), ..self.view.camera },
         };
+        self.more = picture.more;
         let at = picture.around(&eye, camera, self.stage.rec.screen.view_height());
         self.pose = self.stage.room(t, [at[0], at[1]]).map(|room| Pose { camera, at, room });
         let mut whole = false;
@@ -364,7 +380,7 @@ pub struct Shot {
 pub fn fetch(path: &str, go_on: &dyn Fn() -> bool) -> Result<(), String> {
     let supply = Arc::new(Mutex::new(Supply { quiet: true, ..Supply::default() }));
     let mut p = Player::open(path, supply, go_on)?;
-    (p.stage.show, p.stage.size) = (View::default().show, SIZE);
+    (p.stage.show, p.stage.size, p.stage.slice) = (View::default().show, SIZE, WHOLE);
     loop {
         p.stage.assets.cache.wait = Instant::now();
         let (mut at, mut later) = (Some(0.), p.mixer.all(&mut p.stage.assets));
@@ -378,7 +394,7 @@ pub fn fetch(path: &str, go_on: &dyn Fn() -> bool) -> Result<(), String> {
             let (since, l) = (Instant::now(), &mut later);
             let missing;
             (at, missing) = p.stage.look_ahead(t);
-            *l |= missing;
+            *l |= missing || p.stage.more;
             std::thread::sleep(since.elapsed());
         }
         if !later {
@@ -404,12 +420,16 @@ impl Filmed {
     /// downloaded for them if `download` says so.
     pub fn small(path: &str, download: bool, go_on: impl FnMut() -> bool) -> Result<Self, String> {
         let supply = Arc::new(Mutex::new(Supply { offline: !download, quiet: true, ..Supply::default() }));
-        Self::with(supply, path, Shot { camera: Camera::default(), recorded: true, loose: None, show: View::default().show }, go_on)
+        let shot = Shot { camera: Camera::default(), recorded: true, loose: None, show: View::default().show };
+        let mut film = Self::with(supply, path, shot, go_on)?;
+        film.player.far = false;
+        Ok(film)
     }
 
     fn with(supply: Shared, path: &str, shot: Shot, go_on: impl FnMut() -> bool) -> Result<Self, String> {
         let mut player = Player::open(path, supply.clone(), go_on)?;
         player.view = View { camera: shot.camera, recorded: shot.recorded, loose: shot.loose, show: shot.show, ..View::default() };
+        player.stage.slice = WHOLE;
         let gpu = Gpu::new().map_err(|e| format!("The graphics card couldn't draw the recording: {e}"))?;
         Ok(Self { player, up: Uploader::new(gpu), supply })
     }

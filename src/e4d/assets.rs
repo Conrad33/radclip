@@ -3,7 +3,7 @@
 use super::anim::{Library, Moves};
 use super::bytes::{Bad, Bytes, Res, check};
 use super::cache::{CONFIG, Cache, FONTS, Got, INTERFACES, MAPS, MODELS, SOUNDS, SPRITES, TEXTURES, here};
-use super::defs::{self, BarDef, FigureDef, HitDef, ItemDef, KitDef, ObjectDef, Sequence};
+use super::defs::{self, BarDef, FigureDef, Floor, HitDef, ItemDef, KitDef, ObjectDef, Sequence};
 use super::flat::{self, Font, Sprite};
 use super::icons::{self, Style};
 use super::layout::{self, Rule};
@@ -141,7 +141,8 @@ pub struct Assets {
     flipped: Kept<(i32, bool, bool), Sprite>,
     maps: Kept<u32, Map>,
     signs: Kept<i32, Option<i32>>,
-    floors: Kept<i32, Option<i32>>,
+    floors: Kept<i32, Floor>,
+    unders: Kept<i32, i32>,
     /// how the parts of the game's windows are placed, by window and part
     rules: Kept<i32, HashMap<i32, Rule>>,
     library: Library,
@@ -183,6 +184,7 @@ impl Assets {
             maps: Kept::default(),
             signs: Kept::default(),
             floors: Kept::default(),
+            unders: Kept::default(),
             rules: Kept::default(),
             library: Library::default(),
             sounds: Kept::default(),
@@ -200,7 +202,8 @@ impl Assets {
     definition!(hitsplat, hitsplats, defs::HITSPLAT, defs::hitsplat, HitDef);
     definition!(bar, bars, defs::BAR, defs::bar, BarDef);
     definition!(sign, signs, defs::SIGN, defs::sign, Option<i32>);
-    definition!(floor, floors, defs::FLOOR, defs::floor, Option<i32>);
+    definition!(floor, floors, defs::FLOOR, defs::floor, Floor);
+    definition!(under, unders, defs::UNDER, defs::under, i32);
 
     pub fn moves(&mut self, id: i32, s: &Sequence) -> Got<Moves> {
         self.library.moves(&self.cache, id as u32, s)

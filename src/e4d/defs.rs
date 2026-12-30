@@ -8,6 +8,7 @@
 use super::bytes::{Bad, Bytes, Res, check};
 
 /// The groups of the configuration archive, each with a file per thing.
+pub const UNDER: u32 = 1;
 pub const KIT: u32 = 3;
 pub const FLOOR: u32 = 4;
 pub const OBJECT: u32 = 6;
@@ -38,6 +39,8 @@ pub struct ObjectDef {
     pub varies: bool,
     pub mirrored: bool,
     pub contoured: bool,
+    /// makes no shade
+    pub bright: bool,
     pub size: (i32, i32),
     pub animation: i32,
     /// what stands for it on the minimap: a picture on the ground and a sign over it, or -1
@@ -287,9 +290,10 @@ pub fn object(data: &[u8]) -> Res<ObjectDef> {
             }
             14 => d.size.0 = b.u8()?,
             15 => d.size.1 = b.u8()?,
-            17 | 18 | 22 | 23 | 27 | 64 | 73 | 74 | 89 | 90 | 94 => {}
+            17 | 18 | 22 | 23 | 27 | 73 | 74 | 89 | 90 | 94 => {}
             28 | 69 | 75 | 81 | 91 | 95 | 96 => b.skip(1)?,
             21 => d.contoured = true,
+            64 => d.bright = true,
             24 => d.animation = Some(b.u16()?).filter(|a| *a != 0xffff).unwrap_or(-1),
             29 => d.ambient = b.i8()?,
             39 => d.contrast = b.i8()? * 25,
@@ -340,24 +344,59 @@ pub fn spot(data: &[u8]) -> Res<FigureDef> {
     }
 }
 
-/// Reads the colour a floor has on the minimap, if it has one of its own there.
-pub fn floor(data: &[u8]) -> Res<Option<i32>> {
-    /// A floor of this colour isn't drawn.
-    const NONE: i32 = 0xff_00ff;
+/// What's laid over the ground.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Floor {
+    colour: i32,
+    /// the colour it has on the minimap instead
+    other: Option<i32>,
+    /// its texture, or -1
+    pub texture: i32,
+}
+
+impl Default for Floor {
+    fn default() -> Self {
+        Self { colour: 0, other: None, texture: -1 }
+    }
+}
+
+impl Floor {
+    /// Its colour, unless it isn't drawn.
+    pub fn colour(&self) -> Option<i32> {
+        Some(self.colour).filter(|c| *c != 0xff_00ff)
+    }
+
+    /// The colour it has on the minimap, if it has one of its own there.
+    pub fn mapped(&self) -> Option<i32> {
+        self.other.or(self.colour().filter(|_| self.texture < 0))
+    }
+}
+
+/// Reads the colour of plain ground.
+pub fn under(data: &[u8]) -> Res<i32> {
     let mut b = Bytes::new(data);
-    let (mut colour, mut other, mut textured) = (0, None, false);
+    let mut colour = 0;
     loop {
         match b.u8()? {
-            0 => return Ok(other.or((!textured && colour != NONE).then_some(colour))),
+            0 => return Ok(colour),
             1 => colour = b.u24()?,
-            2 => {
-                b.skip(1)?;
-                textured = true;
-            }
-            3 => textured = b.u16()? != 0xffff,
+            _ => return Err(Bad("an unknown field of the ground")),
+        }
+    }
+}
+
+pub fn floor(data: &[u8]) -> Res<Floor> {
+    let mut b = Bytes::new(data);
+    let mut d = Floor::default();
+    loop {
+        match b.u8()? {
+            0 => return Ok(d),
+            1 => d.colour = b.u24()?,
+            2 => d.texture = b.u8()?,
+            3 => d.texture = Some(b.u16()?).filter(|t| *t != 0xffff).unwrap_or(-1),
             5 | 8 | 10 | 12 => {}
             6 => b.skip_text()?,
-            7 => other = Some(b.u24()?),
+            7 => d.other = Some(b.u24()?),
             9 | 15 => b.skip(2)?,
             11 | 14 | 16 => b.skip(1)?,
             13 => b.skip(3)?,
@@ -583,8 +622,9 @@ mod tests {
         assert!(npc(&[93, 0]).unwrap().unlisted && npc(&[107, 0]).unwrap().unlisted && !npc(&[0]).unwrap().unlisted);
         assert_eq!(sign(&[19, 4, 101, 1, 5, 248, 8, 1, 7, 3, 0]).unwrap(), Some(0x5f8));
         assert_eq!(sign(&[1, 5, 248, 15, 1, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 7, 1, 0]).unwrap(), None, "only on the world map");
-        assert_eq!(floor(&[1, 0xff, 0, 0xff, 7, 1, 2, 3, 0]).unwrap(), Some(0x01_0203));
-        let own = |data: &[u8]| floor(data).unwrap();
+        assert_eq!(floor(&[1, 0xff, 0, 0xff, 7, 1, 2, 3, 0]).unwrap().mapped(), Some(0x01_0203));
+        assert_eq!((under(&[1, 1, 2, 3, 0]).unwrap(), under(&[2, 0]).is_err()), (0x01_0203, true));
+        let own = |data: &[u8]| floor(data).unwrap().mapped();
         assert_eq!([own(&[1, 0xff, 0, 0xff, 0]), own(&[1, 9, 9, 9, 2, 1, 0]), own(&[1, 0, 0, 9, 5, 0])], [None, None, Some(9)]);
         assert!(floor(&[99]).is_err() && sign(&[1]).is_err());
     }

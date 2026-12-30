@@ -138,6 +138,20 @@ impl Ground {
 /// The colour of a floor on the minimap, which is as if some light fell on it: as the game writes it
 /// (`model::rgb`), from its red, green and blue.
 pub fn floor(colour: i32) -> u16 {
+    let [hue, saturation, light] = parts(colour).map(|v| (v * 256.) as i32);
+    let c = hsl(hue & 255, saturation.clamp(0, 255), light.clamp(0, 255));
+    ((c & 0xff80) | (((c & 127) * 96) >> 7).clamp(2, 126)) as u16
+}
+
+/// A colour in the numbers the game writes it with, each up to 255.
+pub fn hsl(hue: i32, saturation: i32, light: i32) -> i32 {
+    // very light colours have less of the rest
+    let saturation = saturation >> [179, 192, 217, 243].iter().filter(|l| light > **l).count();
+    (hue / 4) << 10 | (saturation / 32) << 7 | (light / 2)
+}
+
+/// A colour's hue, saturation and lightness, from its red, green and blue.
+pub fn parts(colour: i32) -> [f64; 3] {
     let [_, r, g, b] = colour.to_be_bytes().map(|v| f64::from(v) / 256.);
     let (most, least) = (r.max(g).max(b), r.min(g).min(b));
     let (light, range) = (f64::midpoint(most, least), most - least);
@@ -151,12 +165,7 @@ pub fn floor(colour: i32) -> u16 {
     } else {
         (0., 0.)
     };
-    let part = |v: f64| ((v * 256.) as i32).clamp(0, 255);
-    let (hue, saturation, light) = ((hue * 256.) as i32 & 255, part(saturation), part(light));
-    // very light colours have less of the rest
-    let saturation = saturation >> [179, 192, 217, 243].iter().filter(|l| light > **l).count();
-    let light = ((light / 2 * 96) >> 7).clamp(2, 126);
-    ((hue / 4) << 10 | (saturation / 32) << 7 | light) as u16
+    [hue, saturation, light]
 }
 
 /// Whether a point is in a triangle whose corners go around to the left.

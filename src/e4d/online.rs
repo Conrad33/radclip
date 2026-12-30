@@ -430,6 +430,11 @@ pub mod tests {
         Files { online: Online::new(folder, (revision, made), download), supply }
     }
 
+    /// How many tiles past what's recorded to show: `RADCLIP_PAST`, to compare.
+    pub fn past(own: i32) -> i32 {
+        std::env::var("RADCLIP_PAST").map_or(own, |v| v.parse().unwrap())
+    }
+
     /// Waits until everything a recording needs is here.
     pub fn all_here(stage: &mut Stage) {
         loop {
@@ -437,7 +442,7 @@ pub mod tests {
             while let Some(t) = at {
                 let l;
                 (at, l) = stage.look_ahead(t);
-                later |= l;
+                later |= l || stage.more;
             }
             if !later {
                 return;
@@ -492,6 +497,7 @@ pub mod tests {
             let online = Online::new(folder.clone(), of, Box::new(download));
             let t = Instant::now();
             let mut stage = Stage::new(Arc::new(rec), Assets::new(Cache::new(Files { online, supply: supply.clone() })));
+            stage.past = past(stage.past);
             let show = |what| {
                 let n = *count.lock().unwrap();
                 println!("{i} {what}: {:?}, {} requests in {} batches, {} bytes, {:?}", t.elapsed(), n.0, n.1, n.2, supply.lock().unwrap());
@@ -500,6 +506,11 @@ pub mod tests {
                 std::thread::sleep(Duration::from_millis(5));
             }
             show("first picture");
+            while stage.more {
+                stage.look_ahead(0.);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            show("and what's far");
             all_here(&mut stage);
             show("all of it");
             let list = List::kept(&std::fs::read(folder.join(LIST)).unwrap()).unwrap();

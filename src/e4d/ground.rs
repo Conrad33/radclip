@@ -7,7 +7,7 @@ use std::collections::HashMap;
 /// Tiles along a side of what the game has loaded.
 pub const SCENE: usize = 104;
 /// A face with this colour isn't drawn.
-const HIDDEN: i32 = 12_345_678;
+pub const HIDDEN: i32 = 12_345_678;
 const MAX_TILES: usize = 600_000;
 const MAX_BLOCKS: usize = 1024;
 /// Tiles along a side of the squares the ground is kept in.
@@ -105,12 +105,17 @@ impl Terrain {
     }
 
     pub fn corner_height(&self, x: i32, y: i32, plane: i32) -> Option<f32> {
-        if let Some(h) = self.block(plane, x, y).map(|b| b.heights[within(x, y)]).filter(|h| *h != UNKNOWN) {
+        if let Some(h) = self.kept(plane, x, y) {
             return Some(-h as f32);
         }
         let grid = self.instance.then(|| self.instance_heights.get(plane as usize)).flatten()?;
         let column = grid.get(usize::try_from(x - self.base.0).ok()?)?;
         column.get(usize::try_from(y - self.base.1).ok()?).map(|h| -h as f32)
+    }
+
+    /// A corner's height as it's kept, if there's one.
+    pub fn kept(&self, plane: i32, x: i32, y: i32) -> Option<i32> {
+        self.block(plane, x, y).map(|b| b.heights[within(x, y)]).filter(|h| *h != UNKNOWN)
     }
 
     /// How high the ground is at a point, on the plane it's stored on.
@@ -268,6 +273,14 @@ const SHAPES: [(&str, &[u8]); 13] = [
     ("015 145 124 053 543 423", &[11, 12]),
     ("054 015 043 453 523 125", &[13, 14]),
 ];
+
+/// Which of each shape's faces are of what's laid over the ground, and not of the ground itself.
+pub const FLAGS: [&str; 13] = ["00", "11", "01", "001", "001", "011", "011", "0011", "0001", "0111", "000111", "111000", "110000"];
+
+/// The corners of a tile that each corner of a shape's faces is between.
+pub fn corners(shape: usize, turned: u8) -> impl Iterator<Item = [(u8, u8); 3]> {
+    faces(shape, turned).map(|f| f.map(|p| p.between))
+}
 
 fn faces(shape: usize, turned: u8) -> impl Iterator<Item = [Point; 3]> {
     let (faces, extra) = SHAPES[shape];
