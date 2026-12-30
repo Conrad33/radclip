@@ -122,14 +122,16 @@ impl Around {
                 } else {
                     match assets.thing(&Key::Object { id: o.id, kind: o.kind, orientation: o.orientation }) {
                         Got::Here(t) => {
-                            let far = t.lit.model.vertices.iter().map(|[x, _, z]| x * x + z * z).max().unwrap_or(0);
-                            ((f64::from(far).sqrt() + 0.99) as i32 / 4).min(30)
+                            let far = t.lit.model.vertices.iter().map(|[x, _, z]| f64::from(*x).hypot(f64::from(*z))).fold(0., f64::max);
+                            ((far + 0.99) as i32 / 4).min(30)
                         }
                         Got::Later => return false,
                         Got::Never => return true,
                     }
                 };
-                let (w, l) = if o.orientation & 1 == 0 { d.size } else { (d.size.1, d.size.0) };
+                // more than that would only be in a damaged file
+                let (w, l) = (d.size.0.min(32), d.size.1.min(32));
+                let (w, l) = if o.orientation & 1 == 0 { (w, l) } else { (l, w) };
                 for (dx, dy) in (0..=w).flat_map(|dx| (0..=l).map(move |dy| (dx, dy))) {
                     let s = self.shade.entry((o.plane, o.x + dx, o.y + dy)).or_default();
                     *s = dark.max(*s);
@@ -297,20 +299,30 @@ mod tests {
     /// A recording at the west edge of a map, with the maps to the west and the east: one in the middle
     /// that's of another build if `other`.
     fn stage(other: bool, east: bool) -> Stage {
+        stage_at(other, east, &[0.])
+    }
+
+    /// The same, loaded again at some times.
+    fn stage_at(other: bool, east: bool, times: &[f64]) -> Stage {
         use serde_json::json;
         let object = |x: i32, y: i32, id: i32| json!({"x": x, "y": y, "plane": 0, "id": id, "type": 10, "orientation": 0});
         let mut all: Vec<_> = (0..10).map(|i| object(3200 + i, 3264 + i32::from(other), 10)).collect();
         // its middle is just past what's recorded
         all.push(object(3300, 3270, 11));
-        let row = |kind: &str, p| json!({"type": kind, "elapsed_s": 0., "payload": p});
         let ground = json!({"base_x": 3200, "base_y": 3264, "plane": 0, "x": 0,
             "tiles": vec![vec![json!([23_484, 0, 0, 0]); 104]; 104], "heights": vec![vec![-80; 105]; 105]});
-        let rows = [
-            row("osrs.region", json!({"base_x": 3200, "base_y": 3264})),
-            row("osrs.ground", ground),
-            row("osrs.object", json!({"objects": all})),
-        ];
-        let text = String::from_utf8(read::tests::file(1, &rows)).unwrap().replace("\"world_y\":3200", "\"world_y\":3270");
+        let rows = times.iter().flat_map(|t| {
+            let row = |kind: &str, p| json!({"type": kind, "elapsed_s": t, "payload": p});
+            let region = json!({"base_x": 3200, "base_y": 3264});
+            [
+                row("mccr.scene", json!({})),
+                row("osrs.region", region),
+                row("osrs.ground", ground.clone()),
+                row("osrs.object", json!({"objects": all})),
+            ]
+        });
+        let text =
+            String::from_utf8(read::tests::file(1, &rows.collect::<Vec<_>>())).unwrap().replace("\"world_y\":3200", "\"world_y\":3270");
         let rec = Arc::new(read::recording(text.as_bytes(), || true).unwrap());
         let mut fake = Fake::default();
         let (bridged, ground) = (plain(Some((54, 6))), plain(None));
@@ -372,6 +384,27 @@ mod tests {
         // the camera can go there too, but not to the end
         let room = s.room(0.5, [0., 3270. * 128.]).unwrap();
         assert_eq!((room.from[0], room.to[0]), (3161. * 128., 3343. * 128.));
+    }
+
+    #[test]
+    fn looking_ahead_to_another_scene_undoes_nothing() {
+        let mut s = stage_at(false, true, &[0., 0.6]);
+        assert_ne!(s.rec.scene_at(0.3), s.rec.scene_at(0.9));
+        // one thing at a time
+        s.slice = std::time::Duration::ZERO;
+        let mut left = [true; 2];
+        for _ in 0..5000 {
+            left = [0.3, 0.9].map(|t| s.at(t).more);
+            if left == [false; 2] {
+                break;
+            }
+        }
+        assert_eq!(left, [false; 2]);
+        // it stays where it is until all of a place is there
+        let mut s = stage_at(false, true, &[0., 0.6]);
+        s.slice = std::time::Duration::ZERO;
+        while s.look_ahead(0.3).1 || s.more {}
+        assert_eq!(west(&s.at(0.3)), 3160);
     }
 
     #[test]

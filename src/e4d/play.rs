@@ -234,7 +234,10 @@ impl Player {
         let ahead = self.ahead.filter(|_| s.missing);
         s.ahead = ahead.is_some();
         drop(s);
-        let Some(t) = ahead else { return false };
+        let Some(t) = ahead else {
+            self.stage.settle();
+            return false;
+        };
         let later;
         self.stage.assets.cache.ahead = true;
         (self.ahead, later) = self.stage.look_ahead(t);
@@ -380,7 +383,7 @@ pub struct Shot {
 pub fn fetch(path: &str, go_on: &dyn Fn() -> bool) -> Result<(), String> {
     let supply = Arc::new(Mutex::new(Supply { quiet: true, ..Supply::default() }));
     let mut p = Player::open(path, supply, go_on)?;
-    (p.stage.show, p.stage.size, p.stage.slice) = (View::default().show, SIZE, WHOLE);
+    (p.stage.show, p.stage.size, p.stage.slice, p.stage.bare) = (View::default().show, SIZE, WHOLE, true);
     loop {
         p.stage.assets.cache.wait = Instant::now();
         let (mut at, mut later) = (Some(0.), p.mixer.all(&mut p.stage.assets));

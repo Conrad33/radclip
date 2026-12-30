@@ -15,8 +15,10 @@ use super::recording::{Actor, Afloat, Boat, Look, Object, Recording, Sample, Sce
 use super::screen::{Drawn, Fit, Show};
 use super::signs::{self, Person};
 use super::sky::Sky;
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::mem::swap;
 use std::ops::RangeInclusive;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -211,6 +213,8 @@ pub struct Stage {
     pub size: (u32, u32),
     /// shows everyone on the tile they had in the tick, instead of on the way to it
     pub still: bool,
+    /// only the files things need are wanted: models are left without their shapes
+    pub bare: bool,
     /// how many tiles past what the game had loaded are shown, and how long a picture can take over what's far
     pub past: i32,
     pub slice: Duration,
@@ -255,6 +259,12 @@ pub struct Stage {
     /// until when what's far can be made in this picture, and whether some was left for the next
     until: Option<Instant>,
     pub unfinished: bool,
+    /// whether something was made in this picture after its time was up
+    over: bool,
+    /// whether the last piece of scenery asked for only waits for the ground past what's recorded
+    waits: bool,
+    /// what was made for the scene before this one, while looking ahead goes to another and back
+    aside: Option<(usize, Place)>,
     /// whether looking ahead last found that something far away isn't here
     pub more: bool,
     /// what's shown of the interface, and how it looked last with the state it was in
@@ -270,6 +280,25 @@ struct Pose {
     key: Key,
     action: Option<(i32, usize)>,
     movement: Option<(i32, usize)>,
+}
+
+/// What a stage keeps for a scene: its fields of the same names.
+#[derive(Default)]
+struct Place {
+    squares: HashMap<Square, Vec<usize>>,
+    floors: HashMap<Square, Arc<Mesh>>,
+    tops: HashMap<Square, Arc<Mesh>>,
+    placed: HashMap<(usize, usize), Option<Placed>>,
+    decks: HashMap<usize, Arc<Mesh>>,
+    highs: HashMap<Square, f32>,
+    maps: HashMap<u32, bool>,
+    added: Vec<Object>,
+    above: HashMap<Square, Vec<usize>>,
+    outer: Terrain,
+    maker: beyond::Around,
+    filled: HashMap<(i32, i32), bool>,
+    sets: HashMap<(i32, Square), Arc<Set>>,
+    moving: HashSet<usize>,
 }
 
 /// A plane, and a square on it.
@@ -374,6 +403,7 @@ impl Stage {
             still: false,
             past: PAST,
             slice: SLICE,
+            bare: false,
             loose: None,
             own: true,
             rec,
@@ -398,6 +428,9 @@ impl Stage {
             sets: HashMap::new(),
             moving: HashSet::new(),
             until: None,
+            over: false,
+            waits: false,
+            aside: None,
             unfinished: false,
             more: false,
             show: Show::default(),
@@ -412,24 +445,36 @@ impl Stage {
         if scene == self.scene {
             return;
         }
-        self.scene = scene;
-        self.squares.clear();
-        self.floors.clear();
-        self.tops.clear();
-        self.placed.clear();
-        self.decks.clear();
-        self.highs.clear();
-        self.maps.clear();
-        self.added.clear();
-        self.above.clear();
-        (self.outer, self.maker) = Default::default();
-        self.filled.clear();
-        self.sets.clear();
-        self.moving.clear();
+        let had = self.aside.take().filter(|a| a.0 == scene);
+        let known = had.is_some();
+        let mut p = had.map_or_default(|a| a.1);
+        swap(&mut self.squares, &mut p.squares);
+        swap(&mut self.floors, &mut p.floors);
+        swap(&mut self.tops, &mut p.tops);
+        swap(&mut self.placed, &mut p.placed);
+        swap(&mut self.decks, &mut p.decks);
+        swap(&mut self.highs, &mut p.highs);
+        swap(&mut self.maps, &mut p.maps);
+        swap(&mut self.added, &mut p.added);
+        swap(&mut self.above, &mut p.above);
+        swap(&mut self.outer, &mut p.outer);
+        swap(&mut self.maker, &mut p.maker);
+        swap(&mut self.filled, &mut p.filled);
+        swap(&mut self.sets, &mut p.sets);
+        swap(&mut self.moving, &mut p.moving);
+        self.aside = Some((std::mem::replace(&mut self.scene, scene), p));
+        if known {
+            return;
+        }
         let Some(scene) = self.rec.scenes.get(scene) else { return };
         for (i, o) in scene.objects.iter().enumerate().filter_map(|(i, track)| Some((i, track.first()?))) {
             self.squares.entry(square(scene, o)).or_default().push(i);
         }
+    }
+
+    /// Lets go of what was made for another scene.
+    pub fn settle(&mut self) {
+        self.aside = None;
     }
 
     /// Where what the camera looks at can be at a moment.
@@ -477,7 +522,7 @@ impl Stage {
 
     pub fn at(&mut self, t: f64) -> Picture {
         let rec = self.rec.clone();
-        (self.until, self.unfinished) = (None, false);
+        (self.until, self.unfinished, self.over) = (None, false, false);
         self.pictures += 1;
         self.enter(rec.scene_at(t));
         let sky = rec.sky_at(t).to_be_bytes();
@@ -802,7 +847,9 @@ impl Stage {
         for id in picture.textures() {
             later |= matches!(self.assets.texture(id as i32), Got::Later);
         }
-        (Some(t + 0.2).filter(|t| *t < self.rec.duration), later)
+        // what's far away here is finished first
+        let next = if self.unfinished { t } else { t + 0.2 };
+        (Some(next).filter(|t| *t < self.rec.duration), later)
     }
 
     /// A model at a moment of its animations, which start at a frame and a time.
@@ -827,6 +874,11 @@ impl Stage {
         type Loaded = Option<(Arc<Sequence>, Moves, usize)>;
         fn at(a: &Loaded) -> Option<At<'_>> {
             a.as_ref().map(|(sequence, moves, frame)| At { sequence, moves, frame: *frame })
+        }
+        if self.bare {
+            let mesh = Arc::new(bare(&thing));
+            self.meshes.insert(pose, (mesh.clone(), 0));
+            return Got::Here(mesh);
         }
         let still = a.is_none() && m.is_none();
         let turn = |v: &Vec<[i32; 3]>, by| v.iter().map(|v| quarter(*v, by)).collect();
@@ -1001,9 +1053,10 @@ impl Stage {
         (self.assets.cache.wait, self.assets.cache.ahead) = (wait, ahead);
     }
 
-    /// Whether there's no time left to make something far away in this picture.
+    /// Whether there's no time left to make something far away in this picture. One thing always is, so it
+    /// gets done on a slow computer too.
     fn late(&mut self, far: bool) -> bool {
-        let late = far && self.until.is_some_and(|t| Instant::now() > t);
+        let late = far && self.until.is_some_and(|t| Instant::now() > t) && std::mem::replace(&mut self.over, true);
         self.unfinished |= late;
         late
     }
@@ -1086,8 +1139,10 @@ impl Stage {
 
     /// A map, if it's of the same build as the scene, with what it adds.
     fn fitting(&mut self, now: &Moment, n: u32) -> Got<Arc<Map>> {
-        if let Some(fits) = self.maps.get(&n) {
-            return if *fits { self.assets.map(n) } else { Got::Never };
+        let known = self.maps.get(&n).copied();
+        // it could have been looked at when nothing past what's recorded was shown
+        if let Some(fits) = known.filter(|fits| !fits || now.past == 0 || self.maker.maps.contains_key(&n)) {
+            return if fits { self.assets.map(n) } else { Got::Never };
         }
         let map = match self.assets.map(n) {
             Got::Later => return Got::Later,
@@ -1111,7 +1166,7 @@ impl Stage {
         let map = map.filter(|_| fits == Some(true));
         self.maps.insert(n, map.is_some());
         let Some(map) = map else { return Got::Never };
-        for o in map.under_bridges(now.scene) {
+        for o in map.under_bridges(now.scene).into_iter().filter(|_| known.is_none()) {
             self.squares.entry(square(now.scene, &o)).or_default().push(now.scene.objects.len() + self.added.len());
             self.added.push(o);
         }
@@ -1194,6 +1249,10 @@ impl Stage {
             };
             all.filter(shown).collect()
         };
+        if now.is_past((x, y)) && self.filled.get(&(x, y)) != Some(&true) {
+            // its ground isn't made yet
+            return vec![];
+        }
         self.above.entry(key).or_insert_with(find).clone()
     }
 
@@ -1268,7 +1327,7 @@ impl Stage {
                     Got::Later => {
                         whole = None;
                         // at the edge of what's recorded it waits for the ground past that
-                        if self.waits_past(now, o) {
+                        if self.waits {
                             out.more = true;
                         } else {
                             out.partial = true;
@@ -1303,34 +1362,52 @@ impl Stage {
         o.plane == 3 && self.land(now, o.x, o.y).is_bridge(o.x, o.y)
     }
 
-    /// Whether the middle of a piece of scenery is on ground that isn't made yet.
-    fn waits_past(&mut self, now: &Moment, o: &Object) -> bool {
-        let Got::Here(def) = self.assets.object(o.id) else { return false };
-        let (x, y) = Assets::centre(&def, o);
+    /// Whether there's ground at a point that isn't made yet.
+    fn waits_past(&self, now: &Moment, x: f64, y: f64) -> bool {
         let square = ((x.floor() as i32).div_euclid(SQUARE), (y.floor() as i32).div_euclid(SQUARE));
         now.is_past(square) && now.shows(x, y) && !self.filled.contains_key(&square)
     }
 
     /// A piece of scenery in its place, and whether it moves.
     fn object(&mut self, now: &Moment, o: &Object) -> Got<(Placed, bool)> {
+        self.waits = false;
         let def = here!(self.assets.object(o.id));
         let (x, y) = Assets::centre(&def, o);
         let plane = if self.under(now, o) { 0 } else { self.land(now, o.x, o.y).stored_plane(o.x, o.y, o.plane) };
         let Some(height) = self.stored_height(now, x, y, plane) else {
             // nothing floats where there's no ground
-            return if self.waits_past(now, o) { Got::Later } else { Got::Never };
+            if !self.waits_past(now, x, y) {
+                return Got::Never;
+            }
+            // its files are asked for now: they count as part of what's recorded
+            let (key, frame) = here!(self.scenery_frame(o, now.t));
+            let mesh = here!(self.mesh(&key, frame, None));
+            self.waits = self.textured(&mesh);
+            return Got::Later;
         };
         let at = [x * TILE, y * TILE, f64::from(height)];
         let (key, frame) = here!(self.scenery_frame(o, now.t));
-        let mesh = if frame.is_none() && def.contoured {
+        let mesh = if frame.is_none() && def.contoured && !self.bare {
             let thing = here!(self.assets.thing(&key));
             let posed = anim::pose(&thing.lit, thing.lit.model.vertices.clone(), None, None);
             let lift = if o.kind == 22 { DECORATION } else { 0. };
+            let waits = Cell::new(false);
             let ground = |dx: f32, dy: f32| {
                 let (x, y) = (x + f64::from(dx) / TILE, y + f64::from(dy) / TILE);
-                self.stored_height(now, x, y, plane).map_or(0., |h| h - height)
+                self.stored_height(now, x, y, plane).map_or_else(
+                    || {
+                        waits.set(waits.get() || self.waits_past(now, x, y));
+                        0.
+                    },
+                    |h| h - height,
+                )
             };
-            Arc::new(build(&thing, &posed, true, lift, ground))
+            let mesh = Arc::new(build(&thing, &posed, true, lift, ground));
+            if waits.get() {
+                self.waits = self.textured(&mesh);
+                return Got::Later;
+            }
+            mesh
         } else {
             here!(self.mesh(&key, frame, None))
         };
@@ -1513,6 +1590,13 @@ fn floor(tiles: &[Tile], [x0, y0]: [i32; 2], still: bool) -> Mesh {
         });
     }
     mesh.made()
+}
+
+/// A model without its shape: a corner for each texture it has.
+fn bare(thing: &Thing) -> Mesh {
+    let textures: HashSet<_> = thing.lit.model.faces.iter().map(|f| f.texture).filter(|t| *t >= 0).collect();
+    let corner = |t: i16| Vertex { at: [0.; 3], colour: [255; 4], uv: [0.; 2], texture: t as u32 + 1, lift: 0. };
+    Mesh { solid: textures.into_iter().map(corner).collect(), ..new_mesh(true) }
 }
 
 /// Makes a model's triangles. `ground` gives how much higher the ground is so far east and north.
