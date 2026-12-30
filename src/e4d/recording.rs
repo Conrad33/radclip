@@ -208,14 +208,15 @@ fn last<T>(list: &[(f64, T)], t: f64) -> Option<&(f64, T)> {
 
 impl Recording {
     pub fn sky_at(&self, t: f64) -> i32 {
-        let Some(i) = last_by(&self.sky, t, |s| s.0) else { return SKY };
-        let (start, colour) = self.sky[i];
+        // the first is recorded a moment after the start
+        let i = last_by(&self.sky, t, |s| s.0).unwrap_or(0);
+        let Some(&(start, colour)) = self.sky.get(i) else { return SKY };
         // black while a place loads is the colour around it
         if colour == 0
             && let Some(&(next, after)) = self.sky.get(i + 1)
             && after != 0
         {
-            if i == 0 && start < 0.05 && next <= 0.6 {
+            if i == 0 && next <= 0.6 {
                 return after;
             }
             if i > 0 && next - start <= 0.2 {
@@ -615,6 +616,13 @@ mod tests {
         let r = Recording { sky: vec![(0., 0), (0.3, 5), (2., 0), (2.1, 6), (4., 0), (9., 7)], ..Recording::default() };
         assert_eq!([0.1, 1., 2.05, 3., 5.].map(|t| r.sky_at(t)), [5, 5, 5, 6, 0]);
         assert_eq!(Recording::default().sky_at(1.), SKY);
+        // the first can come later, black or not
+        let r = Recording { sky: vec![(0.12, 0), (0.18, 5)], ..Recording::default() };
+        assert_eq!([0., 0.13, 1.].map(|t| r.sky_at(t)), [5; 3]);
+        let r = Recording { sky: vec![(0.05, 5)], ..Recording::default() };
+        assert_eq!(r.sky_at(0.), 5);
+        let r = Recording { sky: vec![(0.1, 0), (3., 5)], ..Recording::default() };
+        assert_eq!([0., 1.].map(|t| r.sky_at(t)), [0; 2]);
     }
 
     #[test]

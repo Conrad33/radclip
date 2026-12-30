@@ -725,8 +725,8 @@ impl Host {
         if c == ' ' && u.focused() || self.app.about.open {
             return;
         }
-        // F moves the free camera down
-        if c.eq_ignore_ascii_case(&'f') && self.app.free_camera() == Some(true) {
+        // F moves the camera down once it has left the player
+        if c.eq_ignore_ascii_case(&'f') && self.app.away() {
             return;
         }
         if let Some(a) = keys::typed(c, down_(VK_SHIFT)) {
@@ -1683,11 +1683,12 @@ mod tests {
         shoot(&mut app, &mut u, "settings-recording", &|a| !a.engine.seeking());
     }
 
-    /// The window's own loop, on a hidden window: when egui asks to draw again later, it has to,
-    /// even with the video paused and nothing else changing. A tooltip that waits is such a frame.
-    /// The pointer moves are handed to the window's code, so the real pointer doesn't move.
-    #[test]
-    fn a_tooltip_that_waits_shows_with_the_video_paused() {
+    /// The window's state with a file open, on a hidden window. The test's thread has it from then on. Only
+    /// one test at a time does: the app has one window, and some programs that draw over others' crash when
+    /// two threads show pictures at once.
+    fn hidden(path: &str) -> std::sync::MutexGuard<'static, ()> {
+        static ALONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let alone = ALONE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let (w, h) = (1024, 576);
         // SAFETY: plain window and COM calls; the window is never shown.
         let hwnd = unsafe {
@@ -1699,7 +1700,7 @@ mod tests {
         e.set_gpu(gpu.clone());
         let mut app = App::new(e, Arc::new(|| {}));
         app.set_volume(0.0, true);
-        app.open_path(&format!("{}/test/media/alpha.mp4", env!("CARGO_MANIFEST_DIR")));
+        app.open_path(path);
         let host = Host {
             hwnd,
             app,
@@ -1720,18 +1721,148 @@ mod tests {
             started: Instant::now(),
         };
         HOST.with(|h| *h.borrow_mut() = Some(host));
-        // runs the loop as `run` does, for `ms`, or until `done`
-        let spin = |ms: u64, done: &dyn Fn(&Host) -> bool| {
-            let t = Instant::now();
-            while t.elapsed() < Duration::from_millis(ms) {
-                let wait = step();
-                if with(|h| done(h)).unwrap_or(false) {
-                    return true;
-                }
-                std::thread::sleep(Duration::from_millis(u64::from(wait.min(10))));
+        alone
+    }
+
+    /// Runs the loop as `run` does, for `ms`, or until `done`.
+    fn spin(ms: u64, done: &dyn Fn(&Host) -> bool) -> bool {
+        let t = Instant::now();
+        while t.elapsed() < Duration::from_millis(ms) {
+            let wait = step();
+            if with(|h| done(h)).unwrap_or(false) {
+                return true;
             }
-            false
-        };
+            std::thread::sleep(Duration::from_millis(u64::from(wait.min(10))));
+        }
+        false
+    }
+
+    fn pressed(vk: VIRTUAL_KEY) {
+        with(|h| {
+            h.key(vk, false);
+            h.typed(char::from(vk.0 as u8).to_ascii_lowercase(), false);
+        });
+    }
+
+    fn held(vk: VIRTUAL_KEY, ms: u64) {
+        pressed(vk);
+        spin(ms, &|_| false);
+        with(|h| h.key_up(vk));
+        spin(2000, &|h| !h.app.roam.active());
+    }
+
+    /// Whether F asks for full screen, which isn't done.
+    fn f_fills_the_screen() -> bool {
+        pressed(VK_F);
+        let asked = with(|h| std::mem::take(&mut h.app.reqs)).unwrap();
+        with(|h| {
+            h.app.win.full = false;
+            h.key_up(VK_F);
+        });
+        asked.iter().any(|r| matches!(r, Req::Fullscreen(_)))
+    }
+
+    /// The camera's keys, as the window gets them.
+    fn camera_keys(path: &str) {
+        let _alone = hidden(path);
+        let opened = spin(60_000, &|h| h.app.ready() && h.app.starting.is_none() && h.shown.is_some() && h.app.free_camera().is_some());
+        assert!(opened, "the recording didn't open");
+        with(|h| h.app.set_playing(false));
+        let at = || with(|h| h.app.engine.view().loose).unwrap();
+        assert!(f_fills_the_screen());
+        // turned or zoomed, but still around the player
+        with(|h| h.app.see_as_recorded(false));
+        assert!(f_fills_the_screen());
+        spin(200, &|_| false);
+        assert_eq!((at(), with(|h| h.app.away())), (None, Some(false)));
+        let mut last = [0.; 3];
+        for key in [VK_W, VK_A, VK_S, VK_D, VK_R] {
+            held(key, 200);
+            let now = at().unwrap();
+            assert!((0..3).any(|i| (now[i] - last[i]).abs() > 50.), "{key:?}: {last:?} {now:?}");
+            last = now;
+        }
+        // now F goes down
+        assert!(!f_fills_the_screen());
+        held(VK_F, 200);
+        assert!(at().unwrap()[2] < last[2] - 50.);
+        with(|h| h.app.see_as_recorded(true));
+        assert!(f_fills_the_screen() && at().is_none());
+        // R is enough to leave the player
+        with(|h| h.app.see_as_recorded(false));
+        held(VK_R, 200);
+        assert!(at().is_some() && !f_fills_the_screen());
+        HOST.with(|h| h.borrow_mut().take());
+    }
+
+    #[test]
+    fn f_is_full_screen_until_the_camera_leaves_the_player() {
+        use crate::e4d::read::tests::file;
+        let camera = serde_json::json!({"camera": [3200.5, 3193.5, 900, 0, 200, 1026, 765, 513]});
+        let path = std::env::temp_dir().join(format!("radplayer-camera-keys-{}.e4d", std::process::id()));
+        std::fs::write(&path, file(4, &[serde_json::json!({"type": "osrs.camera", "elapsed_s": 0.1, "payload": camera})])).unwrap();
+        camera_keys(&path.to_string_lossy());
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    #[ignore = "needs a recording, and downloads from the archive"]
+    fn a_real_recordings_camera_has_its_keys() {
+        camera_keys(&std::env::var("RADCLIP_E4D").unwrap());
+    }
+
+    /// Takes the camera away from the player the moment a recording is shown for the first time:
+    /// `RADCLIP_GAME` is a new folder for the game's files. Pictures on the way, and after it, go into
+    /// `RADCLIP_SHOTS`.
+    #[test]
+    #[ignore = "needs a recording and an empty folder, and downloads from the archive"]
+    fn the_camera_goes_where_nothing_is_downloaded() {
+        let shots = std::path::PathBuf::from(std::env::var_os("RADCLIP_SHOTS").unwrap());
+        let _alone = hidden(&std::env::var("RADCLIP_E4D").unwrap());
+        with(|h| h.app.set_playing(false));
+        let start = Instant::now();
+        let whole = |h: &Host| h.shown.is_some() && h.app.free_camera().is_some() && !h.app.engine.supply().loading;
+        assert!(spin(90_000, &whole), "{:?}", with(|h| h.app.engine.supply()));
+        println!("shown after {:?}", start.elapsed());
+        let look = || with(|h| h.pixels(0, 0).unwrap()).unwrap();
+        let save = |name: String, p: &Pixels| std::fs::write(shots.join(name), crate::picture::png(p).unwrap()).unwrap();
+        save("start.png".into(), &look());
+        let start = Instant::now();
+        pressed(VK_W);
+        let (mut last, mut changed, mut bar, mut slowest) = (look(), start.elapsed(), false, Duration::ZERO);
+        let mut next = 500;
+        let mut up = false;
+        while start.elapsed() < Duration::from_secs(45) && start.elapsed() < changed + Duration::from_secs(12) {
+            let step = Instant::now();
+            spin(15, &|_| false);
+            slowest = slowest.max(step.elapsed());
+            if !up && start.elapsed() > Duration::from_secs(4) {
+                with(|h| h.key_up(VK_W));
+                up = true;
+            }
+            bar |= with(|h| h.app.engine.supply().bar).unwrap();
+            let now = look();
+            let dark = now.data.chunks(4).filter(|p| p[..3] == [0; 3]).count() * 100 / (now.data.len() / 4);
+            if now.data != last.data {
+                (last, changed) = (now, start.elapsed());
+            }
+            if start.elapsed().as_millis() > next {
+                println!("{:?}: last changed at {changed:?}, {dark}% black, {:?}", start.elapsed(), with(|h| h.app.engine.supply()));
+                save(format!("{next:05}.png"), &last);
+                next += if next < 6000 { 500 } else { 3000 };
+            }
+        }
+        println!("whole after {changed:?}, the bar showed: {bar}, the window waited {slowest:?} at most");
+        save("end.png".into(), &last);
+        HOST.with(|h| h.borrow_mut().take());
+    }
+
+    /// The window's own loop, on a hidden window: when egui asks to draw again later, it has to,
+    /// even with the video paused and nothing else changing. A tooltip that waits is such a frame.
+    /// The pointer moves are handed to the window's code, so the real pointer doesn't move.
+    #[test]
+    fn a_tooltip_that_waits_shows_with_the_video_paused() {
+        let _alone = hidden(&format!("{}/test/media/alpha.mp4", env!("CARGO_MANIFEST_DIR")));
         assert!(spin(20_000, &|h| h.app.ready() && h.app.starting.is_none() && h.ui.is_some()), "the video didn't open");
         with(|h| h.app.set_playing(false));
         // until it settles: nothing left to draw

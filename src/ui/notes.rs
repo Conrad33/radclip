@@ -79,8 +79,8 @@ fn roamed(ui: &Ui, app: &mut App) {
         ui.input(|i| {
             // of two opposite ones the first counts, as in the game
             let one = |a, b| if i.key_down(a) { 1 } else { -i32::from(i.key_down(b)) };
-            // up and down only once it's on
-            let up = if on { one(Key::R, Key::F) } else { 0 };
+            // up only once it's on, and down once it has left the player: until then F is full screen
+            let up = if on && (app.away() || i.key_down(Key::R)) { one(Key::R, Key::F) } else { 0 };
             held = e4d::Held { to: [-one(Key::A, Key::D), one(Key::W, Key::S), up], slow: i.modifiers.shift };
             faster = i.num_presses(Key::PageUp) as i32 - i.num_presses(Key::PageDown) as i32;
         });

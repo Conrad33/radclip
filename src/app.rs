@@ -663,6 +663,11 @@ impl App {
         self.recording().then(|| self.engine.orbit().map(|_| !v.recorded).or(v.loose.map(|_| true))).flatten()
     }
 
+    /// Whether the open recording's camera has left the player.
+    pub fn away(&self) -> bool {
+        self.recording() && self.engine.view().loose.is_some()
+    }
+
     /// Goes to the game's own camera, or to one that starts from where it is and can be moved.
     pub fn see_as_recorded(&mut self, yes: bool) {
         let from = self.engine.orbit().filter(|_| !yes && self.engine.view().recorded);
