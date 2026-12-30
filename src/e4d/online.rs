@@ -430,7 +430,7 @@ fn unpacks(version: &str) -> bool {
 /// this in the system's code page, where the folder's name can come out as another.
 fn asks(all: &[(String, PathBuf)]) -> String {
     let name = |to: &Path| to.file_name().unwrap_or_default().to_string_lossy().into_owned();
-    all.iter().map(|(url, to)| format!("url = \"{url}\"\noutput = \"{}\"\n", name(to))).collect()
+    all.iter().flat_map(|(url, to)| ["url = \"", url, "\"\noutput = \"", &name(to), "\"\n"].map(String::from)).collect()
 }
 
 /// Downloads with Windows' curl, `many` at once, trying again after a while if the site is busy. The files

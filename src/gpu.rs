@@ -636,8 +636,8 @@ mod tests {
         let mut card = None;
         // SAFETY: the descriptor and the out pointer are live locals.
         unsafe {
-            up.gpu.dev.CreateTexture2D(&desc(64, 32, DXGI_FORMAT_NV12, D3D11_BIND_SHADER_RESOURCE), None, Some(&raw mut card)).unwrap()
-        };
+            up.gpu.dev.CreateTexture2D(&desc(64, 32, DXGI_FORMAT_NV12, D3D11_BIND_SHADER_RESOURCE), None, Some(&raw mut card)).unwrap();
+        }
         let card = card.unwrap();
         let colour = Colour { full_range: false, matrix: 709, transfer: 0, wide: false, peak: 1.0 };
         let video = || up.decoded(&card, 0, 0., 0., Look { crop: (0, 0, 64, 32), colour, turns: 0, shown: size }).unwrap();
