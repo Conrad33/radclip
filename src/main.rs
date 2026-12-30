@@ -18,6 +18,7 @@ mod folder;
 mod frames;
 mod gpu;
 mod logic;
+mod overlays;
 mod picture;
 mod probe;
 mod process;
@@ -48,6 +49,7 @@ fn path_arg(args: &[String]) -> Option<String> {
 
 fn main() {
     timing::mark("main");
+    overlays::block();
     settings::move_from_radclip();
     let args: Vec<String> = std::env::args_os().map(|a| a.to_string_lossy().into_owned()).collect();
     let mut relaunch = recover::Relaunch::parse(&args);

@@ -34,6 +34,7 @@ Each module starts with a `//!` comment saying what it does.
 | `subs.rs` | subtitle files beside the video; the ones inside come from `engine.rs`, read by `logic/subs.rs` |
 | `e4d/` | recordings from RuneLite's 3D Recorder: reading them, the game's files they need, drawing them, frames for clips (below) |
 | `probe.rs`, `frames.rs` | file details and frame times, read with FFmpeg's libraries |
+| `overlays.rs` | keeps other programs' overlays (NVIDIA, Steam, Discord…) out of the app |
 | `recover.rs`, `report.rs` | restart after a crash or hang, crash reports |
 
 ### The interface (`src/ui/`)
@@ -166,6 +167,10 @@ commits them to the PR's branch as "Update the interface's screens", with the `S
 commit too. Pull before pushing again after that commit. Don't make them on a PC: a graphics card
 draws a little differently. A new panel or state worth seeing gets a screen at the end of
 `ui_screens`, drawn the same every time (no clock, no tooltip, no text caret).
+
+The overlays' DLLs that `overlays.rs` blocks can be renamed by their own updates: `overlays.yml` checks
+every day against what NVIDIA, Steam and Discord ship (`tools/overlay-dlls.sh`), and a failure says
+which one changed.
 
 Startup time is checked on every PR: Build's `startup` job starts the PR's exe (built as it ships) and main's in turn and fails
 if the PR is clearly slower (`cargo xtask startup`), and checks the first frame is painted before
