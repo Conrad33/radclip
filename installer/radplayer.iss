@@ -165,8 +165,10 @@ begin
 end;
 
 [UninstallDelete]
-; settings and thumbnails; crash logs stay, in case the uninstall was because of a crash
+; settings, thumbnails and the game files downloaded for recordings; crash logs stay, in case the
+; uninstall was because of a crash
 Type: filesandordirs; Name: "{localappdata}\RadPlayer\thumbs"
+Type: filesandordirs; Name: "{localappdata}\RadPlayer\game"
 Type: files; Name: "{localappdata}\RadPlayer\settings.json"
 Type: files; Name: "{localappdata}\RadPlayer\startup.txt"
 Type: dirifempty; Name: "{localappdata}\RadPlayer"

@@ -166,7 +166,7 @@ pub fn run(a: &Args) -> Result<(), String> {
     }
     wait_until(20, || processes(&exe).is_empty());
     // what RadPlayer leaves in its data folder: settings and thumbnails go, crash logs stay
-    for (dir, file, text) in [("", "settings.json", "{}"), ("thumbs", "a.jpg", "x"), ("crashes", "a.txt", "x")] {
+    for (dir, file, text) in [("", "settings.json", "{}"), ("thumbs", "a.jpg", "x"), ("game", "a.dat", "x"), ("crashes", "a.txt", "x")] {
         std::fs::create_dir_all(data.join(dir)).map_err(|e| e.to_string())?;
         std::fs::write(data.join(dir).join(file), text).map_err(|e| e.to_string())?;
     }
@@ -186,6 +186,7 @@ pub fn run(a: &Args) -> Result<(), String> {
     }
     c.check("settings deleted", !data.join("settings.json").exists());
     c.check("thumbnails deleted", !data.join("thumbs").exists());
+    c.check("game files deleted", !data.join("game").exists());
     c.check("crash logs kept", data.join(r"crashes\a.txt").exists());
 
     println!();
