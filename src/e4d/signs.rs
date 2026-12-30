@@ -1,10 +1,10 @@
-//! What the game draws over people: hits, health bars, icons and what they say, and the health bar of a
-//! boss at the top. Sizes and places are from embertide-blender (see THIRD-PARTY-NOTICES.txt).
+//! What the game draws over people: hits, health bars, icons and what they say. Sizes and places are from
+//! embertide-blender (see THIRD-PARTY-NOTICES.txt).
 
 use super::assets::Assets;
 use super::cache::{Got, here};
 use super::flat::{Anchor, Font, Piece, Sign};
-use super::recording::{Boss, Hit, Sample};
+use super::recording::{Hit, Sample};
 use super::scene::Picture;
 use std::sync::Arc;
 
@@ -131,36 +131,6 @@ fn health(assets: &mut Assets, left: i32, whole: i32) -> Got<(Vec<Piece>, i32)> 
     Got::Here((vec![Piece::new(back, x, -h), Piece::new(front, x, -h).clipped(clip)], h))
 }
 
-/// A boss's name and health at the top of the picture, laid out much like the game's.
-pub fn boss(assets: &mut Assets, b: &Boss, out: &mut Picture) {
-    const TOP: i32 = 26;
-    const SIZE: (i32, i32) = (220, 18);
-    let (w, h) = SIZE;
-    let name = match assets.npc(b.npc) {
-        Got::Here(d) => d.name.clone(),
-        Got::Later => {
-            out.partial = true;
-            return;
-        }
-        Got::Never => String::new(),
-    };
-    let sign = assets.font(BOLD_FONT).then(|f| {
-        let left = -w / 2;
-        let filled = (f64::from(w) * f64::from(b.hp.clamp(0, b.max)) / f64::from(b.max)).round() as i32;
-        let mut all = vec![
-            Piece::area(left - 2, TOP - 2, w + 4, h + 4, 0x1a_1712),
-            Piece::area(left, TOP, w, h, 0x66_0f10),
-            Piece::area(left, TOP, filled, h, 0x00_9236),
-        ];
-        if name != "null" {
-            f.centred(&mut all, &name, 0, TOP - 6, 0xff_981f);
-        }
-        f.centred(&mut all, &format!("{} / {}", b.hp, b.max), 0, TOP + 14, 0xff_ffff);
-        Got::Here(all)
-    });
-    put(out, Anchor::Top, sign);
-}
-
 #[cfg(test)]
 mod tests {
     use super::super::cache::tests::{Fake, later};
@@ -194,7 +164,6 @@ mod tests {
             row("osrs.poses", json!({"poses": [pose]})),
             row("osrs.hit", json!({"target": "npc", "amount": 12, "hitsplat_type": 0, "hitsplat_tint_disabled": 1})),
             row("osrs.head_icons", json!({"icons": [["npc", 2, -1]]})),
-            row("osrs.boss_hp", json!({"shown": true, "npc_id": -1, "hp": 1, "max": 2})),
             json!({"type": "chat.message", "user_id": "npc", "elapsed_s": 0.5, "payload": {"text": "hi"}}),
         ];
         let rec = read::recording(&read::tests::file(2, &rows)[..], || true).unwrap();
@@ -205,7 +174,7 @@ mod tests {
             .signs
             .iter()
             .map(|s| {
-                let up = if let Anchor::Over(_, up) = s.anchor { up } else { -1. };
+                let Anchor::Over(_, up) = s.anchor;
                 let last = s.pieces.last().unwrap();
                 (up, s.pieces.len(), last.at, last.clip)
             })
@@ -218,9 +187,8 @@ mod tests {
                 (195., 1, [-10., -29.], None),
                 (180., 4, [0., -9.], None),
                 (90., 5, [0., -6.], None),
-                (-1., 13, [6., 31.], None),
             ]
         );
-        assert!(stage.at(1.95).signs.len() < 5, "the hit has gone");
+        assert!(stage.at(1.95).signs.len() < 4, "the hit has gone");
     }
 }

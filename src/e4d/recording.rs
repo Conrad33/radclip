@@ -33,18 +33,8 @@ pub struct Recording {
     pub voice: Voice,
     /// the game's volumes: everything, effects, and effects from a place
     pub volumes: Vec<(f64, [i32; 3])>,
-    /// the health bar at the top, or none
-    pub bosses: Vec<(f64, Option<Boss>)>,
     /// the game's interface
     pub screen: Screen,
-}
-
-/// A boss, as the bar at the top of the game shows it.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Boss {
-    pub npc: i32,
-    pub hp: i32,
-    pub max: i32,
 }
 
 /// Damage shown over someone.
@@ -243,10 +233,6 @@ impl Recording {
     pub fn has_roofs(&self) -> bool {
         let above = |s: &Scene, o: &Object| o.plane > 0 && !s.terrain.is_bridge(o.x, o.y);
         self.scenes.iter().any(|s| !s.terrain.instance && s.objects.iter().flatten().any(|o| above(s, o)))
-    }
-
-    pub fn boss_at(&self, t: f64) -> Option<&Boss> {
-        last(&self.bosses, t)?.1.as_ref()
     }
 
     pub fn look(&self, name: &str, t: f64) -> Option<&Look> {

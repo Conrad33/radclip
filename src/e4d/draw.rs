@@ -768,7 +768,6 @@ fn in_order<'a>(signs: &'a [Sign], focus: [f64; 3], eye: &Eye, (w, h): (u32, u32
     let mut all = vec![];
     for s in signs {
         match s.anchor {
-            Anchor::Top => all.push((0., [(w / 2.).round(), 0.], s)),
             Anchor::Over(at, up) => {
                 let foot: [f32; 3] = std::array::from_fn(|i| (at[i] - focus[i]) as f32);
                 let [x, y, far] = eye.see([foot[0], foot[1], foot[2] + up as f32]);
@@ -905,7 +904,7 @@ mod tests {
         let size = (64, 1080);
         let over = Anchor::Over([0., 100., 0.], 0.);
         let signs = vec![
-            Sign { anchor: Anchor::Top, pieces: vec![Piece::area(-2, 1, 4, 2, 0xff_8000)] },
+            Sign { anchor: over, pieces: vec![Piece::area(-2, -269, 4, 2, 0xff_8000)] },
             Sign { anchor: over, pieces: vec![Piece::area(-2, 0, 4, 2, 0x00_00ff)] },
         ];
         let p = Picture { focus: [0., 100., 0.], sky: [0; 3], signs, ..Picture::default() };

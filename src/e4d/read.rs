@@ -175,10 +175,6 @@ impl Reader {
             "osrs.hit" => self.hit(t, text(p, "target", who), p)?,
             "chat.message" => self.said(t, who, p)?,
             "osrs.head_icons" => array(p, "icons").iter().try_for_each(|i| self.icons(t, i))?,
-            "osrs.boss_hp" => {
-                let boss = Boss { npc: int(p, "npc_id", -1)?, hp: int(p, "hp", 0)?, max: int(p, "max", 0)? };
-                self.out.bosses.push((t, Some(boss).filter(|b| flag(p, "shown") && b.max > 0)));
-            }
             "osrs.camera" => self.camera(t, array(p, "camera"))?,
             "osrs.boat" => self.boat(t, p)?,
             kind => self.out.screen.read(kind, t, p),
@@ -777,8 +773,6 @@ pub mod tests {
         rows.push(row("chat.message", 0.5, json!({"text": "<col=ff0000>one</col> <lt>3 <3", "overhead_remaining": 1.})));
         rows.push(row("chat.message", 1., json!({"text": "two", "overhead_remaining": 0.5})));
         rows.push(row("osrs.head_icons", 0.5, json!({"icons": [["player", 2, -1, 9, 1], [5], ["player"]]})));
-        rows.push(row("osrs.boss_hp", 0.5, json!({"shown": true, "npc_id": 3, "hp": 5, "max": 10})));
-        rows.push(row("osrs.boss_hp", 1., json!({"shown": false, "npc_id": 3, "hp": 5, "max": 10})));
         let r = read(&rows).unwrap();
         let a = r.scenes[0].actor("player").unwrap();
         let shown = |t| a.hits_at(t).iter().map(|h| (h.amount, h.place)).collect::<Vec<_>>();
@@ -787,7 +781,6 @@ pub mod tests {
         assert_eq!(shown(1.8), [(4, 0), (9, 1)]);
         assert_eq!([0.6, 1.2, 1.5].map(|t| a.says_at(t)), [Some("one <3 <3"), Some("two"), None]);
         assert_eq!((a.icons_at(0.4), a.icons_at(0.6)), (&[][..], &[(440, 2), (9, 1)][..]));
-        assert_eq!([0.6, 1.].map(|t| r.boss_at(t).map(|b| b.hp)), [Some(5), None]);
     }
 
     #[test]

@@ -333,8 +333,6 @@ impl Piece {
 pub enum Anchor {
     /// so far above a point of the world
     Over([f64; 3], f64),
-    /// the middle of the top edge
-    Top,
 }
 
 /// Pieces that go together.
