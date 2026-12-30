@@ -212,7 +212,7 @@ impl Player {
         let (since, download, part) = self.waiting.get_or_insert((Instant::now(), false, None));
         *download |= cache.downloading();
         // more turns out to be needed as things come, but it never goes back
-        let now = cache.progress().map(|(here, all)| here as f32 / all as f32);
+        let now = cache.progress(self.needs.as_ref().map(Needs::left)).map(|(here, all)| here as f32 / all as f32);
         *part = now.map(|n| part.map_or(n, |p| p.max(n)));
         let (bar, part) = (*download && since.elapsed() > LONG, *part);
         let mut s = self.supply();

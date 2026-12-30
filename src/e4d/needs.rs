@@ -149,6 +149,11 @@ impl Needs {
         self.extend(uses.windows.into_iter().map(Need::Rules));
     }
 
+    /// How many of them aren't here yet, of those known so far.
+    pub fn left(&self) -> usize {
+        self.left.len()
+    }
+
     /// Asks for what isn't here yet, and for what that turns out to need, until a moment. It has to be asked
     /// again until it's done, once more has arrived.
     pub fn get(&mut self, assets: &mut Assets, until: Instant) -> Going {

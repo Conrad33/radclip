@@ -284,8 +284,14 @@ impl Shared {
             st.urgent = !st.queue.is_empty();
             let st_now = &mut *st;
             let (from, most) = if st_now.urgent { (&mut st_now.queue, AT_ONCE) } else { (&mut st_now.ahead, AHEAD_AT_ONCE) };
-            let many = from.len().min(most);
-            let keys: Vec<Key> = from.drain(..many).collect();
+            // the definitions say what else is needed, so nothing else is waited for with them
+            let (first, rest): (VecDeque<Key>, VecDeque<Key>) = from.iter().copied().partition(|k| k.0 == CONFIG);
+            let keys: Vec<Key> = if first.is_empty() {
+                from.drain(..from.len().min(most)).collect()
+            } else {
+                *from = rest;
+                first.into()
+            };
             if keys.is_empty() {
                 st = self.cv.wait(st).unwrap_or_else(std::sync::PoisonError::into_inner);
                 continue;
@@ -395,14 +401,16 @@ impl Cache {
         self.shared.lock().needed.clear();
     }
 
-    /// How many of the groups needed are here, and how many there are. None until the models are known:
-    /// before that it's only lists of what else there is.
-    pub fn progress(&self) -> Option<(usize, usize)> {
+    /// How many of the groups needed are here, and how many there are. `left` is how many more things are
+    /// known to be needed, each of which counts as a group until its own are known. Without that it's None
+    /// until models are asked for: before then it's only lists of what else there is.
+    pub fn progress(&self, left: Option<usize>) -> Option<(usize, usize)> {
         let st = self.shared.lock();
-        let all = st.needed.len();
         let here = st.needed.iter().filter(|k| st.groups.contains_key(k)).count();
         let coming = if st.urgent { self.traffic.done.load(Ordering::Relaxed) } else { 0 };
-        st.needed.iter().any(|k| k.0 == MODELS).then(|| ((here + coming).min(all), all))
+        let all = st.needed.len().max(here + left.unwrap_or(0));
+        let known = left.is_some() && all > 0 || st.needed.iter().any(|k| k.0 == MODELS);
+        known.then(|| ((here + coming).min(all), all))
     }
 }
 
@@ -543,7 +551,7 @@ pub mod tests {
         cache.ahead = true;
         cache.group(MODELS, 0);
         let first = told.recv().unwrap();
-        assert_eq!((first, cache.progress()), (vec![0], None));
+        assert_eq!((first, cache.progress(None)), (vec![0], None));
         for g in 1..100 {
             cache.group(MODELS, g);
         }
@@ -552,15 +560,47 @@ pub mod tests {
         for g in [150, 90, 0, 90] {
             cache.group(MODELS, g);
         }
-        assert_eq!(cache.progress(), Some((0, 3)));
+        assert_eq!(cache.progress(None), Some((0, 3)));
+        assert_eq!((cache.progress(Some(2)), cache.progress(Some(9))), (Some((0, 3)), Some((0, 9))));
         go.send(()).unwrap();
         assert_eq!(told.recv().unwrap(), [150, 90]);
-        assert_eq!(cache.progress(), Some((1, 3)));
+        assert_eq!(cache.progress(None), Some((1, 3)));
+        assert_eq!(cache.progress(Some(9)), Some((1, 10)));
         go.send(()).unwrap();
         assert_eq!(told.recv().unwrap(), (1..=64).collect::<Vec<_>>());
-        assert_eq!(cache.progress(), Some((3, 3)));
+        assert_eq!(cache.progress(None), Some((3, 3)));
         cache.settled();
-        assert_eq!(cache.progress(), None);
+        assert_eq!(cache.progress(None), None);
+        drop(go);
+    }
+
+    #[test]
+    fn definitions_dont_wait_for_anything_else() {
+        struct Told(Fake, std::sync::mpsc::Sender<Vec<Key>>, std::sync::mpsc::Receiver<()>);
+        impl Groups for Told {
+            fn fetch(&mut self, wants: &[Want]) -> Vec<Res<Vec<u8>>> {
+                if wants.iter().all(|w| w.archive != INDEX) {
+                    let _ = self.1.send(wants.iter().map(|w| (w.archive, w.group)).collect());
+                    let _ = self.2.recv();
+                }
+                self.0.fetch(wants)
+            }
+        }
+        let mut fake = Fake::default();
+        fake.add(CONFIG, &[(6, &[b"a"]), (9, &[b"b"])]);
+        fake.add(SOUNDS, &[(0, &[b"c"]), (1, &[b"d"]), (2, &[b"e"])]);
+        let (tell, told) = std::sync::mpsc::channel();
+        let (go, wait) = std::sync::mpsc::channel();
+        let cache = Cache::new(Told(fake, tell, wait));
+        cache.group(SOUNDS, 0);
+        assert_eq!(told.recv().unwrap(), [(SOUNDS, 0)]);
+        for (archive, group) in [(SOUNDS, 1), (CONFIG, 6), (SOUNDS, 2), (CONFIG, 9)] {
+            cache.group(archive, group);
+        }
+        go.send(()).unwrap();
+        assert_eq!(told.recv().unwrap(), [(CONFIG, 6), (CONFIG, 9)]);
+        go.send(()).unwrap();
+        assert_eq!(told.recv().unwrap(), [(SOUNDS, 1), (SOUNDS, 2)]);
         drop(go);
     }
 
