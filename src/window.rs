@@ -1646,7 +1646,7 @@ mod tests {
         until(&mut app, "the recording", |a| a.ready() && a.starting.is_none());
         app.set_playing(false);
         app.seek_to(1.0);
-        shoot(&mut app, &mut u, "game-files", &|a| !a.engine.seeking() && a.engine.supply().missing);
+        shoot(&mut app, &mut u, "game-files-failed", &|a| !a.engine.seeking() && a.engine.supply().failed);
 
         // the download, partway
         app.engine.set_supply(|s| (s.bar, s.part) = (true, Some(0.4)));
@@ -1654,7 +1654,6 @@ mod tests {
         app.engine.set_supply(|s| (s.bar, s.part) = (false, None));
 
         // one with everything that can be switched off
-        app.game_downloads(false);
         let row = |kind: &str, p| serde_json::json!({"type": kind, "elapsed_s": 0.1, "payload": p});
         let upstairs = serde_json::json!({"x": 3202, "y": 3202, "plane": 1, "id": 10, "type": 10, "orientation": 0});
         let rows = [

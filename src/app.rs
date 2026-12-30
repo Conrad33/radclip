@@ -466,7 +466,6 @@ impl App {
             roofs: a.set.get("gameRoofs", true),
         };
         a.engine.look(|v| v.show = show);
-        a.engine.allow_download(a.set.get("gameDownloads", false).then_some(true));
         let found: Option<UpdateInfo> = a.set.get("updFound", None);
         a.about.upd = found.filter(|u| lf::ver_newer(&u.version, a.build.version));
         let due = now_ms() - a.set.get("updChecked", 0.0) > 20.0 * 3600e3;
@@ -680,17 +679,12 @@ impl App {
     /// What a clip of the open recording needs to know.
     fn shot(&self) -> Option<e4d::Shot> {
         let v = self.engine.view();
-        self.recording().then(|| e4d::Shot { camera: v.camera, recorded: v.recorded, show: v.show, allowed: self.engine.supply().allowed })
+        self.recording().then_some(e4d::Shot { camera: v.camera, recorded: v.recorded, show: v.show })
     }
 
-    /// The answer to whether a recording's missing game files can be downloaded. Only a yes is kept
-    /// for the next time.
-    pub fn game_downloads(&mut self, yes: bool) {
-        if yes {
-            self.keep("gameDownloads", true);
-        }
-        self.engine.allow_download(Some(yes));
-        if yes && self.recording() {
+    /// Tries again to download the game's files the open recording needs.
+    pub fn game_files_again(&mut self) {
+        if self.recording() {
             // it's the same recording, so the clip being made of it stays
             let clip = (self.open == Open::Clip).then(|| std::mem::take(&mut self.clip));
             self.reopen();

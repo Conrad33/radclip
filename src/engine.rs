@@ -229,11 +229,6 @@ impl Engine {
         change(&mut self.sh.supply.lock().unwrap());
     }
 
-    /// Whether recordings may download what's missing. One that's open has to be opened again.
-    pub fn allow_download(&self, yes: Option<bool>) {
-        self.sh.supply.lock().unwrap_or_else(std::sync::PoisonError::into_inner).allowed = yes;
-    }
-
     fn send(&self, cmd: Cmd) {
         let mut st = self.sh.lock();
         st.cmd = Some(cmd);

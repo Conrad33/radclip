@@ -114,8 +114,7 @@ pub fn error(ui: &mut Ui, app: &App) {
     left(ui.painter(), why, rect(r.min.x + 16.0, r.min.y, r.width() - 32.0, r.height()), text(14.0), INK);
 }
 
-/// About the game files a recording needs that aren't on this computer: asks to download them, or says
-/// that some are missing.
+/// How the download of the game files a recording needs goes, or that it failed.
 pub fn game_files(ui: &mut Ui, app: &mut App) {
     let s = app.engine.supply();
     if !app.recording() || !app.ready() || !s.missing {
@@ -125,41 +124,20 @@ pub fn game_files(ui: &mut Ui, app: &mut App) {
         progress(ui, app, s.part);
         return;
     }
-    // the clip panel has its own button once an export needs them
-    if app.open == Open::Clip && (s.allowed.is_some() || app.clip.err == crate::e4d::NEEDS_FILES) {
+    // the clip panel says so itself once an export fails
+    if !s.failed || app.open == Open::Clip {
         return;
     }
-    let (title, about, buttons): (&str, String, &[&str]) = match s.allowed {
-        None => (
-            "Game files needed",
-            format!("This recording uses Old School RuneScape models and textures from {}.", crate::e4d::SITE),
-            &["Download", "Not now"],
-        ),
-        Some(false) => ("Missing game files", String::new(), &["Download"]),
-        Some(true) if s.failed => ("Download failed", String::new(), &["Try again"]),
-        Some(true) => return,
-    };
-    let ctx = ui.ctx().clone();
     let w = 440f32.min(app.win.size.0 - 32.0);
-    let iw = w - 32.0;
-    let ah = if about.is_empty() { 0.0 } else { para_height(&ctx, &about, iw, text(13.0), 8, 1.4) + 6.0 };
-    let h = 14.0 + 20.0 + ah + 48.0 + 14.0;
-    let r = rect((app.win.size.0 - w) / 2.0, 56.0, w, h);
+    let r = rect((app.win.size.0 - w) / 2.0, 56.0, w, 96.0);
     let p = ui.painter().clone();
     fill(&p, r, 14.0, rgba(0x141414f0));
     block(ui, r, "game files");
-    left(&p, title, rect(r.min.x + 16.0, r.min.y + 14.0, iw, 20.0), bold(14.5), INK);
-    if !about.is_empty() {
-        para(&p, &about, egui::pos2(r.min.x + 16.0, r.min.y + 40.0), iw, text(13.0), SOFT, 8, 1.4);
-    }
-    let mut x = r.min.x + 16.0;
-    for (i, b) in buttons.iter().enumerate() {
-        let bw = width(&ctx, b, bold(13.5)) + 32.0;
-        let look = if i == 0 { LIGHT } else { (rgba(0x272727ff), rgba(0x3a3a3aff), INK) };
-        if pill_at(ui, rect(x, r.max.y - 50.0, bw, 36.0), b, bold(13.5), look, false).clicked() {
-            app.game_downloads(i == 0);
-        }
-        x += bw + 10.0;
+    left(&p, "Download failed", rect(r.min.x + 16.0, r.min.y + 14.0, w - 32.0, 20.0), bold(14.5), INK);
+    let b = "Try again";
+    let bw = width(ui.ctx(), b, bold(13.5)) + 32.0;
+    if pill_at(ui, rect(r.min.x + 16.0, r.max.y - 50.0, bw, 36.0), b, bold(13.5), LIGHT, false).clicked() {
+        app.game_files_again();
     }
 }
 

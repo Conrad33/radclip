@@ -563,17 +563,11 @@ fn recording(name: &str) -> (Harness<'static, App>, std::path::PathBuf) {
 }
 
 fn recording_of(name: &str, rows: &[serde_json::Value]) -> (Harness<'static, App>, std::path::PathBuf) {
-    recording_when(name, rows, Some(false))
-}
-
-/// A recording, with an answer to whether the game's files can be downloaded.
-fn recording_when(name: &str, rows: &[serde_json::Value], allowed: Option<bool>) -> (Harness<'static, App>, std::path::PathBuf) {
     let dir = std::env::temp_dir().join(format!("radplayer-e4d-{name}-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("one.e4d");
     std::fs::write(&file, crate::e4d::read::tests::file(4, rows)).unwrap();
     let mut h = stage();
-    h.state().engine.allow_download(allowed);
     h.state_mut().open_path(&file.to_string_lossy());
     until(&mut h, "the recording", |a| a.ready() && a.starting.is_none());
     (h, dir)
@@ -591,12 +585,14 @@ fn recordings_nearby_are_got_ready() {
     }
     std::fs::copy(media("alpha.mp4"), dir.join("6.mp4")).unwrap();
     let mut h = stage();
-    h.state().engine.allow_download(Some(false));
+    // not yet
+    h.state_mut().list.rest = Some(Instant::now() + Duration::from_hours(1));
     h.state_mut().open_path(&dir.join("3.e4d").to_string_lossy());
     until(&mut h, "the list", |a| a.ready() && a.starting.is_none() && a.list.files.len() == 6 && a.list.idx.is_some());
+    h.state_mut().set_playing(false);
     let app = h.state_mut();
     app.run_ahead();
-    assert!(app.list.getting.is_none(), "not without a yes");
+    assert!(app.list.getting.is_none(), "it's left alone for now");
     let at = |app: &App, by: isize| app.list.files[app.list.idx.unwrap().checked_add_signed(by).unwrap()].path.clone();
     let (after, before) = (at(app, 1), at(app, -1));
     let far = app.list.files.iter().map(|f| &f.path).filter(|p| **p != after && **p != before && !p.ends_with("3.e4d"));
@@ -612,8 +608,12 @@ fn recordings_nearby_are_got_ready() {
     assert!(app.get_next().is_some_and(|p| far[0] == p));
     // the site can't be reached: it's left alone for a while
     app.list.got.clear();
-    app.engine.allow_download(Some(true));
-    until(&mut h, "the failure", |a| a.list.rest.is_some());
+    app.list.rest = None;
+    until(&mut h, "the failure", |a| {
+        // the open one only lacks a map, which it can do without
+        a.engine.set_supply(|s| s.failed = false);
+        a.list.rest.is_some()
+    });
     until(&mut h, "it to stop", |a| a.list.getting.is_none() && a.list.thumb_jobs == 0);
     h.run_steps(5);
     assert!(h.state().list.getting.is_none() && h.state().list.got.is_empty());
@@ -628,7 +628,6 @@ fn real_recordings_nearby_open_at_once() {
     let path = std::env::var("RADCLIP_E4D").unwrap();
     assert!(std::env::var_os("RADCLIP_GAME").is_some(), "an empty folder for the game's files");
     let mut h = stage();
-    h.state().engine.allow_download(Some(true));
     let long = |h: &mut Harness<'_, App>, done: &dyn Fn(&App) -> bool| {
         let t = Instant::now();
         while !done(h.state()) {
@@ -660,20 +659,6 @@ fn real_recordings_nearby_open_at_once() {
 /// Clicks a row of the settings menu, which stays open.
 fn setting(h: &mut Harness<'_, App>, name: &str) {
     h.state_mut().show(Open::Settings);
-    h.run_steps(2);
-    h.get_by_label(name).click();
-    h.run_steps(2);
-}
-
-/// Picks from the video's right-click menu.
-fn menu(h: &mut Harness<'_, App>, name: &str) {
-    let at = egui::pos2(300.0, 400.0);
-    let button =
-        |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Secondary, pressed, modifiers: egui::Modifiers::NONE };
-    h.state_mut().show(Open::None);
-    h.event(egui::Event::PointerMoved(at));
-    h.event(button(true));
-    h.event(button(false));
     h.run_steps(2);
     h.get_by_label(name).click();
     h.run_steps(2);
@@ -773,12 +758,6 @@ fn dragging_and_the_wheel_move_a_recordings_camera() {
     assert!(h.state().engine.view().camera == turned && !h.state().playing);
     wheel_at(&mut h, at, 3.0);
     assert_eq!(h.state().engine.view().camera.zoom, start.zoom + 25.0);
-    h.event(button(at, egui::PointerButton::Secondary, true));
-    h.event(button(at, egui::PointerButton::Secondary, false));
-    h.run_steps(2);
-    h.get_by_label("Reset camera").click();
-    h.run_steps(2);
-    assert_eq!(h.state().engine.view().camera, start);
     drop(h);
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -795,12 +774,14 @@ fn a_recording_starts_from_the_games_own_camera() {
     assert!(!v.recorded && v.camera.yaw < 1e-6 && (v.camera.pitch - 200.0).abs() < 1e-6);
     // 1026 of 513 is 2, which the game has at a zoom of 610
     assert!((v.camera.zoom - 635.0).abs() < 1.0, "{}", v.camera.zoom);
-    setting(&mut h, "Recorded camera");
+    // that turned the switch on
+    setting(&mut h, "Manual camera");
     assert_eq!(h.state().recorded_view(), Some(true));
-    setting(&mut h, "Recorded camera");
+    setting(&mut h, "Manual camera");
     assert_eq!(h.state().recorded_view(), Some(false));
-    menu(&mut h, "Reset camera");
-    assert_eq!(h.state().engine.view().camera, crate::e4d::Camera::default());
+    // from where the recorded one is again
+    let v = h.state().engine.view();
+    assert!(v.camera.yaw < 1e-6 && (v.camera.pitch - 200.0).abs() < 1e-6 && (v.camera.zoom - 610.0).abs() < 1.0, "{:?}", v.camera);
     drop(h);
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -850,7 +831,6 @@ fn real_recordings_step_tick_by_tick() {
     for (n, path) in std::env::var("RADCLIP_E4D").unwrap().split(';').enumerate() {
         let raw = raw_ticks(path);
         let mut h = stage();
-        h.state().engine.allow_download(Some(true));
         h.state_mut().open_path(path);
         until(&mut h, "the recording", |a| a.ready() && a.starting.is_none() && !a.engine.supply().loading);
         h.state_mut().set_playing(false);
@@ -1012,7 +992,7 @@ fn whats_shown_of_a_recording_is_in_the_settings() {
         assert!(!h.state().set.get(key, true));
     }
     // it has no camera of the game's
-    assert!(h.query_by_label("Recorded camera").is_none());
+    assert!(h.query_by_label("Manual camera").is_none());
     drop(h);
     std::fs::remove_dir_all(dir).unwrap();
     // without any of it, or with an ordinary video, there's nothing to switch
@@ -1020,7 +1000,7 @@ fn whats_shown_of_a_recording_is_in_the_settings() {
     h.state_mut().show(Open::Settings);
     h.run_steps(2);
     h.get_by_label("Always on top");
-    for name in ["Recorded camera", "Game interface", "Mouse clicks", "Roofs"] {
+    for name in ["Manual camera", "Game interface", "Mouse clicks", "Roofs"] {
         assert!(h.query_by_label(name).is_none(), "{name}");
     }
     drop(h);
@@ -1051,33 +1031,62 @@ fn a_video_has_no_camera() {
     let before = h.state().engine.view();
     wheel_at(&mut h, egui::pos2(300.0, 300.0), 3.0);
     assert_eq!(h.state().engine.view(), before);
-    assert!(h.query_by_label("Download").is_none());
+    assert!(h.query_by_label("Try again").is_none());
+}
+
+/// A recording that needs the game's files, of a build of the game that no other test has.
+fn needing(revision: i32) -> Vec<u8> {
+    let rows = crate::e4d::read::tests::file(4, &[crate::e4d::read::tests::object()]);
+    let text = String::from_utf8(rows).unwrap();
+    let of = format!("\"osrs\":{{\"cache_revision\":{revision}}}");
+    assert!(text.contains("\"osrs\":{}"));
+    text.replacen("\"osrs\":{}", &of, 1).into_bytes()
+}
+
+/// Whether anything was downloaded for recordings of a build.
+fn asked(revision: i32) -> bool {
+    crate::e4d::online::tests::ASKED.lock().unwrap().contains(&revision)
 }
 
 #[test]
-fn a_recording_asks_before_downloading_the_games_files() {
-    let (mut h, dir) = recording_when("asks", &[crate::e4d::read::tests::object()], None);
-    h.state_mut().seek_to(1.0);
-    until(&mut h, "what's missing", |a| !a.engine.seeking() && a.engine.supply().missing);
-    assert_eq!(h.state().engine.supply().allowed, None);
-    // it doesn't play until there's an answer
-    assert!(h.state().playing);
-    std::thread::sleep(std::time::Duration::from_millis(100));
-    h.run_steps(3);
-    assert!((h.state().engine.now().t - 1.0).abs() < 0.001);
-    h.get_by_label("Not now").click();
-    h.run_steps(2);
-    until(&mut h, "playback", |a| a.engine.now().t > 1.1);
-    h.run_steps(2);
-    assert_eq!(h.state().engine.supply().allowed, Some(false));
-    assert!(!h.state().set.get("gameDownloads", false), "only a yes is kept");
-    // it can still be downloaded later
-    h.get_by_label("Download").click();
-    h.run_steps(2);
-    assert!(h.state().set.get("gameDownloads", false));
+fn a_recording_downloads_the_games_files_by_itself() {
+    let dir = std::env::temp_dir().join(format!("radplayer-e4d-itself-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("one.e4d"), needing(9001)).unwrap();
+    let mut h = stage();
+    h.state_mut().open_path(&dir.join("one.e4d").to_string_lossy());
     // downloads fail in tests
     until(&mut h, "the failure", |a| a.ready() && a.engine.supply().failed);
-    h.get_by_label("Try again");
+    assert!(asked(9001));
+    // it plays with what there is
+    until(&mut h, "playback", |a| a.engine.now().t > 0.1);
+    h.run_steps(2);
+    crate::e4d::online::tests::ASKED.lock().unwrap().retain(|r| *r != 9001);
+    h.get_by_label("Try again").click();
+    h.run_steps(2);
+    until(&mut h, "the second failure", |a| a.ready() && a.engine.supply().failed && asked(9001));
+    drop(h);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_video_next_to_recordings_downloads_nothing() {
+    let dir = std::env::temp_dir().join(format!("radplayer-e4d-beside-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::copy(media("alpha.mp4"), dir.join("1.mp4")).unwrap();
+    for n in ["2", "3"] {
+        std::fs::write(dir.join(format!("{n}.e4d")), needing(9002)).unwrap();
+    }
+    let mut h = stage();
+    // or Autoplay goes on to the recordings
+    h.state_mut().prefs.auto = false;
+    h.state_mut().open_path(&dir.join("1.mp4").to_string_lossy());
+    until(&mut h, "the list", |a| a.ready() && a.starting.is_none() && a.list.files.len() == 3);
+    h.state_mut().show(Open::Side);
+    let read = |a: &App| a.list.files.iter().all(|f| a.list.thumbs.get(&f.path).is_some_and(|t| t.known && !t.loading));
+    until(&mut h, "the thumbnails", |a| read(a) && a.list.visible.len() == 3 && a.list.thumb_jobs == 0);
+    h.run_steps(5);
+    assert!(h.state().list.getting.is_none() && !asked(9002));
     drop(h);
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -1085,45 +1094,41 @@ fn a_recording_asks_before_downloading_the_games_files() {
 #[test]
 fn a_long_download_shows_how_far_it_is() {
     let (mut h, dir) = recording("downloading");
-    until(&mut h, "what's missing", |a| a.engine.supply().missing);
+    until(&mut h, "the failure", |a| a.engine.supply().failed);
     h.state_mut().set_playing(false);
     h.state().engine.set_supply(|s| s.bar = true);
     h.run_steps(2);
     h.get_by_label("Downloading game files");
-    assert!(h.query_by_label("Download").is_none());
+    assert!(h.query_by_label("Try again").is_none());
     h.state().engine.set_supply(|s| s.part = Some(0.4));
     h.run_steps(2);
     h.get_by_label("Downloading game files");
     h.state().engine.set_supply(|s| s.bar = false);
     h.run_steps(2);
     assert!(h.query_by_label("Downloading game files").is_none());
-    h.get_by_label("Download");
+    h.get_by_label("Try again");
     drop(h);
     std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
 fn a_clip_of_a_recording_is_not_made_without_the_games_files() {
-    let (mut h, dir) = recording_when("clip", &[crate::e4d::read::tests::object()], None);
+    let (mut h, dir) = recording("clip");
     h.get_by_label("Clip").click();
     until(&mut h, "the encoders", |a| a.enc.is_some());
     if !h.state().no_ffmpeg() {
         h.get_by_label("Export").click();
         until(&mut h, "the export", |a| !a.clip.busy && !a.clip.err.is_empty());
-        assert_eq!(h.state().clip.err, crate::e4d::NEEDS_FILES);
-        // they can be downloaded from there, and the clip stays as it was
-        h.state_mut().clip.s = 0.5;
-        h.get_by_label("Download").click();
-        h.run_steps(2);
-        assert_eq!(h.state().engine.supply().allowed, Some(true));
-        assert!(h.state().clip.err.is_empty() && h.state().open == Open::Clip);
-        until(&mut h, "the failure", |a| a.ready() && a.engine.supply().failed);
-        assert!((h.state().clip.s - 0.5).abs() < 1e-6, "{}", h.state().clip.s);
-        h.get_by_label("Export").click();
-        until(&mut h, "the second export", |a| !a.clip.busy && !a.clip.err.is_empty());
         assert_eq!(h.state().clip.err, "Download failed");
-        assert!(h.query_by_label("Download").is_none());
+        h.run_steps(2);
+        // that's the export's button: there's only one
+        h.get_by_label("Try again");
     }
+    // the clip stays as it was when the recording's own files are tried again
+    h.state_mut().clip.s = 0.5;
+    h.state_mut().game_files_again();
+    until(&mut h, "the failure", |a| a.ready() && a.engine.supply().failed);
+    assert!((h.state().clip.s - 0.5).abs() < 1e-6 && h.state().open == Open::Clip);
     drop(h);
     std::fs::remove_dir_all(dir).unwrap();
 }

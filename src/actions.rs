@@ -320,12 +320,12 @@ impl App {
         }
     }
 
-    /// Whether the game's files for other recordings can be downloaded now: only while one is open, that's
-    /// allowed, and it has all it needs itself.
+    /// Whether the game's files for other recordings can be downloaded now: only while one is open that
+    /// has all it needs itself.
     fn may_get(&self) -> bool {
         let s = self.engine.supply();
         let idle = self.ready() && self.starting.is_none() && !self.clip.busy && !s.loading && !s.ahead && !s.failed;
-        self.recording() && s.allowed == Some(true) && idle && self.list.rest.is_none_or(|t| t <= Instant::now())
+        self.recording() && idle && self.list.rest.is_none_or(|t| t <= Instant::now())
     }
 
     /// The recording to get the game's files for: the next one, the one before, then others on screen.

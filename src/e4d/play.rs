@@ -21,7 +21,6 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// What an export says when it needs game files nobody has said yes to downloading.
-pub const NEEDS_FILES: &str = "Export needs the game files.";
 pub const FPS: f64 = 60.;
 /// How long what's on screen stays while something downloads, before that's shown instead.
 const LONG: Duration = Duration::from_millis(600);
@@ -71,7 +70,7 @@ pub struct Player {
     /// the game's own camera in the last frame drawn, as one that turns around the player
     pub orbit: Option<Camera>,
     /// how things were when a frame last couldn't be drawn as something isn't here, if that's still so
-    short: Option<(u64, Option<bool>)>,
+    short: Option<u64>,
     /// since when it can't be, whether that's for a download, and how much was here (0 to 1)
     waiting: Option<(Instant, bool, Option<f32>)>,
     /// where looking ahead for what to download is, and whether this time through found something
@@ -89,7 +88,7 @@ impl Player {
         let rec = read::recording(file, go_on).map_err(|e| format!("The recording can't be read: {}.", e.0))?;
         {
             let mut s = supply.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            *s = Supply { allowed: s.allowed, offline: s.offline, quiet: s.quiet, ..Supply::default() };
+            *s = Supply { offline: s.offline, quiet: s.quiet, ..Supply::default() };
         }
         let cache = Cache::new(Files::new(rec.revision, rec.made, supply.clone()));
         let mixer = Mixer::new(&rec);
@@ -172,28 +171,14 @@ impl Player {
         self.supply.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// What decides whether a frame can be drawn: how much has arrived, and the answer to downloading.
-    fn state(&self) -> (u64, Option<bool>) {
-        (self.stage.assets.cache.arrived(), self.supply().allowed)
-    }
-
     /// Whether the last frame couldn't be drawn, and nothing has come since that could change it.
     pub fn stuck(&self) -> bool {
-        self.short.is_some_and(|s| s == self.state())
-    }
-
-    /// Nobody has said yet whether what's missing can be downloaded.
-    fn unanswered(&self) -> bool {
-        let s = self.supply();
-        s.missing && s.allowed.is_none()
+        self.short.is_some_and(|s| s == self.stage.assets.cache.arrived())
     }
 
     /// Says how waiting for a frame goes. True once it's no use to go on showing what was there before:
-    /// it's a download that takes a while, or there's a question to answer first.
+    /// it's a download that takes a while.
     pub fn wait(&mut self) -> bool {
-        if self.unanswered() {
-            return true;
-        }
         let cache = &self.stage.assets.cache;
         let (since, download, part) = self.waiting.get_or_insert((Instant::now(), false, None));
         *download |= cache.downloading();
@@ -219,7 +204,7 @@ impl Player {
     /// to do at once.
     pub fn look_ahead(&mut self) -> bool {
         let mut s = self.supply();
-        let ahead = self.ahead.filter(|_| s.missing && s.allowed == Some(true));
+        let ahead = self.ahead.filter(|_| s.missing);
         s.ahead = ahead.is_some();
         drop(s);
         let Some(t) = ahead else { return false };
@@ -250,17 +235,17 @@ impl Player {
     /// Draws a frame, waiting up to `wait` for things that aren't here yet. None if some still aren't: a
     /// scene without them isn't shown.
     pub fn draw(&mut self, up: &Uploader, i: i64, wait: Duration) -> Result<Option<Frame>, String> {
-        let state = self.state();
+        let arrived = self.stage.assets.cache.arrived();
         (self.stage.assets.cache.wait, self.stage.assets.cache.ahead) = (Instant::now() + wait, false);
         self.mixer.ask(&mut self.stage.assets, self.heard);
         self.stage.still = self.still == Some(i);
         // rounded, a frame can be just before its tick
         let t = i as f64 / FPS + if self.stage.still { 1e-4 } else { 0. };
-        let mut frame = self.frame(up, t, 1. / FPS, self.view.size)?.filter(|_| !self.unanswered());
+        let mut frame = self.frame(up, t, 1. / FPS, self.view.size)?;
         if frame.is_some() && self.waiting.is_some_and(|w| w.1) && !self.soon(t) {
             frame = None;
         }
-        self.short = frame.is_none().then_some(state);
+        self.short = frame.is_none().then_some(arrived);
         if frame.is_some() {
             self.stage.assets.cache.settled();
         }
@@ -340,14 +325,12 @@ pub struct Shot {
     pub camera: Camera,
     pub recorded: bool,
     pub show: Show,
-    /// whether game files may be downloaded
-    pub allowed: Option<bool>,
 }
 
 /// Gets everything a recording needs onto this computer, for when it's opened, until `go_on` says to stop.
 /// It works half the time, so what's playing isn't slowed down.
 pub fn fetch(path: &str, go_on: &dyn Fn() -> bool) -> Result<(), String> {
-    let supply = Arc::new(Mutex::new(Supply { allowed: Some(true), quiet: true, ..Supply::default() }));
+    let supply = Arc::new(Mutex::new(Supply { quiet: true, ..Supply::default() }));
     let mut p = Player::open(path, supply, go_on)?;
     (p.stage.show, p.stage.size) = (View::default().show, SIZE);
     loop {
@@ -382,16 +365,14 @@ pub struct Filmed {
 
 impl Filmed {
     pub fn new(path: &str, shot: Shot, go_on: impl FnMut() -> bool) -> Result<Self, String> {
-        let supply = Arc::new(Mutex::new(Supply { allowed: shot.allowed, ..Supply::default() }));
-        Self::with(supply, path, shot, go_on)
+        Self::with(Shared::default(), path, shot, go_on)
     }
 
     /// For small pictures of a recording, as the game's own camera saw it. What's missing is only
     /// downloaded for them if `download` says so.
     pub fn small(path: &str, download: bool, go_on: impl FnMut() -> bool) -> Result<Self, String> {
-        let allowed = Some(true);
-        let supply = Arc::new(Mutex::new(Supply { allowed, offline: !download, quiet: true, ..Supply::default() }));
-        Self::with(supply, path, Shot { camera: Camera::default(), recorded: true, show: View::default().show, allowed }, go_on)
+        let supply = Arc::new(Mutex::new(Supply { offline: !download, quiet: true, ..Supply::default() }));
+        Self::with(supply, path, Shot { camera: Camera::default(), recorded: true, show: View::default().show }, go_on)
     }
 
     fn with(supply: Shared, path: &str, shot: Shot, go_on: impl FnMut() -> bool) -> Result<Self, String> {
@@ -459,9 +440,6 @@ impl Filmed {
     /// Fails if some of the game's files couldn't be had.
     fn complete(&self) -> Result<(), String> {
         let s = self.supply.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
-        if s.missing && s.allowed != Some(true) {
-            return Err(NEEDS_FILES.into());
-        }
         if s.failed {
             return Err("Download failed".into());
         }
@@ -563,7 +541,6 @@ mod tests {
         let gpu = Gpu::new().unwrap();
         let e = Engine::new(|| {});
         e.set_gpu(gpu.clone());
-        e.allow_download(Some(true));
         let start = Instant::now();
         e.open(&path, 0.);
         e.play(true, None);
@@ -622,7 +599,6 @@ mod tests {
         let path = env.split(';').next().unwrap();
         let e = Engine::new(|| {});
         e.set_gpu(Gpu::new().unwrap());
-        e.allow_download(Some(true));
         let t = Instant::now();
         e.open(path, 0.);
         e.play(true, None);
@@ -644,7 +620,7 @@ mod tests {
         println!("{} frames in 4 s", seen.len());
         let tracks = e.media().map_or(0, |m| m.audio_tracks as u32);
         drop(e);
-        let shot = Some(Shot { camera: Camera::default(), recorded: true, show: View::default().show, allowed: Some(true) });
+        let shot = Some(Shot { camera: Camera::default(), recorded: true, show: View::default().show });
         for (format, height, fps, frames) in
             [(Format::H264, None, None, 120), (Format::Av1, Some(720), Some(30.), 60), (Format::Gif, Some(240), Some(15.), 30)]
         {

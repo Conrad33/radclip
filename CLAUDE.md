@@ -63,10 +63,10 @@ decoded ones.
 - What the game does is what counts, not what the plugin's own viewer does. `camera.rs` has the game's
   speeds, limits and distances, by its 20 ms cycles; turning starts from exactly where the recorded camera was.
 - The game's files come through `cache.rs`, on its own thread, from archive.openrs2.org (`online.rs`),
-  never before the person says yes. RuneLite's own copy is never read. `choose` picks the archive's copy
-  for the recording's build and time, and `look_again` says when to ask for a newer list.
-  Downloads are checked against the checksums in the game's own tables, and kept in
-  `%LOCALAPPDATA%\RadPlayer\game`.
+  without asking, but only while a recording is open: never at startup or for other videos. RuneLite's own
+  copy is never read. `choose` picks the archive's copy for the recording's build and time, and `look_again`
+  says when to ask for a newer list. Downloads are checked against the checksums in the game's own tables,
+  and kept in `%LOCALAPPDATA%\RadPlayer\game`.
 - All of these files are untrusted: keep the limits on sizes and counts, and return `Bad` for what's wrong.
 - Drawing never waits long for a file: what isn't here is left out and drawn once it is. A clip waits for
   everything, or fails and says why.
@@ -86,7 +86,7 @@ decoded ones.
   recordings (`;` between them) and run `cargo test -- --ignored e4d::`; those download from the
   archive.
 - Files for other recordings (`App::run_ahead`, `e4d::fetch`) are only downloaded while a recording is open,
-  after a yes, and once the open one has what it needs.
+  and once the open one has what it needs.
 
 ## Rules
 

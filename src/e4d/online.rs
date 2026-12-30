@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
-pub const SITE: &str = "archive.openrs2.org";
+const SITE: &str = "archive.openrs2.org";
 /// How much to keep on disk.
 const KEEP: u64 = 256 << 20;
 /// How long to leave the site alone after it couldn't be reached.
@@ -28,8 +28,6 @@ const DAY: i64 = 24 * HOUR;
 /// Whether what a recording needs is there, shared with the app.
 #[derive(Clone, Default, Debug, PartialEq)]
 pub struct Supply {
-    /// the answer to whether it can be downloaded, if there's been one
-    pub allowed: Option<bool>,
     /// something isn't on this computer
     pub missing: bool,
     /// something couldn't be downloaded
@@ -54,7 +52,7 @@ pub type Shared = Arc<Mutex<Supply>>;
 /// Downloads each address to a file, counting them as they come. The files say what worked.
 type Download = Box<dyn Fn(&[(String, PathBuf)], &AtomicUsize) + Send>;
 
-/// The archive's data for a recording, once it may be downloaded.
+/// The archive's data for a recording.
 pub struct Files {
     online: Online,
     supply: Shared,
@@ -68,6 +66,8 @@ impl Files {
             (s.offline, s.quiet)
         };
         let (folder, download) = place(if quiet { 4 } else { 8 });
+        #[cfg(test)]
+        let download = tests::noted(revision, download);
         Self { online: Online { offline, quiet, ..Online::new(folder, (revision, made), download) }, supply }
     }
 
@@ -96,9 +96,6 @@ impl Groups for Files {
         // maps only add what the recording left out: not worth asking for on their own
         let map = |w: &Want| w.archive == MAPS || w.archive == INDEX && w.group == u32::from(MAPS);
         self.supply().missing |= wants.iter().any(|w| !map(w));
-        if self.supply().allowed != Some(true) {
-            return wants.iter().map(|_| Err(Bad("not on this computer"))).collect();
-        }
         let out = self.online.fetch(wants);
         let mut s = self.supply();
         s.failed |= out.iter().any(Res::is_err);
@@ -416,9 +413,19 @@ pub mod tests {
         (folder.unwrap_or_else(|| std::env::temp_dir().join("radplayer-test-game")), Box::new(move |all, done| curl(all, done, many)))
     }
 
+    /// The builds of recordings that something was downloaded for, or would have been outside of tests.
+    pub static ASKED: Mutex<Vec<i32>> = Mutex::new(vec![]);
+
+    pub fn noted(revision: i32, download: Download) -> Download {
+        Box::new(move |all, done| {
+            ASKED.lock().unwrap().push(revision);
+            download(all, done);
+        })
+    }
+
     /// The game's real files, for the ignored tests.
     pub fn real(revision: i32, made: Option<i64>) -> Files {
-        let supply = Arc::new(Mutex::new(Supply { allowed: Some(true), ..Supply::default() }));
+        let supply = Shared::default();
         let (folder, download) = place(8);
         Files { online: Online::new(folder, (revision, made), download), supply }
     }
@@ -481,7 +488,6 @@ pub mod tests {
                 n.2 += all.iter().filter_map(|a| std::fs::metadata(&a.1).ok()).map(|m| m.len()).sum::<u64>();
             };
             let supply = Shared::default();
-            supply.lock().unwrap().allowed = Some(true);
             let of = (rec.revision, rec.made);
             let online = Online::new(folder.clone(), of, Box::new(download));
             let t = Instant::now();
@@ -692,7 +698,7 @@ pub mod tests {
     fn previews_use_only_whats_been_downloaded() {
         let (pages, _) = pages();
         let (folder, asked, make) = site("offline", pages);
-        let supply = Arc::new(Mutex::new(Supply { allowed: Some(true), offline: true, ..Supply::default() }));
+        let supply = Arc::new(Mutex::new(Supply { offline: true, ..Supply::default() }));
         let files = || Files { online: Online { offline: true, ..make() }, supply: supply.clone() };
         assert!(files().fetch(&[TABLE])[0].is_err() && !supply.lock().unwrap().found);
         assert!(asked.lock().unwrap().is_empty() && !folder.exists());
@@ -704,21 +710,16 @@ pub mod tests {
     }
 
     #[test]
-    fn nothing_is_downloaded_without_a_yes() {
+    fn whats_missing_is_downloaded() {
         let (pages, _) = pages();
-        let (folder, asked, make) = site("asks", pages);
+        let (folder, asked, make) = site("missing", pages);
         let supply = Shared::default();
         let mut f = Files { online: make(), supply: supply.clone() };
         assert!(f.fetch(&[Want { archive: MAPS, group: 1, check: None }])[0].is_err());
-        assert!(!supply.lock().unwrap().missing, "a map alone isn't asked about");
-        for allowed in [None, Some(false)] {
-            supply.lock().unwrap().allowed = allowed;
-            assert!(f.fetch(&[TABLE])[0].is_err());
-            assert_eq!(*supply.lock().unwrap(), Supply { allowed, missing: true, ..Supply::default() });
-        }
-        assert!(asked.lock().unwrap().is_empty() && !folder.exists());
-        supply.lock().unwrap().allowed = Some(true);
-        assert!(f.fetch(&[TABLE])[0].is_ok());
+        assert!(!supply.lock().unwrap().missing, "a map alone isn't needed");
+        *supply.lock().unwrap() = Supply::default();
+        assert!(f.fetch(&[TABLE])[0].is_ok() && !asked.lock().unwrap().is_empty());
+        assert_eq!(*supply.lock().unwrap(), Supply { missing: true, found: true, ..Supply::default() });
         let none = Want { archive: 7, group: 6, check: Some(Check { version: 1, crc: 1 }) };
         assert!(f.fetch(&[none])[0].is_err() && supply.lock().unwrap().failed);
         std::fs::remove_dir_all(folder).unwrap();

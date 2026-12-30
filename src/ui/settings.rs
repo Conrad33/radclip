@@ -92,7 +92,7 @@ pub fn draw(ui: &mut Ui, app: &mut App) {
     // what's only for recordings comes after a line
     let general = rows.len();
     if page == Page::Main {
-        rows.extend(app.recorded_view().map(|on| ("Recorded camera".into(), Row::Camera(on))));
+        rows.extend(app.recorded_view().map(|recorded| ("Manual camera".into(), Row::Camera(!recorded))));
         if let Some((show, has)) = app.game_shown() {
             let all = [
                 (has.screen, "Game interface", icons::SET_GAME, show.screen, Show { screen: !show.screen, ..show }),
@@ -202,7 +202,7 @@ pub fn draw(ui: &mut Ui, app: &mut App) {
                     Row::Camera(on) => {
                         switch(&p, b.max.x - 54.0, b.center().y, if on { 1.0 } else { 0.0 });
                         if resp.clicked() {
-                            app.see_as_recorded(!on);
+                            app.see_as_recorded(on);
                         }
                     }
                     Row::Shown(_, on, to) => {

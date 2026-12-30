@@ -19,7 +19,7 @@ mod maps;
 mod minimap;
 mod mix;
 mod model;
-mod online;
+pub mod online;
 mod play;
 pub mod read;
 mod recording;
@@ -36,10 +36,10 @@ pub use camera::{Camera, Turn};
 pub use mix::{TRACKS, wav};
 #[cfg(test)]
 pub use online::tests::download;
-pub use online::{SITE, Shared as SharedSupply, Supply};
+pub use online::{Shared as SharedSupply, Supply};
 #[cfg(test)]
 pub use play::Who;
-pub use play::{FPS, Filmed, NEEDS_FILES, Player, SIZE, Shot, View, fetch, is_recording};
+pub use play::{FPS, Filmed, Player, SIZE, Shot, View, fetch, is_recording};
 pub use screen::Show;
 #[cfg(test)]
 pub use voice::tests::piece as voice;
