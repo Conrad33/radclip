@@ -85,6 +85,12 @@ decoded ones.
   player is it shown without what's still missing, and drawn again as that comes.
 - The game draws people up to a few tiles behind where they are. A step goes to a game tick and shows them
   on that tick's tile (`still`); playing shows them as the game drew them.
+- The game paints tile by tile, farthest first: what's under a bridge, the ground, walls at the back with what
+  hangs on them, what's on the ground (kind 22), dropped items, then scenery, people, effects and projectiles
+  by distance, items on tables, and walls at the front. A floor comes after everything on the floors below. We draw by
+  depth, as RuneLite's GPU plugin does, with `Vertex::lift` for faces in the same place. What's on or under the ground
+  is marked (`Placed::low`), and people and what passes count as `UNDER` higher over that, so it doesn't
+  hide them. A new kind of thing needs its place in this, and a pair in `whats_passing_goes_over_…`.
 - `screen.rs` lays out the game's interface from what was recorded of it, `layout.rs` keeps it at the
   edges of a picture of another shape, by the game's own files, and `minimap.rs` draws the minimap. What
   wasn't recorded is left out, never made up. `icons.rs` draws items, `flat.rs` has sprites and text.
