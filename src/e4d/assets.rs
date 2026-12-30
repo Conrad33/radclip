@@ -105,6 +105,8 @@ pub enum Key {
         id: i32,
         kind: i32,
         orientation: i32,
+        /// how thick the wall it hangs on is
+        thick: i32,
     },
     Npc(i32),
     Spot(i32),
@@ -214,7 +216,7 @@ impl Assets {
             return t;
         }
         let got = match key {
-            Key::Object { id, kind, orientation } => self.build_object(*id, *kind, *orientation),
+            Key::Object { id, kind, orientation, thick } => self.build_object(*id, *kind, *orientation, *thick),
             Key::Npc(id) => self.npc(*id).then(|d| self.figure(&d)),
             Key::Spot(id) => self.spot(*id).then(|d| self.figure(&d)),
             Key::Item(id, quantity) => self.build_item(*id, *quantity),
@@ -385,7 +387,7 @@ impl Assets {
         Got::Here(Some(m))
     }
 
-    fn build_object(&mut self, id: i32, kind: i32, orientation: i32) -> Got<Thing> {
+    fn build_object(&mut self, id: i32, kind: i32, orientation: i32, thick: i32) -> Got<Thing> {
         let d = here!(self.object(id));
         // things on the ground turned an eighth, and decorations on walls, share models with others
         let shape = match kind {
@@ -411,6 +413,7 @@ impl Assets {
             _ => &[o],
         };
         let mut parts: Vec<Model> = parts.iter().map(|o| part_of(&whole, &d, shape, *o)).collect();
+        parts[0].shift(on_wall(kind, o, thick));
         let m = if parts.len() == 1 { parts.remove(0) } else { Model::merge(&parts) };
         let lit = m.light(64 + d.ambient, 768 + d.contrast, [-50, -10, -50]);
         Got::Here(Thing { quarter: o, eighth: kind == 11, animation: d.animation, ..thing(lit) })
@@ -578,6 +581,17 @@ fn part_of(whole: &Model, d: &ObjectDef, shape: i32, orientation: i32) -> Model 
     m
 }
 
+/// How far what hangs on a wall is moved to be on the wall's other side: by how thick that is, or half of it
+/// for one across the tile.
+fn on_wall(kind: i32, orientation: i32, thick: i32) -> [i32; 3] {
+    let (by, [x, z]) = match kind {
+        5 => (thick, [[1, 0], [0, -1], [-1, 0], [0, 1]][orientation as usize & 3]),
+        6 | 8 => (thick / 2, [[1, -1], [-1, -1], [-1, 1], [1, 1]][orientation as usize & 3]),
+        _ => (0, [0; 2]),
+    };
+    [by * x, 0, by * z]
+}
+
 /// A texture's picture and how it moves.
 fn texture(data: &[u8]) -> Res<(u32, [f32; 2])> {
     let mut b = Bytes::new(data);
@@ -627,6 +641,14 @@ mod tests {
             assert_eq!(quarter(quarter([1, 2, 3], turns), -turns), [1, 2, 3]);
         }
         assert_eq!(quarter([1, 2, 3], 1), [3, 2, -1]);
+    }
+
+    #[test]
+    fn whats_on_a_wall_is_on_its_outside() {
+        // the wall is on the west, north, east and south of the tile in turn
+        assert_eq!([0, 1, 2, 3].map(|o| on_wall(5, o, 20)), [[20, 0, 0], [0, 0, -20], [-20, 0, 0], [0, 0, 20]]);
+        assert_eq!((on_wall(6, 0, 16), on_wall(8, 3, 9)), ([8, 0, -8], [4, 0, 4]));
+        assert_eq!([4, 7, 10].map(|k| on_wall(k, 1, 16)), [[0; 3]; 3]);
     }
 
     #[test]

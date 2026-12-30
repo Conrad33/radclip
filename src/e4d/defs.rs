@@ -29,6 +29,9 @@ pub struct Paint {
     pub all: Option<u16>,
 }
 
+/// How thick a wall is that doesn't say.
+pub const THICK: i32 = 16;
+
 #[derive(Clone, Default, Debug)]
 pub struct ObjectDef {
     pub paint: Paint,
@@ -52,6 +55,8 @@ pub struct ObjectDef {
     pub contrast: i32,
     pub scale: [i32; 3],
     pub offset: [i32; 3],
+    /// how thick it is as a wall, which moves what hangs on it
+    pub thick: i32,
 }
 
 /// A creature or an effect.
@@ -262,7 +267,7 @@ fn skip_changes(b: &mut Bytes, width: usize, fallback: bool) -> Res<()> {
 
 pub fn object(data: &[u8]) -> Res<ObjectDef> {
     let mut b = Bytes::new(data);
-    let mut d = ObjectDef { size: (1, 1), animation: -1, scene: -1, sign: -1, scale: [128; 3], ..ObjectDef::default() };
+    let mut d = ObjectDef { size: (1, 1), animation: -1, scene: -1, sign: -1, scale: [128; 3], thick: THICK, ..ObjectDef::default() };
     // if it doesn't say, things with actions can be used, and those only for the ground
     let (mut says, mut acts) = (None, false);
     loop {
@@ -291,7 +296,8 @@ pub fn object(data: &[u8]) -> Res<ObjectDef> {
             14 => d.size.0 = b.u8()?,
             15 => d.size.1 = b.u8()?,
             17 | 18 | 22 | 23 | 27 | 73 | 74 | 89 | 90 | 94 => {}
-            28 | 69 | 75 | 81 | 91 | 95 | 96 => b.skip(1)?,
+            28 => d.thick = b.u8()?,
+            69 | 75 | 81 | 91 | 95 | 96 => b.skip(1)?,
             21 => d.contoured = true,
             64 => d.bright = true,
             24 => d.animation = Some(b.u16()?).filter(|a| *a != 0xffff).unwrap_or(-1),

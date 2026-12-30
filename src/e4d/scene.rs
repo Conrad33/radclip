@@ -5,7 +5,7 @@ use super::assets::{Assets, Key, Thing, eighth, quarter};
 use super::beyond::{self, AROUND};
 use super::cache::{Got, here};
 use super::camera::{CYCLE, Camera, Room, ahead, distance, least_pitch};
-use super::defs::Sequence;
+use super::defs::{Sequence, THICK};
 use super::flat::{Anchor, Piece, Sign, Sprite};
 use super::ground::{self, SCENE, Terrain, Tile};
 use super::maps::{self, Map};
@@ -885,7 +885,7 @@ impl Stage {
         let vertices = turn(&thing.lit.model.vertices, -thing.quarter);
         let mut posed = anim::pose(&thing.lit, vertices, at(&a), at(&m));
         posed.vertices = turn(&posed.vertices, thing.quarter);
-        let lift = if matches!(key, Key::Object { kind: 22, .. }) { DECORATION } else { 0. };
+        let lift = if let Key::Object { kind, .. } = key { lift(*kind) } else { 0. };
         let mesh = Arc::new(build(&thing, &posed, still, lift, |_, _| 0.));
         self.corners += mesh.corners();
         if self.corners > self.keep {
@@ -1368,29 +1368,51 @@ impl Stage {
         now.is_past(square) && now.shows(x, y) && !self.filled.contains_key(&square)
     }
 
+    /// How thick the wall is that something hangs on.
+    fn thick(&mut self, now: &Moment, o: &Object) -> Got<i32> {
+        if !matches!(o.kind, 5 | 6 | 8) {
+            return Got::Here(0);
+        }
+        let shown = if self.under(now, o) { 0 } else { o.plane };
+        let recorded = now.scene.objects.len();
+        let near = self.squares.get(&(shown, o.x.div_euclid(SQUARE), o.y.div_euclid(SQUARE))).into_iter().flatten();
+        let wall = near.filter_map(|i| {
+            let Some(track) = now.scene.objects.get(*i) else { return self.added.get(*i - recorded) };
+            last_by(track, now.t, |o| o.t).map(|j| &track[j])
+        });
+        let on = |w: &&Object| w.present && w.kind <= 3 && (w.x, w.y, w.plane) == (o.x, o.y, o.plane);
+        let Some(id) = wall.filter(on).map(|w| w.id).next() else { return Got::Here(THICK) };
+        match self.assets.object(id) {
+            Got::Here(d) => Got::Here(d.thick),
+            Got::Later => Got::Later,
+            Got::Never => Got::Here(THICK),
+        }
+    }
+
     /// A piece of scenery in its place, and whether it moves.
     fn object(&mut self, now: &Moment, o: &Object) -> Got<(Placed, bool)> {
         self.waits = false;
         let def = here!(self.assets.object(o.id));
         let (x, y) = Assets::centre(&def, o);
         let plane = if self.under(now, o) { 0 } else { self.land(now, o.x, o.y).stored_plane(o.x, o.y, o.plane) };
+        let thick = here!(self.thick(now, o));
         let Some(height) = self.stored_height(now, x, y, plane) else {
             // nothing floats where there's no ground
             if !self.waits_past(now, x, y) {
                 return Got::Never;
             }
             // its files are asked for now: they count as part of what's recorded
-            let (key, frame) = here!(self.scenery_frame(o, now.t));
+            let (key, frame) = here!(self.scenery_frame(o, now.t, thick));
             let mesh = here!(self.mesh(&key, frame, None));
             self.waits = self.textured(&mesh);
             return Got::Later;
         };
         let at = [x * TILE, y * TILE, f64::from(height)];
-        let (key, frame) = here!(self.scenery_frame(o, now.t));
+        let (key, frame) = here!(self.scenery_frame(o, now.t, thick));
         let mesh = if frame.is_none() && def.contoured && !self.bare {
             let thing = here!(self.assets.thing(&key));
             let posed = anim::pose(&thing.lit, thing.lit.model.vertices.clone(), None, None);
-            let lift = if o.kind == 22 { DECORATION } else { 0. };
+            let lift = lift(o.kind);
             let waits = Cell::new(false);
             let ground = |dx: f32, dy: f32| {
                 let (x, y) = (x + f64::from(dx) / TILE, y + f64::from(dy) / TILE);
@@ -1414,11 +1436,11 @@ impl Stage {
         Got::Here((Placed { mesh, at, yaw: 0, pitch: 0 }, frame.is_some()))
     }
 
-    fn scenery_frame(&mut self, o: &Object, t: f64) -> Got<(Key, Option<(i32, usize)>)> {
+    fn scenery_frame(&mut self, o: &Object, t: f64, thick: i32) -> Got<(Key, Option<(i32, usize)>)> {
         let own = here!(self.assets.object(o.id)).animation;
         let animation = if o.animation >= 0 { o.animation } else { own };
         let frame = here!(self.frame(animation, 0, t - o.animated, true));
-        Got::Here((Key::Object { id: o.id, kind: o.kind, orientation: o.orientation }, frame))
+        Got::Here((Key::Object { id: o.id, kind: o.kind, orientation: o.orientation, thick }, frame))
     }
 
     fn on_boats(&mut self, now: &Moment, out: &mut Picture) {
@@ -1445,7 +1467,7 @@ impl Stage {
                 let (x, y) = Assets::centre(&def, o);
                 let height = m.base + f64::from(m.boat.height(x, y, o.plane));
                 let (x, y) = m.boat.place(m.at, x, y);
-                let mesh = self.scenery_frame(o, now.t).then(|(key, frame)| self.mesh(&key, frame, None));
+                let mesh = self.scenery_frame(o, now.t, THICK).then(|(key, frame)| self.mesh(&key, frame, None));
                 out.put(mesh, [x * TILE, y * TILE, height], yaw, 0);
             }
         }
@@ -1597,6 +1619,15 @@ fn bare(thing: &Thing) -> Mesh {
     let textures: HashSet<_> = thing.lit.model.faces.iter().map(|f| f.texture).filter(|t| *t >= 0).collect();
     let corner = |t: i16| Vertex { at: [0.; 3], colour: [255; 4], uv: [0.; 2], texture: t as u32 + 1, lift: 0. };
     Mesh { solid: textures.into_iter().map(corner).collect(), ..new_mesh(true) }
+}
+
+/// How much what's flat on something else is in front of it.
+fn lift(kind: i32) -> f32 {
+    match kind {
+        22 => DECORATION,
+        4..=8 => LAYER,
+        _ => 0.,
+    }
 }
 
 /// Makes a model's triangles. `ground` gives how much higher the ground is so far east and north.
@@ -1758,8 +1789,13 @@ pub fn painter(order: &[u8], far: &[f32]) -> Vec<u32> {
 const _: () = assert!(SCENE as i32 % SQUARE == 0);
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
+
+    /// A mesh that stays where it is, of some triangles.
+    pub fn mesh(solid: &[Vertex]) -> Mesh {
+        Mesh { solid: solid.to_vec(), order: vec![0; solid.len() / 3], ..new_mesh(true) }
+    }
 
     #[test]
     fn only_what_cant_be_seen_is_left_out() {
@@ -1842,6 +1878,39 @@ mod tests {
         assert_eq!((canvas, scale, corner), ((765, 503), 2., [0., 50.]));
         assert!((focal - 2. * 668. / 1106.).abs() < 1e-6, "{focal}");
         assert!((shift[0] + 245. * 2. / 1530.).abs() < 1e-6 && (shift[1] - 161. * 2. / 1106.).abs() < 1e-6, "{shift:?}");
+    }
+
+    #[test]
+    fn what_hangs_on_a_wall_is_in_front_of_it() {
+        use super::super::cache::tests::{Fake, later};
+        use super::super::cache::{CONFIG, Cache, MODELS};
+        use super::super::{model, read};
+        use serde_json::json;
+        let row = |kind: &str, p| json!({"type": kind, "elapsed_s": 0., "payload": p});
+        let ground = json!({"base_x": 3192, "base_y": 3192, "plane": 0, "x": 0,
+            "tiles": vec![vec![json!([23_484, 0, 0, 0]); 104]; 20], "heights": vec![vec![0; 105]; 21]});
+        let object = |x: i32, id: i32, kind: i32| json!({"x": x, "y": 3200, "plane": 0, "id": id, "type": kind, "orientation": 0});
+        // on a wall that says how thick it is, on one that doesn't, and on none
+        let all = [object(3200, 0, 0), object(3200, 2, 5), object(3202, 1, 0), object(3202, 2, 5), object(3204, 2, 5), object(3206, 2, 4)];
+        let rows = [
+            row("osrs.region", json!({"base_x": 3192, "base_y": 3192})),
+            row("osrs.ground", ground),
+            row("osrs.object", json!({"scope": "baseline", "objects": all})),
+        ];
+        let mut fake = Fake::default();
+        let objects: [&[u8]; 3] = [&[28, 30, 0], &[0], &[1, 1, 0, 0, 4, 0]];
+        fake.add(CONFIG, &[(super::super::defs::OBJECT as u16, &objects)]);
+        fake.add(MODELS, &[(0, &[&model::tests::square()])]);
+        let rec = read::recording(&read::tests::file(1, &rows)[..], || true).unwrap();
+        let mut cache = Cache::new(fake);
+        cache.wait = later();
+        let p = Stage::new(Arc::new(rec), Assets::new(cache)).at(0.5);
+        let west = |t: &Placed| t.mesh.solid.iter().map(|v| v.at[0] as i32).min().unwrap();
+        let mut found: Vec<_> = p.things.iter().map(|t| ((t.at[0] / TILE) as i32, west(t))).collect();
+        found.sort_unstable();
+        let plain = found[3].1;
+        assert_eq!(found, [(3200, plain + 30), (3202, plain + 16), (3204, plain + 16), (3206, plain)]);
+        assert!(p.things.iter().all(|t| t.mesh.solid.iter().all(|v| v.lift == LAYER)));
     }
 
     #[test]

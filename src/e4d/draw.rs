@@ -847,6 +847,43 @@ mod tests {
     }
 
     #[test]
+    fn whats_flat_on_something_else_shows_whole() {
+        use super::super::cache::tests::Fake;
+        let gpu = Gpu::new().unwrap();
+        let mut painter = Painter::new(gpu.clone()).unwrap();
+        let mut assets = Assets::new(Cache::new(Fake::default()));
+        // a wall facing south and a smaller face on it, each of two triangles, but cut differently
+        let face = |colour: [u8; 4], lift: f32, half: f32, order: [usize; 6]| {
+            let corners = [[-half, 0., 0.], [half, 0., 0.], [half, 0., 200.], [-half, 0., 200.]];
+            order.map(|i| Vertex { at: corners[i], colour, uv: [0.; 2], texture: 0, lift })
+        };
+        let (wall, on) = (face([0, 0, 255, 255], 0., 300., [0, 1, 2, 0, 2, 3]), face([255, 0, 0, 255], 0.6, 97., [0, 1, 3, 1, 2, 3]));
+        let mut shown = |first: &[Vertex], second: &[Vertex], yaw: f64, pitch: f64, distance: f64| {
+            let place =
+                |solid: &[Vertex]| Placed { mesh: Arc::new(super::super::scene::tests::mesh(solid)), at: [0.; 3], yaw: 0, pitch: 0 };
+            let p = Picture { focus: [0., 0., 100.], things: vec![place(first), place(second)], ..Picture::default() };
+            let mut dots = vec![];
+            Uploader::new(gpu.clone())
+                .drawn((256, 256), 0., 0., |to| {
+                    painter.draw(&p, &Eye::new(yaw, pitch, distance, 1.), &mut assets, to, (256, 256))?;
+                    dots = gpu.read(to, 256, 256)?;
+                    Ok(())
+                })
+                .unwrap();
+            dots.as_chunks::<4>().0.iter().filter(|d| d[2] > 128).count()
+        };
+        for distance in [300., 1000., 2500., 4000.] {
+            for (yaw, pitch) in [(0., 128.), (0., 383.), (200., 200.), (440., 150.), (1700., 300.)] {
+                let alone = shown(&on, &[], yaw, pitch, distance);
+                assert!(alone > 0, "{yaw} {pitch} {distance}");
+                // whichever is drawn first
+                let both = [shown(&wall, &on, yaw, pitch, distance), shown(&on, &wall, yaw, pitch, distance)];
+                assert_eq!(both, [alone; 2], "{yaw} {pitch} {distance}");
+            }
+        }
+    }
+
+    #[test]
     fn a_sky_is_behind_everything_as_bright_as_the_game_was() {
         use super::super::cache::tests::Fake;
         use super::super::model::rgb;

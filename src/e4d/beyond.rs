@@ -120,7 +120,7 @@ impl Around {
                 let dark = if d.animation >= 0 || d.varies {
                     15
                 } else {
-                    match assets.thing(&Key::Object { id: o.id, kind: o.kind, orientation: o.orientation }) {
+                    match assets.thing(&Key::Object { id: o.id, kind: o.kind, orientation: o.orientation, thick: 0 }) {
                         Got::Here(t) => {
                             let far = t.lit.model.vertices.iter().map(|[x, _, z]| f64::from(*x).hypot(f64::from(*z))).fold(0., f64::max);
                             ((far + 0.99) as i32 / 4).min(30)
