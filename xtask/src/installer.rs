@@ -11,8 +11,8 @@ use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 const UNINSTALL: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall";
-const EXTS: [&str; 17] =
-    ["mp4", "m4v", "mkv", "webm", "mov", "ogv", "avi", "ts", "m2ts", "mts", "flv", "3gp", "mpg", "mpeg", "vob", "wmv", "asf"];
+const EXTS: [&str; 18] =
+    ["mp4", "m4v", "mkv", "webm", "mov", "ogv", "avi", "ts", "m2ts", "mts", "flv", "3gp", "mpg", "mpeg", "vob", "wmv", "asf", "e4d"];
 const AUDIO_EXTS: [&str; 15] = ["mp3", "m4a", "aac", "flac", "wav", "ogg", "oga", "opus", "wma", "mka", "aiff", "aif", "wv", "ape", "dts"];
 /// Each file type RadPlayer registers, and its ProgID.
 fn types() -> impl Iterator<Item = (&'static str, &'static str)> {

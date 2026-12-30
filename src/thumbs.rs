@@ -41,8 +41,9 @@ fn sheet_layout(duration: f64, src_w: u32, src_h: u32) -> (u32, u32, u32, u32, f
     (w, h, cols, count, interval)
 }
 
-/// Makes (or reuses) a sprite sheet of preview frames for the timeline.
-pub fn timeline(path: &str, duration: f64, src_w: u32, src_h: u32) -> Result<Thumbs, String> {
+/// Makes (or reuses) a sprite sheet of preview frames for the timeline. A recording's stops being made
+/// once `go_on` says so.
+pub fn timeline(path: &str, duration: f64, src_w: u32, src_h: u32, go_on: &dyn Fn() -> bool) -> Result<Thumbs, String> {
     if duration.is_nan() || duration <= 0.0 || src_w == 0 || src_h == 0 {
         return Err("no video".into());
     }
@@ -55,6 +56,9 @@ pub fn timeline(path: &str, duration: f64, src_w: u32, src_h: u32) -> Result<Thu
     let out = Thumbs { sheet: sheet.to_string_lossy().into_owned(), cols, rows, count, interval, w, h };
     if sheet.exists() {
         return Ok(out);
+    }
+    if crate::e4d::is_recording(path) {
+        return recorded_timeline(path, out, go_on);
     }
     let part = sheet.with_extension("jpg.part");
     let ok = process::run(
@@ -75,6 +79,24 @@ pub fn timeline(path: &str, duration: f64, src_w: u32, src_h: u32) -> Result<Thu
     Ok(out)
 }
 
+/// The sheet of a recording. One that lacks some of the game's files is made again the next time.
+fn recorded_timeline(path: &str, mut out: Thumbs, go_on: &dyn Fn() -> bool) -> Result<Thumbs, String> {
+    let at: Vec<f64> = (0..out.count).map(|i| (f64::from(i) + 0.5) * out.interval).collect();
+    let (sheet, whole) = crate::e4d::Filmed::small(path, false, go_on)?.sheet(&at, (out.w, out.h), out.cols, go_on)?;
+    if !whole {
+        out.sheet = Path::new(&out.sheet).with_extension("part.jpg").to_string_lossy().into_owned();
+    }
+    save(&sheet, Path::new(&out.sheet))?;
+    Ok(out)
+}
+
+/// Writes a picture so that there's never half of one there.
+fn save(p: &crate::picture::Pixels, to: &Path) -> Result<(), String> {
+    let part = to.with_extension("jpg.part");
+    let jpg = crate::picture::jpeg(p).map_err(|e| e.to_string())?;
+    std::fs::write(&part, jpg).and_then(|()| std::fs::rename(&part, to)).map_err(|e| e.to_string())
+}
+
 // ---------- Up next thumbnails ----------
 
 pub struct ListThumb {
@@ -82,6 +104,8 @@ pub struct ListThumb {
     pub thumb: Option<String>,
     /// Length in seconds, if ffmpeg could read it.
     pub dur: Option<f64>,
+    /// some of the game's files a recording's picture needs aren't on this computer
+    pub lacks: bool,
 }
 
 /// Where Up next thumbnails are kept between runs.
@@ -111,8 +135,9 @@ fn prune_list() {
 }
 
 /// Thumbnail and length for one file in the Up next list, cached on disk by path, size and date.
-/// Only one keyframe is decoded, so this takes a fraction of a second even for long files.
-pub fn list_thumb(path: &str) -> Result<ListThumb, String> {
+/// Only one keyframe is decoded, so this takes a fraction of a second even for long files. `download` is for
+/// a recording: whether what its picture needs may be downloaded.
+pub fn list_thumb(path: &str, download: bool) -> Result<ListThumb, String> {
     static PRUNED: OnceLock<()> = OnceLock::new();
     PRUNED.get_or_init(|| {
         std::thread::spawn(prune_list);
@@ -123,7 +148,7 @@ pub fn list_thumb(path: &str) -> Result<ListThumb, String> {
     let base = dir.join(cache_key(path, &meta));
     let jpg = base.with_extension("jpg");
     let durf = base.with_extension("dur");
-    let found = |dur: Option<f64>| ListThumb { thumb: jpg.exists().then(|| jpg.to_string_lossy().into_owned()), dur };
+    let found = |dur: Option<f64>| ListThumb { thumb: jpg.exists().then(|| jpg.to_string_lossy().into_owned()), dur, lacks: false };
     let part = base.with_extension("jpg.part");
     let grab = |at: f64| {
         let ok = process::run(
@@ -146,10 +171,24 @@ pub fn list_thumb(path: &str) -> Result<ListThumb, String> {
     let audio = crate::folder::is_audio(Path::new(path));
     if let Ok(s) = std::fs::read_to_string(&durf) {
         // cached with no picture, maybe by a version that didn't try the first keyframe
-        if !jpg.exists() && !audio {
+        if !jpg.exists() && !audio && !crate::e4d::is_recording(path) {
             grab(0.0);
         }
         return Ok(found(s.trim().parse().ok().filter(|d: &f64| *d > 0.0)));
+    }
+    if crate::e4d::is_recording(path) {
+        let mut film = crate::e4d::Filmed::small(path, download, || true)?;
+        let dur = film.duration();
+        let (w, h, ..) = sheet_layout(dur, crate::e4d::SIZE.0, crate::e4d::SIZE.1);
+        // made again later if some of the game's files aren't here
+        let whole = match film.sheet(&[(dur * 0.1).min(30.0)], (w, h), 1, &|| true) {
+            Ok((p, whole)) => save(&p, &jpg).is_ok() && whole,
+            Err(_) => false,
+        };
+        if whole {
+            let _ = std::fs::write(&durf, format!("{dur:.3}"));
+        }
+        return Ok(ListThumb { lacks: !whole, ..found(Some(dur)) });
     }
     // 1. the length, from the file's header
     let probe = crate::probe::probe(path).ok();
@@ -249,11 +288,11 @@ mod tests {
 
             let d = crate::probe::probe(&f).ok().and_then(|p| p.duration).unwrap_or_else(|| panic!("{f}: no length"));
             assert!((1.9..2.2).contains(&d), "{f}: length {d}");
-            let t = list_thumb(&f).unwrap();
+            let t = list_thumb(&f, false).unwrap();
             assert!(t.dur.is_some(), "{f}: no length");
             let jpg = t.thumb.unwrap_or_else(|| panic!("{f}: no thumbnail"));
             assert!(std::fs::metadata(&jpg).unwrap().len() > 0, "{f}: empty thumbnail");
-            let sheet = timeline(&f, 2.0, 160, 90).unwrap_or_else(|e| panic!("{f}: {e}"));
+            let sheet = timeline(&f, 2.0, 160, 90, &|| true).unwrap_or_else(|e| panic!("{f}: {e}"));
             assert!(std::fs::metadata(&sheet.sheet).unwrap().len() > 0, "{f}: empty previews");
         }
     }
@@ -269,12 +308,31 @@ mod tests {
             for ext in ["jpg", "dur"] {
                 let _ = std::fs::remove_file(list_dir().join(&key).with_extension(ext));
             }
-            let jpg = list_thumb(&f).unwrap().thumb.unwrap_or_else(|| panic!("{name}: no thumbnail"));
+            let jpg = list_thumb(&f, false).unwrap().thumb.unwrap_or_else(|| panic!("{name}: no thumbnail"));
             assert!(std::fs::metadata(&jpg).unwrap().len() > 0, "{name}: empty thumbnail");
             // cached with its length and no picture, as earlier versions left it: tried again
             std::fs::remove_file(&jpg).unwrap();
-            assert!(list_thumb(&f).unwrap().thumb.is_some(), "{name}: no thumbnail after a cached failure");
+            assert!(list_thumb(&f, false).unwrap().thumb.is_some(), "{name}: no thumbnail after a cached failure");
         }
+    }
+
+    /// Previews of a real recording, looked at by hand.
+    #[test]
+    #[ignore = "needs a recording, and downloads from the archive"]
+    fn previews_of_a_recording() {
+        let env = std::env::var("RADCLIP_E4D").unwrap();
+        let path = env.split(';').next().unwrap();
+        // SAFETY: COM for this thread's images.
+        let _ = unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED) };
+        // previews only use what's been downloaded
+        crate::e4d::download(path);
+        let start = std::time::Instant::now();
+        let t = list_thumb(path, false).unwrap();
+        println!("{:?} {:?} in {:?}", t.thumb, t.dur, start.elapsed());
+        let start = std::time::Instant::now();
+        let s = timeline(path, t.dur.unwrap(), crate::e4d::SIZE.0, crate::e4d::SIZE.1, &|| true).unwrap();
+        println!("{s:?} in {:?}", start.elapsed());
+        assert!(t.thumb.is_some_and(|t| Path::new(&t).exists()) && Path::new(&s.sheet).exists());
     }
 
     #[test]
@@ -308,8 +366,8 @@ mod tests {
 
     #[test]
     fn timeline_refuses_a_missing_video() {
-        assert_eq!(timeline("x.mp4", 0.0, 1920, 1080), Err("no video".into()));
-        assert_eq!(timeline("x.mp4", f64::NAN, 1920, 1080), Err("no video".into()));
-        assert_eq!(timeline("x.mp4", 10.0, 0, 1080), Err("no video".into()));
+        assert_eq!(timeline("x.mp4", 0.0, 1920, 1080, &|| true), Err("no video".into()));
+        assert_eq!(timeline("x.mp4", f64::NAN, 1920, 1080, &|| true), Err("no video".into()));
+        assert_eq!(timeline("x.mp4", 10.0, 0, 1080, &|| true), Err("no video".into()));
     }
 }

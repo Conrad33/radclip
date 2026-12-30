@@ -7,7 +7,7 @@ cbuffer C : register(b0) {
     float4 rot;          // 2x2 matrix for rotated recordings
     float2 chroma;       // chroma sample offset
     float bits;          // scale for samples stored in fewer bits than the texture has
-    int planes;          // 2: interleaved UV, 3: separate
+    int planes;          // 1: already RGB, 2: interleaved UV, 3: separate
     int transfer;        // 0: SDR, 1: PQ, 2: HLG
     int wide;            // 1: BT.2020 colours
     float peak;          // brightest level, in multiples of SDR white
@@ -51,6 +51,7 @@ float3 colour(float2 uv) {
     float2 p = uv - 0.5;
     p = float2(dot(rot.xy, p), dot(rot.zw, p)) + 0.5;
     p = p * crop.xy + crop.zw;
+    if (planes == 1) return t0.SampleLevel(s, p, 0).rgb;
     float4 c = float4(t0.SampleLevel(s, p, 0).r, 0, 0, 1);
     float2 q = p + chroma;
     if (planes == 2) c.yz = t1.SampleLevel(s, q, 0).rg;

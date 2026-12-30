@@ -8,6 +8,7 @@ mod icons;
 mod info;
 mod menus;
 mod notes;
+pub use notes::CAMERA_KEYS;
 mod render;
 mod settings;
 mod side;
@@ -154,7 +155,10 @@ impl Ui {
         });
     }
     pub fn modifiers(&mut self, shift: bool, ctrl: bool, alt: bool) {
-        self.mods = Modifiers { alt, ctrl, shift, mac_cmd: false, command: ctrl };
+        let mods = Modifiers { alt, ctrl, shift, mac_cmd: false, command: ctrl };
+        if std::mem::replace(&mut self.mods, mods) != mods {
+            self.events.push(Event::ModifiersChanged(mods));
+        }
     }
     pub fn key(&mut self, key: Key, pressed: bool, repeat: bool) {
         self.events.push(Event::Key { key, physical_key: None, pressed, repeat, modifiers: self.mods });
@@ -172,6 +176,10 @@ impl Ui {
         self.events.push(Event::Paste(s));
     }
     pub fn focus(&mut self, on: bool) {
+        if !on {
+            // egui lets go of them too
+            self.mods = Modifiers::default();
+        }
         self.events.push(Event::WindowFocused(on));
     }
 
@@ -303,6 +311,7 @@ fn draw(ui: &mut egui::Ui, app: &mut App) {
         subs::draw(ui, app, shown);
         notes::flash(ui, app);
         notes::error(ui, app);
+        notes::game_files(ui, app);
         if shown > 0.0 {
             bar::draw(ui, app, shown);
         }
@@ -356,7 +365,12 @@ pub fn key_of(vk: u16) -> Option<Key> {
         VK_SPACE => Key::Space,
         VK_A => Key::A,
         VK_C => Key::C,
+        VK_D => Key::D,
+        VK_F => Key::F,
+        VK_R => Key::R,
+        VK_S => Key::S,
         VK_V => Key::V,
+        VK_W => Key::W,
         VK_X => Key::X,
         VK_Z => Key::Z,
         VK_Y => Key::Y,

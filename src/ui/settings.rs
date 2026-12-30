@@ -1,10 +1,11 @@
 //! The settings menu (the gear): loop this video, always on top, audio tracks, subtitles and how they
-//! look, playback speed.
+//! look, playback speed, and what's shown of a recording.
 
 use super::icons;
 use super::style::*;
 use super::widgets::*;
 use crate::app::{App, Open, Page};
+use crate::e4d::Show;
 use crate::logic::{audio as la, player as lp, subs as ls};
 use egui::{Rect, Role, Sense, Ui, pos2, vec2};
 
@@ -19,6 +20,8 @@ enum Row {
     SubReset,
     LoopOne,
     OnTop,
+    /// one thing that's shown of a recording, whether it is, and what to show once it's switched
+    Shown(icons::Icon, bool, Show),
 }
 
 /// The icon beside a row; only the first page's have one.
@@ -29,6 +32,7 @@ fn icon(row: &Row) -> Option<icons::Icon> {
         Row::Go(Page::Speed) => Some(icons::SET_SPEED),
         Row::LoopOne => Some(icons::SET_LOOP),
         Row::OnTop => Some(icons::SET_PIN),
+        Row::Shown(i, ..) => Some(*i),
         _ => None,
     }
 }
@@ -55,7 +59,7 @@ pub fn draw(ui: &mut Ui, app: &mut App) {
     if app.page == Page::Subs && subs.is_empty() {
         app.page = Page::Main;
     }
-    let rows: Vec<(String, Row)> = match app.page {
+    let mut rows: Vec<(String, Row)> = match app.page {
         Page::Main => {
             // YouTube's order: its switches first, then these
             let mut v = vec![("Loop this video".into(), Row::LoopOne), ("Always on top".into(), Row::OnTop)];
@@ -82,13 +86,27 @@ pub fn draw(ui: &mut Ui, app: &mut App) {
         Page::SubStyle(i) => ls::STYLES[i].choices.iter().enumerate().map(|(n, c)| (c.0.into(), Row::SubStyle(i, n))).collect(),
     };
     let page = app.page;
+    // what's only for recordings comes after a line
+    let general = rows.len();
+    if page == Page::Main
+        && let Some((show, has)) = app.game_shown()
+    {
+        let all = [
+            (has.screen, "Game interface", icons::SET_GAME, show.screen, Show { screen: !show.screen, ..show }),
+            (has.clicks, "Mouse clicks", icons::SET_MOUSE, show.clicks, Show { clicks: !show.clicks, ..show }),
+            (has.roofs, "Roofs", icons::SET_ROOF, show.roofs, Show { roofs: !show.roofs, ..show }),
+        ];
+        rows.extend(all.into_iter().filter(|r| r.0).map(|(_, name, icon, on, to)| (name.into(), Row::Shown(icon, on, to))));
+    }
+    let gap = if rows.len() > general { 9.0 } else { 0.0 };
     let head = header(page);
     let sub = head.is_some();
     let rh = if sub { 36.0 } else { 40.0 };
     let need = rows.iter().map(|r| width(ui.ctx(), &r.0, text(14.0))).fold(0.0, f32::max) + 60.0;
     let above = if sub { 49.0 } else { 0.0 };
     // a long list (a film's subtitles) scrolls
-    let lh = (rows.len() as f32 * rh).min((h - 90.0 - 56.0 - 16.0 - above).max(rh * 3.0));
+    let all = rows.len() as f32 * rh + gap;
+    let lh = all.min((h - 90.0 - 56.0 - 16.0 - above).max(rh * 3.0));
     // room for each option's name and its longest choice
     let least = match page {
         Page::Main => 290.0,
@@ -132,11 +150,15 @@ pub fn draw(ui: &mut Ui, app: &mut App) {
     let area = egui::ScrollArea::vertical().id_salt(("settings", page)).max_height(lh).auto_shrink(false);
     ui.scope_builder(egui::UiBuilder::new().max_rect(rect(r.min.x, y, pw, lh)).id_salt("settings list"), |ui| {
         area.show(ui, |ui| {
-            let (list, _) = ui.allocate_exact_size(vec2(pw, rows.len() as f32 * rh), Sense::hover());
+            let (list, _) = ui.allocate_exact_size(vec2(pw, all), Sense::hover());
             let p = ui.painter().clone();
             let mut y = list.min.y;
             let tick = |b: Rect| icons::paint(&p, icons::CHECK, rect(b.min.x + 10.0, b.center().y - 10.0, 20.0, 20.0), INK);
-            for (s, kind) in rows {
+            for (i, (s, kind)) in rows.into_iter().enumerate() {
+                if gap > 0.0 && i == general {
+                    fill(&p, rect(r.min.x, y + 4.0, pw, 1.0), 0.0, rgba(0xffffff1f));
+                    y += gap;
+                }
                 let b = rect(r.min.x, y, pw, rh);
                 let resp = row(ui, b, &s, Role::Button);
                 if let Some(i) = icon(&kind) {
@@ -171,6 +193,12 @@ pub fn draw(ui: &mut Ui, app: &mut App) {
                         switch(&p, b.max.x - 54.0, b.center().y, if app.prefs.on_top { 1.0 } else { 0.0 });
                         if resp.clicked() {
                             app.set_on_top(!app.prefs.on_top);
+                        }
+                    }
+                    Row::Shown(_, on, to) => {
+                        switch(&p, b.max.x - 54.0, b.center().y, if on { 1.0 } else { 0.0 });
+                        if resp.clicked() {
+                            app.show_game(to);
                         }
                     }
                     Row::Rate(i) => {

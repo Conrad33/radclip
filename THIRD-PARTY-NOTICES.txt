@@ -15,6 +15,46 @@ exact build script, is published with every release as RadPlayer-Source-ffmpeg.t
 and RadPlayer's own source code is there too, at
 https://github.com/Conrad33/radclip/releases
 
+Recordings from the 3D Recorder plugin
+--------------------------------------
+How RadPlayer reads and draws .e4d recordings, and the game's files they need, is
+adapted from these projects, each under the BSD 2-Clause licence below:
+
+Copyright (c) 2026, Zoinkwiz <https://github.com/Zoinkwiz> (3D Recorder)
+Copyright (c) 2026, SANDR (the replay viewer in 3D Recorder)
+Copyright (c) 2023, ScreteMonge (the colours of players' bodies)
+Copyright (c) 2016-2017, Adam <Adam@sigterm.info> (RuneLite's cache readers)
+Copyright (c) 2026, Antony Garand (embertide-blender)
+Copyright (c) 2022-2023, dennisdev (rs-map-viewer)
+Copyright (c) 2022-2026, dennisdev, xrsps
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice, this
+   list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright notice,
+   this list of conditions and the following disclaimer in the documentation
+   and/or other materials provided with the distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+No files of Old School RuneScape come with RadPlayer. Recordings of it need some,
+which RadPlayer downloads while one is open. Created using intellectual
+property belonging to Jagex Limited under the terms of Jagex's Fan Content Policy.
+This content is not endorsed by or affiliated with Jagex.
+
 Rust crates
 -----------
 Compiled into RadPlayer.exe. Each is used under the licence shown; the MIT and
@@ -40,6 +80,7 @@ color 0.3.3                         Apache-2.0 OR MIT  https://github.com/linebe
 const-oid 0.9.6                     Apache-2.0 OR MIT  https://github.com/RustCrypto/formats/tree/master/const-oid
 cpufeatures 0.2.17                  MIT OR Apache-2.0  https://github.com/RustCrypto/utils
 cpufeatures 0.3.1                   MIT OR Apache-2.0  https://github.com/RustCrypto/utils
+crc32fast 1.5.6                     MIT OR Apache-2.0  https://github.com/srijs/rust-crc32fast
 crypto-common 0.1.7                 MIT OR Apache-2.0  https://github.com/RustCrypto/traits
 curve25519-dalek 4.1.3              BSD-3-Clause  https://github.com/dalek-cryptography/curve25519-dalek/tree/main/curve25519-dalek
 curve25519-dalek-derive 0.1.1       MIT/Apache-2.0  https://github.com/dalek-cryptography/curve25519-dalek
@@ -60,6 +101,7 @@ fastrand 2.5.0                      Apache-2.0 OR MIT  https://github.com/smol-r
 fearless_simd 1.3.0                 Apache-2.0 OR MIT  https://github.com/linebender/fearless_simd
 fearless_simd_macros 0.1.0          Apache-2.0 OR MIT  https://github.com/linebender/fearless_simd
 findshlibs 0.10.2                   MIT OR Apache-2.0  https://github.com/gimli-rs/findshlibs
+flate2 1.1.11                       MIT OR Apache-2.0  https://github.com/rust-lang/flate2-rs
 foldhash 0.2.0                      Zlib  https://github.com/orlp/foldhash
 font-types 0.12.7                   MIT OR Apache-2.0  https://github.com/googlefonts/fontations
 form_urlencoded 1.2.3               MIT OR Apache-2.0  https://github.com/servo/rust-url
@@ -137,6 +179,7 @@ serde_derive 1.0.229                MIT OR Apache-2.0  https://github.com/serde-
 serde_json 1.0.157                  MIT OR Apache-2.0  https://github.com/serde-rs/json
 sha2 0.10.9                         MIT OR Apache-2.0  https://github.com/RustCrypto/hashes
 signature 2.2.0                     Apache-2.0 OR MIT  https://github.com/RustCrypto/traits/tree/master/signature
+simd-adler32 0.3.10                 MIT  https://github.com/mcountryman/simd-adler32
 siphasher 1.0.4                     MIT OR Apache-2.0  https://github.com/jedisct1/rust-siphash
 skrifa 0.49.0                       MIT OR Apache-2.0  https://github.com/googlefonts/fontations
 smallvec 1.16.6                     MIT OR Apache-2.0  https://github.com/smallvec/smallvec

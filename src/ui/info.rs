@@ -21,12 +21,13 @@ pub fn draw(ui: &mut Ui, app: &mut App) {
     };
     let p = app.info.probe.clone();
     let v = p.iter().flat_map(|p| &p.tracks).find(|t| t.kind == "Video");
-    let audio: Vec<_> = p.iter().flat_map(|p| &p.tracks).filter(|t| t.kind == "Audio").collect();
+    let drawn = if app.recording() { app.track_info() } else { vec![] };
+    let audio: Vec<_> = p.iter().flat_map(|p| &p.tracks).filter(|t| t.kind == "Audio").chain(&drawn).collect();
     let m = app.media.clone();
     let m = m.as_ref();
     let tiles = li::tiles(&li::Tiles {
         // an audio file's still isn't a video
-        height: v.and_then(|v| v.height).unwrap_or_else(|| m.filter(|m| m.video).map_or(0, |m| u64::from(m.size.1))),
+        height: v.and_then(|v| v.height).unwrap_or_else(|| m.filter(|m| m.video && !app.recording()).map_or(0, |m| u64::from(m.size.1))),
         fps: v.and_then(|v| v.fps).or(m.map(|m| m.fps)).unwrap_or(0.0),
         codec: v.map(|v| v.codec.as_str()),
         dur: m.map(|m| m.duration).or(p.as_ref().and_then(|p| p.duration)).unwrap_or(0.0),
@@ -90,6 +91,9 @@ pub fn draw(ui: &mut Ui, app: &mut App) {
             ui.scope_builder(at, |ui| ui.add(label.wrap().selectable(true)));
             y += fh + 12.0;
             fill(&p, rect(x, y, iw, 1.0), 0.0, rgba(0xffffff1a));
+            if app.recording() {
+                return;
+            }
             // only an exact count from the file's own frame list is shown
             let s = match (&app.info.times, app.info.counting) {
                 (Some(t), _) => li::counter(lfr::frame_at(t, app.shown_t() - m.map_or(0.0, |m| m.first)), t.len()),

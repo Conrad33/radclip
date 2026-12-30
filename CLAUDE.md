@@ -32,6 +32,7 @@ Each module starts with a `//!` comment saying what it does.
 | `logic/` | rules with no window or files; unit tested |
 | `clip.rs`, `encoders.rs`, `thumbs.rs` | ffmpeg.exe work |
 | `subs.rs` | subtitle files beside the video; the ones inside come from `engine.rs`, read by `logic/subs.rs` |
+| `e4d/` | recordings from RuneLite's 3D Recorder: reading them, the game's files they need, drawing them, frames for clips (below) |
 | `probe.rs`, `frames.rs` | file details and frame times, read with FFmpeg's libraries |
 | `overlays.rs` | keeps other programs' overlays (NVIDIA, Steam, Discord…) out of the app |
 | `recover.rs`, `report.rs` | restart after a crash or hang, crash reports |
@@ -52,6 +53,62 @@ icons, `soft.rs` the interface drawn on the CPU before there's a graphics device
 - Windows' hit testing needs the title bar's parts: `title.rs` returns them as `Chrome`.
 - `window.rs` decides whether a key is for egui (typing, a menu, Tab and Enter on a focused control)
   or a shortcut in `logic/keys.rs`.
+
+### Recordings (`src/e4d/`)
+
+An `.e4d` file has no video: it says what was where in the game, and is drawn with the game's models.
+`read.rs` and `rows.rs` read the file into a `Recording`; `scene.rs` says what's in view at a moment and
+`draw.rs` draws it; `play.rs` is what the engine and clips use. `engine.rs` takes its frames in place of
+decoded ones.
+
+- What the game does is what counts, not what the plugin's own viewer does. `camera.rs` has the game's
+  speeds, limits and distances, by its 20 ms cycles; turning starts from exactly where the recorded camera was.
+  The free camera is the game's Oculus orb as RuneLite's Detached Camera plugin sets it: `View::loose` is the
+  point it turns around instead of the player, moved by `Roam`.
+- What's drawn is all the game had loaded and `PAST` tiles around it, the most RuneLite can show, wherever the
+  camera is. `beyond.rs` makes the ground there from the game's own maps, a little in each frame
+  (`Stage::late`), and the first picture doesn't wait for it; a clip does. Only where the maps are of the
+  recording's build (`Map::fits`), not in instances. What was recorded always counts over the maps.
+- A model as it stands in one frame of an animation is kept for a while (`Stage::meshes`), up to `KEEP`
+  corners. That is most of the memory a recording takes.
+- The game's files come through `cache.rs`, on its own thread, from archive.openrs2.org (`online.rs`), with
+  Windows' own HTTP client (`web.rs`: one session while a recording is open, HTTPS only, nothing about the user),
+  without asking, but only while a recording is open: never at startup or for other videos. RuneLite's own
+  copy is never read. `choose` picks the archive's copy for the recording's build and time, and `look_again`
+  says when to ask for a newer list. Downloads are checked against the checksums in the game's own tables,
+  and kept in `%LOCALAPPDATA%\RadPlayer\game`.
+- All of these files are untrusted: keep the limits on sizes and counts, and return `Bad` for what's wrong.
+- Drawing never waits long for a file: what isn't here is left out and drawn once it is. A clip waits for
+  everything, or fails and says why.
+- Nothing the recording needs is downloaded while it plays: `needs.rs` lists all of it from the `Recording`, and
+  `Player::prepared` gives no frame until it's here or can't be had. What's drawn in a new way has to be listed
+  there too: `drawing_a_recording_asks_for_nothing_it_wasnt_found_to_need` compares the two, and
+  `real_recordings_ask_for_nothing_more` does for real recordings. Only the world past what was recorded can come
+  later. `Ready` notes that a recording had everything, and it isn't gone through again for a week.
+- A scene is only shown whole: `Player::draw` gives no frame until everything in it that was recorded is here. Meanwhile the
+  last picture stays, then it's black with a bar (`Player::wait`), and the clock is held. What's needed now
+  is fetched before what's asked for ahead of time (`Cache::ahead`). Only with the camera away from the
+  player is it shown without what's still missing, and drawn again as that comes.
+- Playing draws a frame every 1/60 s, but the game moves in cycles of about 20 ms, recorded at uneven times. A step
+  goes to the exact time of one (`Recording::stops`) and shows what playing does then; a seek is exact too.
+- The game paints tile by tile, farthest first: what's under a bridge, the ground, walls at the back with what
+  hangs on them, what's on the ground (kind 22), dropped items, then scenery, people, effects and projectiles
+  by distance, items on tables, and walls at the front. A floor comes after everything on the floors below. We draw by
+  depth, as RuneLite's GPU plugin does, with `Vertex::lift` for faces in the same place. What's on or under the ground
+  is marked (`Placed::low`), and people and what passes count as `UNDER` higher over that, so it doesn't
+  hide them. A new kind of thing needs its place in this, and a pair in `whats_passing_goes_over_…`.
+- `screen.rs` lays out the game's interface from what was recorded of it, `layout.rs` keeps it at the
+  edges of a picture of another shape, by the game's own files, and `minimap.rs` draws the minimap. What
+  wasn't recorded is left out, never made up. `icons.rs` draws items, `flat.rs` has sprites and text.
+- The planes above the player are all drawn or none (`Stage::covered`), as the game does with its roofs
+  shown. Which tiles have a roof comes from the game's maps, so where there's no map they're left out.
+- `ffmpeg.exe` has no raw video input, so `film.rs` sends a clip's frames as uncompressed H.264 blocks.
+- Never commit recordings, the game's files, or pictures made from them. Tests make their own small
+  recordings and never use this PC's files or the network. To try real ones, set `RADCLIP_E4D` to
+  recordings (`;` between them) and run `cargo test -- --ignored e4d::`; those download from the
+  archive.
+- Files for other recordings (`App::run_ahead`, `e4d::fetch`) are only downloaded while a recording is open,
+  and once the open one has what it needs.
 
 ## Rules
 

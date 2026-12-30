@@ -487,6 +487,8 @@ pub fn export_opts(path: &str, (s, e): (f64, f64), src: &Source, p: &Plan) -> Cl
         src_height: src.h,
         max_video_kbps: p.cap,
         audio_kbps: p.audio_kbps,
+        sounds: vec![],
+        shot: None,
     }
 }
 

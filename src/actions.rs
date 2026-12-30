@@ -6,7 +6,9 @@ use crate::clip::Format;
 use crate::logic::keys::Action;
 use crate::logic::{audio as la, clip as lc, format as lf, player as lp, playlist as pl, range as lr, subs as ls};
 use crate::picture::load_image;
-use crate::{recover, report, shell, thumbs};
+use crate::{e4d, recover, report, shell, thumbs};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 impl App {
@@ -254,11 +256,20 @@ impl App {
     // ---------- pictures made in the background ----------
 
     pub fn load_sheet(&mut self) {
+        let supply = self.engine.supply();
+        if self.recording() && (supply.loading || supply.ahead) {
+            // once what it needs is here
+            self.sheet_at = Some(Instant::now() + Duration::from_secs(1));
+            return;
+        }
         // an audio file's still is the same all the way through
         let (Some(f), Some(m)) = (self.cur(), self.media.as_ref().filter(|m| m.video)) else { return };
         let (p, d, (w, h)) = (f.path.clone(), m.duration, m.size);
+        let open = self.sheet_for.clone();
         self.spawn(move || {
-            let sheet = thumbs::timeline(&p, d, w, h).ok().and_then(|t| load_image(&t.sheet).ok().map(|i| (t, i)));
+            let sheet = thumbs::timeline(&p, d, w, h, &|| open.load(Ordering::Relaxed))
+                .ok()
+                .and_then(|t| load_image(&t.sheet).ok().map(|i| (t, i)));
             Msg::Sheet(p, sheet)
         });
     }
@@ -275,22 +286,79 @@ impl App {
             let t = &self.list.thumbs;
             let no_picture =
                 |p: &&String| t.get(*p).is_none_or(|x| !x.loading && !x.bad && x.img.is_none() && (!x.known || x.path.is_some()));
-            let picked = self.list.visible.iter().find(no_picture).cloned().map(|p| (p, true)).or_else(|| {
-                let near = pl::nearest_first(self.list.idx.unwrap_or(0), self.list.files.len().min(4000));
-                near.filter_map(|i| self.list.files.get(i))
-                    .find(|f| t.get(&f.path).is_none_or(|x| !x.known && !x.loading))
-                    .map(|f| (f.path.clone(), false))
-            });
+            // one from before the game's files came is made again with them
+            let game = self.may_get();
+            let lacking = |p: &&String| game && t.get(*p).is_some_and(|x| x.lacks && !x.loading && x.tries < 3);
+            // a recording is read whole for its picture, so one at a time
+            let busy = t.iter().any(|(p, x)| x.loading && e4d::is_recording(p));
+            let picked = self
+                .list
+                .visible
+                .iter()
+                .filter(|p| !(busy && e4d::is_recording(p)))
+                .find(|p| no_picture(p) || lacking(p))
+                .cloned()
+                .map(|p| (p, true))
+                .or_else(|| {
+                    let near = pl::nearest_first(self.list.idx.unwrap_or(0), self.list.files.len().min(4000));
+                    near.filter_map(|i| self.list.files.get(i))
+                        .filter(|f| !(busy && e4d::is_recording(&f.path)))
+                        .find(|f| t.get(&f.path).is_none_or(|x| !x.known && !x.loading))
+                        .map(|f| (f.path.clone(), false))
+                });
             let Some((p, picture)) = picked else { return };
             let x = self.list.thumbs.entry(p.clone()).or_default();
-            (x.loading, x.wanted) = (true, picture);
+            let download = picture && game && e4d::is_recording(&p);
+            (x.loading, x.wanted, x.bad) = (true, picture, false);
+            x.tries += u8::from(download);
             self.list.thumb_jobs += 1;
             self.spawn(move || {
-                let t = thumbs::list_thumb(&p).unwrap_or(thumbs::ListThumb { thumb: None, dur: None });
+                let t = thumbs::list_thumb(&p, download).unwrap_or(thumbs::ListThumb { thumb: None, dur: None, lacks: false });
                 let px = t.thumb.as_deref().filter(|_| picture).and_then(|j| load_image(j).ok());
                 Msg::Thumb(p, t, px)
             });
         }
+    }
+
+    /// Whether the game's files for other recordings can be downloaded now: only while one is open that
+    /// has all it needs itself.
+    fn may_get(&self) -> bool {
+        let s = self.engine.supply();
+        let idle = self.ready() && self.starting.is_none() && !self.clip.busy && !s.loading && !s.ahead && !s.failed;
+        self.recording() && idle && self.list.rest.is_none_or(|t| t <= Instant::now())
+    }
+
+    /// The recording to get the game's files for: the next one, the one before, then others on screen.
+    pub fn get_next(&self) -> Option<String> {
+        let near = |by: isize| self.list.files.get(self.list.idx?.checked_add_signed(by)?).map(|f| &f.path);
+        let open = self.cur().map(|f| &f.path);
+        let mut all = [near(1), near(-1)].into_iter().flatten().chain(&self.list.visible);
+        all.find(|p| Some(*p) != open && e4d::is_recording(p) && !self.list.got.contains(*p)).cloned()
+    }
+
+    /// Downloads what other recordings near the open one need, one at a time, so they start at once.
+    pub fn run_ahead(&mut self) {
+        let may = self.may_get();
+        if self.list.rest.is_some_and(|t| t <= Instant::now()) {
+            self.list.rest = None;
+        }
+        if let Some((_, go)) = &self.list.getting {
+            if !may {
+                go.store(false, Ordering::Relaxed);
+            }
+            return;
+        }
+        // pictures first
+        if !may || self.list.thumbs.iter().any(|(p, x)| x.loading && e4d::is_recording(p)) {
+            return;
+        }
+        let Some(p) = self.get_next() else { return };
+        let go = Arc::new(AtomicBool::new(true));
+        self.list.getting = Some((p.clone(), go.clone()));
+        self.spawn(move || {
+            let r = e4d::fetch(&p, &|| go.load(Ordering::Relaxed));
+            Msg::Fetched(p, r)
+        });
     }
 
     /// Lets go of list pictures that haven't been on screen for a while.

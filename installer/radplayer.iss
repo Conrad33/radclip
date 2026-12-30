@@ -120,6 +120,7 @@ Root: HKCU; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueN
 #emit Assoc("vob", PROGID)
 #emit Assoc("wmv", PROGID)
 #emit Assoc("asf", PROGID)
+#emit Assoc("e4d", PROGID)
 #emit Assoc("mp3", AUDIO_PROGID)
 #emit Assoc("m4a", AUDIO_PROGID)
 #emit Assoc("aac", AUDIO_PROGID)

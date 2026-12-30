@@ -460,7 +460,7 @@ fn finished(ui: &mut Ui, app: &mut App, x: f32, mut y: f32, iw: f32, over: f64) 
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     tip(&grab, ("Click and drag to copy", ""));
-    if grab.drag_started() {
+    if grab.drag_started_by(egui::PointerButton::Primary) {
         app.drag_clip();
     }
     let (Some(last), Some((h, f, _, len, _))) = (app.clip.last.clone(), app.clip.meta) else { return };

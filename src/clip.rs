@@ -3,6 +3,7 @@
 //!
 //! The ffmpeg arguments are built by the plain functions at the bottom, which the tests check.
 
+use crate::e4d::{self, Filmed, Shot};
 use crate::{encoders, process};
 use serde::Serialize;
 use std::fmt::Write as _;
@@ -77,9 +78,17 @@ pub struct ClipOpts {
     pub max_video_kbps: Option<f64>,
     /// AAC bitrate for the (mixed) audio: 128, or 96 when the size limit is tight.
     pub audio_kbps: f64,
+    /// For a recording: its chosen tracks as files, written when the export starts.
+    pub sounds: Vec<String>,
+    /// For a recording of a game: how it's looked at. Its frames are drawn at the clip's size and rate.
+    pub shot: Option<Shot>,
 }
 
 impl ClipOpts {
+    /// Frames a second drawn from a recording.
+    fn drawn_fps(&self) -> f64 {
+        self.fps.unwrap_or(e4d::FPS)
+    }
     fn out_height(&self) -> u32 {
         self.height.unwrap_or(self.src_height)
     }
@@ -100,12 +109,24 @@ struct Pass<'a> {
     span: (f64, f64),
     /// working folder, where two-pass encoders keep their stats file
     cwd: Option<&'a Path>,
+    /// a recording's frames, for ffmpeg to read
+    film: Option<Reel<'a>>,
+}
+
+/// Which frames of a recording a run of ffmpeg reads.
+#[derive(Clone, Copy)]
+struct Reel<'a> {
+    film: &'a Mutex<Filmed>,
+    size: (u32, u32),
+    fps: f64,
+    start: f64,
+    n: usize,
 }
 
 impl Pass<'_> {
     /// A single pass that fills the whole bar.
     fn whole(dur: f64) -> Self {
-        Pass { dur, gif: false, span: (0.0, 1.0), cwd: None }
+        Pass { dur, gif: false, span: (0.0, 1.0), cwd: None, film: None }
     }
 }
 
@@ -167,7 +188,7 @@ impl ClipState {
     /// palette and only then writes frames, so per-frame log lines from a `showinfo` branch report that
     /// first phase (0-60%) and the output time reports the writing phase (60-100%).
     fn run(&self, app: &OnProgress, mut args: Vec<String>, pass: &Pass) -> Result<(), String> {
-        let Pass { dur, gif, span, cwd } = *pass;
+        let Pass { dur, gif, span, cwd, film } = *pass;
         if self.cancelled.load(Ordering::SeqCst) {
             return Err("cancelled".into());
         }
@@ -189,19 +210,21 @@ impl ClipState {
         }
         let mut child = cmd
             .args(&args)
-            .stdin(Stdio::null())
+            .stdin(if film.is_some() { Stdio::piped() } else { Stdio::null() })
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
             .map_err(|e| format!("Couldn't start ffmpeg: {e}"))?;
         process::track(&child);
+        let stdin = child.stdin.take();
         let stdout = child.stdout.take();
         let stderr = child.stderr.take();
         *self.lock_child() = Some(child);
 
         let report = &report;
         // stderr on its own thread, so neither pipe fills up and stalls ffmpeg
-        let (status, errtext) = std::thread::scope(|sc| {
+        let (status, errtext, drawn) = std::thread::scope(|sc| {
+            let drawer = film.zip(stdin).map(|(r, to)| sc.spawn(move || self.draw(r, to)));
             let err_reader = sc.spawn(move || {
                 let mut s = String::new();
                 for line in stderr.into_iter().flat_map(|e| BufReader::new(e).lines().map_while(Result::ok)) {
@@ -235,15 +258,43 @@ impl ClipState {
                 *guard = None;
                 r
             };
-            (status, err_reader.join().unwrap_or_default())
+            let drawn = drawer.map_or(Ok(()), |d| d.join().unwrap_or_else(|_| Err("The recording couldn't be drawn".into())));
+            (status, err_reader.join().unwrap_or_default(), drawn)
         });
         if self.cancelled.load(Ordering::SeqCst) {
             return Err("cancelled".into());
         }
+        drawn?;
         match status {
             Some(Ok(s)) if s.success() => Ok(()),
             _ => Err(error_tail(&errtext)),
         }
+    }
+
+    /// Draws a recording's frames into ffmpeg. Stops it if one can't be drawn, so the clip isn't short.
+    fn draw(&self, r: Reel, to: std::process::ChildStdin) -> Result<(), String> {
+        let mut film = r.film.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let go_on = || !self.cancelled.load(Ordering::SeqCst);
+        let done = film.send(to, r.size, r.fps, r.n, |i| r.start + i as f64 / r.fps, &go_on);
+        if done.is_err()
+            && let Some(c) = self.lock_child().as_mut()
+        {
+            let _ = c.kill();
+        }
+        done
+    }
+
+    /// Opens a recording for a clip, and writes the sound it's to have.
+    fn film(&self, shot: Shot, o: &mut ClipOpts, dur: f64, work: &Path) -> Result<Filmed, String> {
+        let go_on = || !self.cancelled.load(Ordering::SeqCst);
+        let mut film = Filmed::new(&o.path, shot, go_on)?;
+        for i in &o.audio {
+            let file = work.join(format!("sound{i}.wav"));
+            let sound = e4d::wav(&film.sound(*i, o.start, dur, &go_on)?);
+            std::fs::write(&file, sound).map_err(|e| format!("Couldn't write the clip's sound: {e}"))?;
+            o.sounds.push(file.to_string_lossy().into_owned());
+        }
+        Ok(film)
     }
 
     fn next_try(&self, may_retry: bool) {
@@ -261,7 +312,7 @@ impl ClipState {
         }
     }
 
-    pub fn export(&self, app: &OnProgress, o: ClipOpts) -> Result<ClipDone, String> {
+    pub fn export(&self, app: &OnProgress, mut o: ClipOpts) -> Result<ClipDone, String> {
         self.cancelled.store(false, Ordering::SeqCst);
         let dur = o.end - o.start;
         if dur <= 0.05 {
@@ -276,11 +327,18 @@ impl ClipState {
         *self.bar.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Bar::default();
         let ext = if o.format == Format::Gif { "gif" } else { "mp4" };
         let part = work.join(format!("clip.{ext}"));
+        let film = match o.shot.map(|shot| self.film(shot, &mut o, dur, &work)).transpose() {
+            Ok(f) => f.map(Mutex::new),
+            Err(e) => {
+                let _ = std::fs::remove_dir_all(&work);
+                return Err(e);
+            }
+        };
 
         let result = if o.format == Format::Gif {
-            self.export_gif(app, &o, dur, target, &part)
+            self.export_gif(app, &o, dur, target, &part, film.as_ref())
         } else {
-            self.export_video(app, &o, dur, target, &part, &work)
+            self.export_video(app, &o, dur, target, &part, &work, film.as_ref())
         };
         let done = result.and_then(|()| publish(&part, &clip_dir(), Path::new(&o.path), ext));
         let _ = std::fs::remove_dir_all(&work);
@@ -293,7 +351,18 @@ impl ClipState {
     /// first pass measures the clip, so the second spends bits where they're needed and lands on the size),
     /// and on a graphics card a peak cap equal to the average. A smaller retry stays only as a safety net.
     /// With no limit, it encodes at about the recording's own bitrate (`max_video_kbps`).
-    fn export_video(&self, app: &OnProgress, o: &ClipOpts, dur: f64, target: u64, part: &Path, dir: &Path) -> Result<(), String> {
+    #[expect(clippy::too_many_arguments)]
+    fn export_video(
+        &self,
+        app: &OnProgress,
+        o: &ClipOpts,
+        dur: f64,
+        target: u64,
+        part: &Path,
+        dir: &Path,
+        film: Option<&Mutex<Filmed>>,
+    ) -> Result<(), String> {
+        let whole = Pass { film: film.map(|f| reel(o, dur, f, o.out_height(), o.drawn_fps())), ..Pass::whole(dur) };
         let hw = encoders::detect().hw(o.format).map(str::to_owned);
         let limited = target > 0;
         let mut kbps = start_video_kbps(o, dur, target);
@@ -302,15 +371,15 @@ impl ClipState {
             let b = kbps.round() as u64;
             if let Some(name) = hw.as_deref() {
                 let a = [input_args(o, dur, true), hw_encoder_args(name, b, limited), output_args(o, part)].concat();
-                self.run(app, a, &Pass::whole(dur))?;
+                self.run(app, a, &whole)?;
             } else if limited && matches!(o.format, Format::H264 | Format::Hevc) {
                 let p1 = [input_args(o, dur, false), two_pass_args(o.format, b, 1), sv(&["-f", "null", NULL_DEVICE])].concat();
-                self.run(app, p1, &Pass { span: (0.0, 0.35), cwd: Some(dir), ..Pass::whole(dur) })?;
+                self.run(app, p1, &Pass { span: (0.0, 0.35), cwd: Some(dir), ..whole })?;
                 let p2 = [input_args(o, dur, true), two_pass_args(o.format, b, 2), output_args(o, part)].concat();
-                self.run(app, p2, &Pass { span: (0.35, 1.0), cwd: Some(dir), ..Pass::whole(dur) })?;
+                self.run(app, p2, &Pass { span: (0.35, 1.0), cwd: Some(dir), ..whole })?;
             } else {
                 let a = [input_args(o, dur, true), cpu_encoder_args(o.format, b), output_args(o, part)].concat();
-                self.run(app, a, &Pass::whole(dur))?;
+                self.run(app, a, &whole)?;
             }
             let size = std::fs::metadata(part).map_or(0, |m| m.len());
             // over the limit after the last try: keep it (the app shows how much over)
@@ -324,13 +393,22 @@ impl ClipState {
 
     /// A GIF at `height` and `fps`. With a max size, a GIF that came out over is made again smaller, at
     /// the same frame rate.
-    fn export_gif(&self, app: &OnProgress, o: &ClipOpts, dur: f64, target: u64, part: &Path) -> Result<(), String> {
+    fn export_gif(
+        &self,
+        app: &OnProgress,
+        o: &ClipOpts,
+        dur: f64,
+        target: u64,
+        part: &Path,
+        film: Option<&Mutex<Filmed>>,
+    ) -> Result<(), String> {
         // a GIF's options always have both (`export_opts`)
         let (Some(h), Some(fps)) = (o.height, o.fps) else { return Err("No size or frame rate for the GIF".into()) };
         let (mut h, fps) = (h.max(64), fps.max(4.0));
         for attempt in 1..=6 {
             self.next_try(target > 0 && attempt < 6);
-            self.run(app, gif_args(o, dur, h, fps, part), &Pass { gif: true, ..Pass::whole(dur) })?;
+            let film = film.map(|f| reel(o, dur, f, h, fps));
+            self.run(app, gif_args(o, dur, h, fps, part), &Pass { gif: true, film, ..Pass::whole(dur) })?;
             let size = std::fs::metadata(part).map_or(0, |m| m.len());
             if target == 0 || size <= target {
                 return Ok(());
@@ -343,6 +421,17 @@ impl ClipState {
         // still over at the smallest size: keep the last one (the app shows how much over)
         Ok(())
     }
+}
+
+/// The frames of a recording for a clip `h` high.
+fn reel<'a>(o: &ClipOpts, dur: f64, film: &'a Mutex<Filmed>, h: u32, fps: f64) -> Reel<'a> {
+    Reel { film, size: drawn_size(h), fps, start: o.start, n: (dur * fps).round().max(1.0) as usize }
+}
+
+/// The size a recording is drawn at for a clip `h` high: as wide as a video would be, with even sides.
+fn drawn_size(h: u32) -> (u32, u32) {
+    let h = h.max(2) / 2 * 2;
+    ((h * e4d::SIZE.0 / e4d::SIZE.1).div_ceil(2) * 2, h)
 }
 
 // ---------- ffmpeg output ----------
@@ -415,21 +504,34 @@ fn retry_kbps(kbps: f64, target: u64, size: u64) -> f64 {
 /// Quiet output with progress on stdout, then the clip's range of the input.
 fn base_args(o: &ClipOpts, dur: f64) -> Vec<String> {
     let mut a = sv(&["-hide_banner", "-nostdin", "-y", "-loglevel", "error", "-progress", "pipe:1", "-stats_period", "0.25", "-nostats"]);
+    if o.shot.is_some() {
+        // only the clip's frames are drawn, and they come through the pipe
+        a.extend(film_input(o.drawn_fps()));
+        a.extend(o.sounds.iter().flat_map(|s| ["-i".into(), s.clone()]));
+        return a;
+    }
     // -t before -i limits reading, so nothing past the clip is decoded (the GIF palette pass would otherwise read to the end of the file)
     a.extend(["-ss".into(), fmt_t(o.start), "-t".into(), fmt_t(dur), "-i".into(), o.path.clone()]);
     a
+}
+
+/// Frames of a recording as they're drawn.
+fn film_input(fps: f64) -> Vec<String> {
+    sv(&["-f", "flv", "-r", &fps.to_string(), "-i", "pipe:0"])
 }
 
 /// Everything before the video encoder: input, stream selection, the audio mix and video filters.
 fn input_args(o: &ClipOpts, dur: f64, with_audio: bool) -> Vec<String> {
     let mut a = base_args(o, dur);
     a.extend(sv(&["-map", "0:v:0"]));
+    // a recording's tracks are inputs of their own
+    let track = |k: usize, i: u32| if o.shot.is_some() { format!("{}:a:0", k + 1) } else { format!("0:a:{i}") };
     match (with_audio, o.audio.as_slice()) {
         (false, _) | (_, []) => a.push("-an".into()),
-        (true, [one]) => a.extend(["-map".into(), format!("0:a:{one}")]),
+        (true, [one]) => a.extend(["-map".into(), track(0, *one)]),
         (true, many) => {
-            let ins = many.iter().fold(String::new(), |mut s, i| {
-                let _ = write!(s, "[0:a:{i}]");
+            let ins = many.iter().enumerate().fold(String::new(), |mut s, (k, i)| {
+                let _ = write!(s, "[{}]", track(k, *i));
                 s
             });
             a.extend([
@@ -578,9 +680,31 @@ fn probe_args(path: &str, spans: &[(f64, f64)], h: u32, out: &Path) -> Vec<Strin
     a
 }
 
+/// The test GIF of a recording: its pieces are drawn as one video.
+fn drawn_probe(path: &str, shot: Shot, spans: &[(f64, f64)], h: u32, out: &Path) -> Result<std::process::Output, String> {
+    let mut film = Filmed::new(path, shot, || true)?;
+    let mut a = sv(&["-hide_banner", "-nostdin", "-y", "-loglevel", "error"]);
+    a.extend(film_input(PROBE_FPS));
+    a.extend(sv(&["-filter_complex", &format!("[0:v:0]split=2[a][b];{PALETTE}"), "-map", "[out]", "-an", "-f", "gif"]));
+    a.push(out.to_string_lossy().into_owned());
+    let mut c = process::ffmpeg_background();
+    let c = c.args(a).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped());
+    let mut child = c.spawn().map_err(|e| format!("ffmpeg didn't start: {e}"))?;
+    process::track(&child);
+    let each = |d: f64| (d * PROBE_FPS).round() as usize;
+    let times: Vec<f64> = spans.iter().flat_map(|(t, d)| (0..each(*d)).map(move |i| t + i as f64 / PROBE_FPS)).collect();
+    let to = child.stdin.take().ok_or("no pipe")?;
+    let sent = film.send(to, drawn_size(h), PROBE_FPS, times.len(), |i| times[i], &|| true);
+    if sent.is_err() {
+        let _ = child.kill();
+    }
+    let done = child.wait_with_output().map_err(|e| e.to_string());
+    sent.and(done)
+}
+
 /// Makes the test GIF of a range of a video `w`×`h`, and returns its bytes per pixel per frame, which
 /// Auto uses to work out what fits.
-pub fn gif_probe(path: &str, range: (f64, f64), (w, h): (u32, u32)) -> Result<f64, String> {
+pub fn gif_probe(path: &str, range: (f64, f64), (w, h): (u32, u32), shot: Option<Shot>) -> Result<f64, String> {
     static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let ph = PROBE_H.min(h).max(2) / 2 * 2;
     let spans = probe_spans(range);
@@ -588,10 +712,17 @@ pub fn gif_probe(path: &str, range: (f64, f64), (w, h): (u32, u32)) -> Result<f6
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let out = dir.join(format!("test-{}-{n}.gif", std::process::id()));
-    let r = process::ffmpeg_background().args(probe_args(path, &spans, ph, &out)).stdin(Stdio::null()).output();
+    let r = match shot {
+        Some(shot) => drawn_probe(path, shot, &spans, ph, &out),
+        None => process::ffmpeg_background()
+            .args(probe_args(path, &spans, ph, &out))
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|e| format!("ffmpeg didn't start: {e}")),
+    };
     let size = std::fs::metadata(&out).map_or(0, |m| m.len());
     let _ = std::fs::remove_file(&out);
-    let r = r.map_err(|e| format!("ffmpeg didn't start: {e}"))?;
+    let r = r?;
     if !r.status.success() || size == 0 {
         return Err(error_tail(&String::from_utf8_lossy(&r.stderr)));
     }
@@ -624,6 +755,8 @@ mod tests {
             src_height: 1080,
             max_video_kbps: None,
             audio_kbps: 128.0,
+            sounds: vec![],
+            shot: None,
         }
     }
 
@@ -679,6 +812,18 @@ mod tests {
     fn input_args_map_one_audio_track() {
         let a = joined(&input_args(&ClipOpts { audio: vec![2], ..opts() }, 20.0, true));
         assert!(a.contains("-map 0:v:0 -map 0:a:2 -vf format=yuv420p"), "{a}");
+    }
+
+    #[test]
+    fn a_recordings_sound_comes_from_files() {
+        let shot = Some(Shot { camera: e4d::Camera::default(), recorded: false, loose: None, show: e4d::View::default().show });
+        let o = |audio: Vec<u32>| {
+            let sounds = audio.iter().map(|i| format!("sound{i}.wav")).collect();
+            joined(&input_args(&ClipOpts { audio, sounds, shot, ..opts() }, 20.0, true))
+        };
+        assert!(o(vec![1]).contains("-i pipe:0 -i sound1.wav -map 0:v:0 -map 1:a:0"));
+        assert!(o(vec![0, 1]).contains("[1:a:0][2:a:0]amix=inputs=2"));
+        assert!(o(vec![]).contains("-an"));
     }
 
     #[test]
@@ -879,6 +1024,8 @@ mod exports {
             src_height: 360,
             max_video_kbps: Some(400.0),
             audio_kbps: 96.0,
+            sounds: vec![],
+            shot: None,
         };
         let last = Arc::new(Mutex::new(0.0f64));
         let seen = last.clone();
@@ -951,7 +1098,7 @@ mod exports {
     #[ignore = "runs ffmpeg.exe"]
     fn ffmpeg_makes_the_test_gif() {
         for range in [(0.2, 4.0), (0.5, 1.5)] {
-            let bpp = gif_probe(&media("alpha.mp4"), range, (640, 360)).expect("the test GIF");
+            let bpp = gif_probe(&media("alpha.mp4"), range, (640, 360), None).expect("the test GIF");
             assert!(bpp > 0.0 && bpp < 3.0, "{bpp} bytes per pixel per frame");
         }
     }

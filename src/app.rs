@@ -13,8 +13,9 @@ use crate::report::Consent;
 use crate::settings::Settings;
 use crate::thumbs::{CacheInfo, Thumbs};
 use crate::update::UpdateInfo;
-use crate::{clip, folder, frames, probe, recover, report, shell, subs, thumbs, update};
+use crate::{clip, e4d, folder, frames, probe, recover, report, shell, subs, thumbs, update};
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
@@ -146,6 +147,10 @@ pub struct Thumb {
     pub known: bool,
     pub wanted: bool,
     pub bad: bool,
+    /// some of the game's files weren't here for a recording's picture, and how often it was tried with
+    /// downloading them
+    pub lacks: bool,
+    pub tries: u8,
 }
 
 /// Pictures that arrived and need putting on the graphics card.
@@ -175,6 +180,8 @@ pub enum Msg {
     /// a font for the subtitles
     SubFont(&'static str, Option<&'static [u8]>),
     Thumb(String, thumbs::ListThumb, Option<Pixels>),
+    /// a recording's files were downloaded ahead of time
+    Fetched(String, Result<(), String>),
     /// the timeline previews, or None if they couldn't be made
     Sheet(String, Option<(Thumbs, Pixels)>),
     Encoders(Box<Encoders>),
@@ -236,6 +243,12 @@ pub struct List {
     pub visible: Vec<String>,
     pub thumb_jobs: usize,
     pub thumb_tick: u64,
+    /// recordings that have all of the game's files they need, or can't be read
+    pub got: HashSet<String>,
+    /// the recording whose files are being downloaded ahead of time, until this is false
+    pub getting: Option<(String, Arc<AtomicBool>)>,
+    /// nothing is downloaded ahead of time until then, after that failed
+    pub rest: Option<Instant>,
     pub search_on: bool,
     pub search: String,
     /// the search box takes the keyboard at the next drawing
@@ -332,6 +345,10 @@ pub struct App {
     pub error: bool,
     /// nothing has been shown yet, since this moment
     pub starting: Option<Instant>,
+    /// the middle mouse button turning a recording's camera
+    pub turn: e4d::Turn,
+    /// the keys moving what it looks at
+    pub roam: e4d::Roam,
     /// the playback options kept between runs
     pub prefs: Prefs,
     pub a_sel: Option<Vec<usize>>,
@@ -340,7 +357,9 @@ pub struct App {
     /// the Video info panel's facts
     pub info: Info,
     pub sheet: Option<Sheet>,
-    sheet_at: Option<Instant>,
+    pub sheet_at: Option<Instant>,
+    /// false once the file it was made for isn't open any more
+    pub sheet_for: Arc<AtomicBool>,
     noted: Instant,
 
     // the window
@@ -362,6 +381,8 @@ pub struct App {
 }
 
 const NEVER: Duration = Duration::from_hours(1);
+/// How long not to download anything ahead of time after that failed.
+const REST: Duration = Duration::from_mins(5);
 
 impl App {
     pub fn new(engine: Engine, wake: Arc<dyn Fn() + Send + Sync>) -> App {
@@ -409,6 +430,7 @@ impl App {
             info: Info::default(),
             sheet: None,
             sheet_at: None,
+            sheet_for: Arc::default(),
             noted: now,
             open: Open::None,
             page: Page::Main,
@@ -420,6 +442,8 @@ impl App {
             upd_at: None,
             build: BuildInfo::current(),
             consent: Consent::Ask,
+            turn: e4d::Turn::default(),
+            roam: e4d::Roam::default(),
             win: Win {
                 menu: false,
                 snack: None,
@@ -439,6 +463,12 @@ impl App {
         };
         a.engine.audio().set_rate(a.prefs.rate);
         a.apply_volume();
+        let show = e4d::Show {
+            screen: a.set.get("gameInterface", true),
+            clicks: a.set.get("gameClicks", true),
+            roofs: a.set.get("gameRoofs", true),
+        };
+        a.engine.look(|v| v.show = show);
         let found: Option<UpdateInfo> = a.set.get("updFound", None);
         a.about.upd = found.filter(|u| lf::ver_newer(&u.version, a.build.version));
         let due = now_ms() - a.set.get("updChecked", 0.0) > 20.0 * 3600e3;
@@ -494,7 +524,11 @@ impl App {
     }
 
     pub fn say(&mut self, s: impl Into<String>) {
-        self.win.osd = Some((s.into(), Instant::now() + Duration::from_millis(700)));
+        self.say_for(s, Duration::from_millis(700));
+    }
+
+    fn say_for(&mut self, s: impl Into<String>, long: Duration) {
+        self.win.osd = Some((s.into(), Instant::now() + long));
         self.dirty = true;
     }
 
@@ -621,8 +655,75 @@ impl App {
         self.spawn(move || Msg::Target(p.parent().ok_or_else(String::new).and_then(|d| read_folder(d, Some(&p))), Opened::Again));
     }
 
+    /// Whether what's open is a recording of a game, which is drawn here and can be looked around in.
+    pub fn recording(&self) -> bool {
+        self.cur().is_some_and(|f| e4d::is_recording(&f.path))
+    }
+
+    /// Whether the open recording is seen from a camera that can be moved, instead of the game's own:
+    /// `None` if there's nothing to go back to from it.
+    pub fn free_camera(&self) -> Option<bool> {
+        let v = self.engine.view();
+        self.recording().then(|| self.engine.orbit().map(|_| !v.recorded).or(v.loose.map(|_| true))).flatten()
+    }
+
+    /// Whether the open recording's camera has left the player.
+    pub fn away(&self) -> bool {
+        self.recording() && self.engine.view().loose.is_some()
+    }
+
+    /// Goes to the game's own camera, or to one that starts from where it is and can be moved, and says so.
+    pub fn see_as_recorded(&mut self, yes: bool) {
+        if !yes && self.recording() && self.free_camera() != Some(true) {
+            // longer than others: the eyes are on what moves
+            self.say_for("Free camera enabled", Duration::from_millis(1500));
+        }
+        let from = self.engine.orbit().filter(|_| !yes && self.engine.view().recorded);
+        self.engine.look(|v| (v.camera, v.recorded, v.loose) = (from.unwrap_or(v.camera), yes, v.loose.filter(|_| !yes)));
+        if yes {
+            self.roam = e4d::Roam::default();
+        }
+    }
+
+    /// What's shown of the game in the open recording, and what there is of it.
+    pub fn game_shown(&self) -> Option<(e4d::Show, e4d::Show)> {
+        self.engine.has().filter(|_| self.recording() && self.ready()).map(|has| (self.engine.view().show, has))
+    }
+
+    pub fn show_game(&mut self, show: e4d::Show) {
+        self.engine.look(|v| v.show = show);
+        self.keep("gameInterface", show.screen);
+        self.keep("gameClicks", show.clicks);
+        self.keep("gameRoofs", show.roofs);
+    }
+
+    /// What a clip of the open recording needs to know.
+    pub fn shot(&self) -> Option<e4d::Shot> {
+        let v = self.engine.view();
+        self.recording().then_some(e4d::Shot { camera: v.camera, recorded: v.recorded, loose: v.loose, show: v.show })
+    }
+
+    /// Tries again to download the game's files the open recording needs.
+    pub fn game_files_again(&mut self) {
+        if self.recording() {
+            // it's the same recording, so the clip being made of it stays
+            let clip = (self.open == Open::Clip).then(|| std::mem::take(&mut self.clip));
+            self.reopen();
+            if let Some(clip) = clip {
+                self.clip = clip;
+                self.show(Open::Clip);
+            }
+        }
+        self.dirty = true;
+    }
+
     pub fn load(&mut self, i: usize, play: bool) {
         let Some(f) = self.list.files.get(i).cloned() else { return };
+        let recording = e4d::is_recording(&f.path);
+        if recording && self.cur().is_none_or(|c| c.path != f.path) {
+            self.engine.look(|v| (v.camera, v.recorded, v.loose) = (e4d::Camera::default(), true, None));
+            (self.turn, self.roam) = (e4d::Turn::default(), e4d::Roam::default());
+        }
         self.list.idx = Some(i);
         pl::visit(&mut self.list.hist, &f.path);
         self.list.seen.insert(f.path.clone());
@@ -636,13 +737,15 @@ impl App {
         (self.info.probe, self.info.probe_err, self.info.probing) = (None, false, false);
         (self.info.times, self.info.counting) = (None, true);
         (self.sheet, self.sheet_at) = (None, None);
+        std::mem::replace(&mut self.sheet_for, Arc::new(AtomicBool::new(true))).store(false, Ordering::Relaxed);
         self.subs = Subs { fonts: std::mem::take(&mut self.subs.fonts), ..Default::default() };
         self.win.drag = None;
         report::note_video(&f.path);
         self.reqs.push(Req::Title(f.name.clone()));
         let p = f.path.clone();
         self.spawn(move || {
-            let t = frames::frame_times(&p).ok().filter(|t| t.len() > 1);
+            // a recording has no frames of its own
+            let t = if recording { None } else { frames::frame_times(&p).ok().filter(|t| t.len() > 1) };
             Msg::Times(p, t)
         });
         if self.open == Open::Info {
@@ -688,13 +791,13 @@ impl App {
         }
         self.audio_apply();
         // track names and default flags come from the file's details
-        if self.n_tracks() > 1 {
+        if self.n_tracks() > 1 && !self.recording() {
             self.load_probe();
         }
         if self.open == Open::Clip && !self.clip.busy {
             if self.audio_only() {
                 self.show(Open::None);
-            } else {
+            } else if self.clip.file != self.cur().map_or("", |f| &f.path) {
                 self.clip_new_file();
             }
         }
@@ -707,7 +810,7 @@ impl App {
         let Some(p) = self.cur().map(|f| f.path.clone()) else { return };
         self.info.probing = true;
         self.spawn(move || {
-            let r = probe::probe(&p);
+            let r = if e4d::is_recording(&p) { Ok(probe::Probe::default()) } else { probe::probe(&p) };
             Msg::Probe(p, r)
         });
     }
@@ -799,9 +902,23 @@ impl App {
         self.run_steps();
     }
 
+    /// Steps go to the next frame, or in a recording to the game's next cycle, every 20 ms.
     fn run_steps(&mut self) {
         while self.step_q != 0 && !self.engine.seeking() {
             let dir = self.step_q.signum();
+            if self.recording() {
+                let kept = |t: &f64| self.clip_range().is_none_or(|(s, e)| *t >= s - 0.0005 && *t <= e + 0.0005);
+                let Some(t) = self.engine.stop(dir).filter(kept) else {
+                    self.step_q = 0;
+                    return;
+                };
+                self.step_q -= dir;
+                self.pos = Some(t);
+                // the sound goes along, so playing goes on from here as it is
+                self.engine.seek(t);
+                self.dirty = true;
+                return;
+            }
             if let Some((s, e)) = self.clip_range()
                 && ((dir < 0 && self.t <= s + 0.0005) || (dir > 0 && self.t + self.fd() > e + 0.0005))
             {
@@ -968,6 +1085,10 @@ impl App {
     }
     /// The file's details of each audio track.
     pub fn track_info(&self) -> Vec<TrackInfo> {
+        if self.recording() {
+            let named = |n: &str| TrackInfo { kind: "Audio".into(), name: Some(n.into()), ..TrackInfo::default() };
+            return e4d::TRACKS.iter().take(self.n_tracks()).map(|n| named(n)).collect();
+        }
         let mut v: Vec<TrackInfo> = self.info.probe.iter().flat_map(|p| &p.tracks).filter(|t| t.kind == "Audio").cloned().collect();
         if v.len() != self.n_tracks() {
             v = (0..self.n_tracks()).map(|_| TrackInfo::default()).collect();
@@ -980,7 +1101,9 @@ impl App {
     /// The tracks you hear outside the clip panel; also where the clip panel's Auto audio starts.
     pub fn play_tracks(&self) -> Vec<usize> {
         let t = self.track_info();
-        la::play_tracks(self.a_sel.as_deref(), self.a_n, t.len(), &la::default_audio(&t, self.file_name()))
+        // all of a recording's belong together
+        let first = if self.recording() { (0..t.len()).collect() } else { la::default_audio(&t, self.file_name()) };
+        la::play_tracks(self.a_sel.as_deref(), self.a_n, t.len(), &first)
     }
     pub fn track_names(&self) -> Vec<String> {
         let t = self.track_info();
@@ -1204,10 +1327,10 @@ impl App {
             return;
         }
         let Some(at) = self.cur().map(|f| f.path.clone()) else { return };
-        let (src, dur) = (self.source(), self.dur());
+        let (src, dur, shot) = (self.source(), self.dur(), self.shot());
         self.clip.gif_testing = true;
         self.spawn(move || {
-            let r = clip::gif_probe(&at, (0.0, dur), (src.w, src.h));
+            let r = clip::gif_probe(&at, (0.0, dur), (src.w, src.h), shot);
             Msg::GifTest(at, r)
         });
     }
@@ -1225,7 +1348,8 @@ impl App {
         }
         let Some(path) = self.cur().map(|f| f.path.clone()) else { return };
         let p = self.plan();
-        let opts = lc::export_opts(&path, (self.clip.s, self.clip.e), &self.source(), &p);
+        let shot = self.shot();
+        let opts = clip::ClipOpts { shot, ..lc::export_opts(&path, (self.clip.s, self.clip.e), &self.source(), &p) };
         if self.playing {
             self.set_playing(false);
         }
@@ -1425,6 +1549,14 @@ impl App {
         }
     }
 
+    /// The open file can't be shown: the error is there instead.
+    fn failed(&mut self) {
+        self.engine.play(false, None);
+        (self.error, self.loaded, self.media, self.playing) = (true, false, None, false);
+        (self.pos, self.scrub, self.scrub_next, self.step_q, self.starting) = (None, None, None, 0, None);
+        self.dirty = true;
+    }
+
     /// Handles everything that's due. Returns what to show and how long until there's more to do.
     pub fn tick(&mut self) -> (Now, Duration) {
         while let Ok(m) = self.rx.try_recv() {
@@ -1439,16 +1571,15 @@ impl App {
                 self.on_loaded();
                 self.dirty = true;
             } else if !self.error && self.engine.error().is_some() {
-                self.error = true;
-                self.playing = false;
-                self.pos = None;
-                self.starting = None;
-                self.dirty = true;
+                self.failed();
             }
         } else if self.loaded {
             let m = self.engine.media();
             if m.is_some() {
                 self.media = m;
+            } else if self.engine.error().is_some() {
+                // a recording that can't be drawn any more
+                self.failed();
             }
         }
         let mut n = self.engine.now();
@@ -1527,6 +1658,7 @@ impl App {
             self.check_update(false);
         }
         self.run_thumbs();
+        self.run_ahead();
         let soon = [
             self.win.idle_at,
             self.win.osd.as_ref().map(|o| o.1),
@@ -1536,6 +1668,7 @@ impl App {
             self.save_at,
             self.sheet_at,
             self.upd_at,
+            self.list.rest,
             self.hold.as_ref().map(|h| h.next),
             (self.step_q != 0 || self.scrub_next.is_some()).then(|| now + Duration::from_millis(5)),
             self.starting.map(|_| now + Duration::from_millis(50)),
@@ -1585,14 +1718,32 @@ impl App {
             Msg::Thumb(p, t, px) => {
                 self.list.thumb_jobs -= 1;
                 let x = self.list.thumbs.entry(p.clone()).or_default();
-                (x.path, x.dur, x.loading, x.known) = (t.thumb, t.dur, false, true);
+                (x.path, x.dur, x.loading, x.known, x.lacks) = (t.thumb, t.dur, false, true, t.lacks);
+                if x.lacks && x.tries > 0 {
+                    self.list.rest = Some(Instant::now() + REST);
+                }
                 // an image that couldn't be read isn't tried again
                 x.bad = px.is_none() && x.wanted;
                 if let Some(px) = px {
                     self.fresh.push((Fresh::Thumb(p), px));
                 }
             }
-            Msg::Sheet(p, Some((t, px))) if here(self, &p) => self.fresh.push((Fresh::Sheet(t), px)),
+            Msg::Fetched(p, r) => {
+                let stopped = self.list.getting.take().is_some_and(|(_, go)| !go.load(Ordering::Relaxed));
+                match r {
+                    Err(_) if stopped => {}
+                    Err(e) if e == "Download failed" => self.list.rest = Some(Instant::now() + REST),
+                    // one that can't be read isn't tried again
+                    _ => drop(self.list.got.insert(p)),
+                }
+            }
+            Msg::Sheet(p, Some((t, px))) if here(self, &p) => {
+                // the game's files a recording needs may have come since its picture was tried
+                if e4d::is_recording(&p) && self.list.thumbs.get(&p).is_some_and(|x| x.known && !x.loading && x.path.is_none()) {
+                    self.list.thumbs.remove(&p);
+                }
+                self.fresh.push((Fresh::Sheet(t), px));
+            }
             Msg::Encoders(e) => (self.enc, self.enc_loading) = (Some(*e), false),
             Msg::Progress(p) => self.clip.pct = p,
             Msg::GifTest(at, r) => {
