@@ -82,7 +82,7 @@ fn panel_(ui: &mut Ui, app: &mut App, dx: f32) {
     }
     egui::Popup::menu(&sort_resp).id(menu_id).show(|ui| {
         for (s, l) in pl::Sort::ALL {
-            if menus::entry(ui, l, "", Some(s == app.list.sort), false) {
+            if menus::entry(ui, l, s == app.list.sort) {
                 app.set_sort(s);
             }
         }
