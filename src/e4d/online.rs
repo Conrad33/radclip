@@ -8,6 +8,7 @@ use super::bytes::{Bad, Bytes, Res, check};
 use super::cache::{Check, Groups, INDEX, MAPS, MAX_GROUP, Traffic, Want, checked, unpack};
 use super::json::{Json, array, text, time};
 use crate::{process, update};
+use std::hash::{Hash, Hasher};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -89,6 +90,42 @@ fn place(many: usize) -> (PathBuf, Download) {
         return tests::place(many);
     }
     (std::env::temp_dir().join(format!("radplayer-no-game-{}", std::process::id())), Box::new(|_, _| ()))
+}
+
+/// How long a recording that had everything counts as having it. Its files count as used again after that,
+/// and a better copy of the game's data can have come.
+const READY: Duration = Duration::from_hours(7 * 24);
+
+/// Notes that everything a recording needs is here, so that isn't gone through each time the app starts.
+/// Only a number made from its name, size and time is kept.
+pub struct Ready(Option<PathBuf>);
+
+impl Ready {
+    pub fn new(path: &str) -> Self {
+        Self::within(&place(1).0, path)
+    }
+
+    fn within(folder: &Path, path: &str) -> Self {
+        let of = std::fs::metadata(path).ok().and_then(|m| Some((m.len(), m.modified().ok()?)));
+        let name = of.map(|of| {
+            let mut h = std::hash::DefaultHasher::new();
+            // another version can need more
+            (path, of, env!("CARGO_PKG_VERSION")).hash(&mut h);
+            format!("{:016x}", h.finish())
+        });
+        Self(name.map(|n| folder.join("ready").join(n)))
+    }
+
+    pub fn is(&self) -> bool {
+        let at = self.0.as_ref().and_then(|p| p.metadata().ok()?.modified().ok());
+        at.is_some_and(|t| t.elapsed().is_ok_and(|t| t < READY))
+    }
+
+    pub fn note(&self) {
+        if let Some((p, folder)) = self.0.as_ref().and_then(|p| Some((p, p.parent()?))) {
+            let _ = std::fs::create_dir_all(folder).and_then(|()| std::fs::write(p, ""));
+        }
+    }
 }
 
 impl Groups for Files {
@@ -365,13 +402,18 @@ fn tidy(folder: &Path, most: u64) {
         })
         .collect();
     all.sort_by_key(|f| std::cmp::Reverse(f.0));
-    let mut total = 0;
+    let (mut total, mut gone) = (0, false);
     for (at, size, path) in all {
         total += size;
         let old = at.and_then(|t| t.elapsed().ok()).is_some_and(|t| t > Duration::from_hours(24));
         if total > most || old && path.extension().is_some_and(|x| x == "part") {
+            gone |= path.extension().is_some_and(|x| x == "dat");
             let _ = std::fs::remove_file(path);
         }
+    }
+    if gone {
+        // a recording could need one of those
+        let _ = std::fs::remove_dir_all(folder.join("ready"));
     }
 }
 
@@ -755,6 +797,28 @@ pub mod tests {
         assert!(Online { quiet: true, keep: 1000, ..make() }.fetch(&[TABLE])[0].is_err());
         assert!(asked.lock().unwrap().len() == before && folder.join("9-9-0-0.dat").exists());
         assert!(Online { quiet: true, keep: 1 << 20, ..make() }.fetch(&[TABLE])[0].is_ok());
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_recording_with_everything_is_noted_until_it_changes() {
+        let folder = std::env::temp_dir().join(format!("radplayer-online-ready-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("a.e4d").to_string_lossy().into_owned();
+        assert!(!Ready::within(&folder, &file).is(), "there's no such file");
+        std::fs::write(&file, "one").unwrap();
+        let ready = Ready::within(&folder, &file);
+        assert!(!ready.is());
+        ready.note();
+        assert!(Ready::within(&folder, &file).is());
+        std::fs::write(&file, "another").unwrap();
+        assert!(!Ready::within(&folder, &file).is());
+        // and until files are removed
+        std::fs::write(folder.join("b.dat"), "long").unwrap();
+        tidy(&folder, 10);
+        assert!(ready.is());
+        tidy(&folder, 1);
+        assert!(!ready.is());
         std::fs::remove_dir_all(folder).unwrap();
     }
 

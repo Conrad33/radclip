@@ -372,7 +372,7 @@ mod tests {
         let (mut added, _) = s.added();
         added.sort_unstable();
         assert_eq!(added, [[10, 3190, 3270, 0], [10, 3190, 3270, 3], [10, 3195, 3270, 0]]);
-        assert_eq!(p.under.len(), 1);
+        assert_eq!(p.scenery()[1].len(), 1);
         // the ground meets at the edge
         let heights = |x0: i32| {
             let square = p.floor.iter().find(|f| f.at[0] as i32 == x0 * 128 && f.at[1] as i32 == 3264 * 128).unwrap();
@@ -409,7 +409,7 @@ mod tests {
 
     #[test]
     fn nothing_floats_where_theres_no_ground() {
-        let edge = |east: bool| done(&mut stage(false, east)).things.iter().filter(|t| t.at[0] == 3304. * 128.).count();
+        let edge = |east: bool| done(&mut stage(false, east)).scenery()[0].iter().filter(|t| t.at[0] == 3304. * 128.).count();
         assert_eq!((edge(true), edge(false)), (1, 0));
     }
 

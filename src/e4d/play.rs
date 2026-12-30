@@ -6,7 +6,7 @@ use super::camera::{Camera, Room};
 use super::draw::Painter;
 use super::film::Film;
 use super::mix::{Mixer, TRACKS};
-use super::online::{Files, Shared, Supply};
+use super::online::{Files, Ready, Shared, Supply};
 use super::read;
 use super::recording::Scene;
 use super::scene::{Eye, Picture, Stage};
@@ -379,8 +379,12 @@ pub struct Shot {
 }
 
 /// Gets everything a recording needs onto this computer, for when it's opened, until `go_on` says to stop.
-/// It works half the time, so what's playing isn't slowed down.
+/// It works half the time, so what's playing isn't slowed down, and not at all if it's known to be there.
 pub fn fetch(path: &str, go_on: &dyn Fn() -> bool) -> Result<(), String> {
+    let ready = Ready::new(path);
+    if ready.is() {
+        return Ok(());
+    }
     let supply = Arc::new(Mutex::new(Supply { quiet: true, ..Supply::default() }));
     let mut p = Player::open(path, supply, go_on)?;
     (p.stage.show, p.stage.size, p.stage.slice, p.stage.bare) = (View::default().show, SIZE, WHOLE, true);
@@ -401,7 +405,11 @@ pub fn fetch(path: &str, go_on: &dyn Fn() -> bool) -> Result<(), String> {
             std::thread::sleep(since.elapsed());
         }
         if !later {
-            return if p.supply().failed { Err("Download failed".into()) } else { Ok(()) };
+            if p.supply().failed {
+                return Err("Download failed".into());
+            }
+            ready.note();
+            return Ok(());
         }
         std::thread::sleep(Duration::from_millis(50));
     }

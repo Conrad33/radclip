@@ -19,6 +19,8 @@ const TEXTURES: u32 = 256;
 const MIPS: u32 = 8;
 /// Drop meshes from the graphics card once they've gone this many pictures without being drawn.
 const FORGET: u64 = 600;
+/// And the order someone's triangles were drawn in.
+const REORDER: u64 = 8;
 /// The side of the texture with all flat pictures.
 const SHEET: u32 = 2048;
 
@@ -104,6 +106,12 @@ pub struct Painter {
     loaded: HashMap<u32, Option<[f32; 2]>>,
     target: Option<Target>,
     meshes: HashMap<u64, Stored>,
+    /// everyone's meshes
+    bodies: HashMap<u64, Stored>,
+    /// the order a mesh's corners are drawn in, seen from a side, and when that was last used
+    orders: HashMap<(u64, [u32; 3]), (Vec<u32>, u64)>,
+    /// holds the order of everyone's corners, made again for each picture
+    order: Option<(ID3D11Buffer, usize)>,
     /// holds what moves, made again for each picture
     moving: Option<(ID3D11Buffer, usize)>,
     flat: Option<Flat>,
@@ -235,7 +243,7 @@ impl Painter {
             depth_ps: made(depth_ps)?,
             layout: made(layout)?,
             eye: constants(&gpu, size_of::<EyeConstants>())?,
-            place: constants(&gpu, 16)?,
+            place: constants(&gpu, 32)?,
             flow: constants(&gpu, 16 * TEXTURES as usize)?,
             sampler: made(samp)?,
             raster: made(rast)?,
@@ -247,6 +255,9 @@ impl Painter {
             loaded: HashMap::new(),
             target: None,
             meshes: HashMap::new(),
+            bodies: HashMap::new(),
+            orders: HashMap::new(),
+            order: None,
             moving: None,
             flat: None,
             pictures: 0,
@@ -327,10 +338,12 @@ impl Painter {
         let focus = p.focus;
         // what can't be seen isn't worked on
         let wide = size.0 as f32 / size.1 as f32;
-        let [on_floor, in_under, in_things, in_people] = [&p.floor, &p.under, &p.things, &p.people].map(|all| {
-            let seen = |p: &&Placed| eye.shows(middle(p, focus), p.mesh.about().reach, wide);
-            all.iter().filter(seen).collect::<Vec<_>>()
-        });
+        let from = |at: [f64; 3]| std::array::from_fn(|i| (at[i] - focus[i]) as f32);
+        let sets: Vec<_> = p.sets.iter().filter(|s| eye.shows(from(s.middle), s.reach, wide)).collect();
+        let seen = |p: &&Placed| eye.shows(middle(p, focus), p.mesh.about().reach, wide);
+        let [on_floor, in_people] = [&p.floor, &p.people].map(|all| all.iter().filter(seen).collect::<Vec<_>>());
+        let in_under: Vec<_> = sets.iter().flat_map(|s| &s.under).chain(&p.under).filter(seen).collect();
+        let in_things: Vec<_> = sets.iter().flat_map(|s| &s.things).chain(&p.things).filter(seen).collect();
         let seen = [&on_floor, &in_under, &in_things, &in_people].into_iter().flatten().copied();
         let lacks = self.load_textures(p.textures_of(seen), assets) || p.partial;
         if lacks && !p.anyway {
@@ -345,10 +358,10 @@ impl Painter {
         let floor = run(&mut |out| moved(out, &on_floor, focus));
         let under = run(&mut |out| moved(out, &in_under, focus));
         let things = run(&mut |out| moved(out, &in_things, focus));
-        let people: Vec<Run> = in_people.iter().map(|p| run(&mut |out| person(out, p, focus, eye))).collect();
         let clear = run(&mut |out| see_through(out, on_floor.iter().chain(&in_under).chain(&in_things), focus, eye));
         let dome = run(&mut |out| out.extend(p.dome.iter().flat_map(|d| &d.corners)));
         self.fill(&moving)?;
+        let people = self.painted(&in_people, eye)?;
 
         let (tex, view, depth, samples) = {
             let t = self.target.as_ref().ok_or_else(Error::empty)?;
@@ -395,22 +408,25 @@ impl Painter {
         // it goes where the camera does, and everything is drawn over it
         self.state(false, Some(&self.blend));
         let [x, y, z] = eye.place();
-        self.run_at(dome, [x, y, z, 0.]);
+        self.run_at(dome, [x, y, z]);
         self.state(true, None);
         for (list, run) in [(&on_floor, floor), (&in_under, under), (&in_things, things)] {
             self.run(run);
             self.stored(list, focus)?;
         }
-        for r in people {
+        for (p, r) in in_people.iter().zip(people) {
             self.state(false, Some(&self.blend));
-            self.run(r.clone());
+            self.body(p, focus);
+            // SAFETY: the run is within the buffer with the order, and that only has corners of this mesh.
+            unsafe { c.DrawIndexed(r.len() as u32, r.start, 0) };
             // it was drawn in its own order: now what's behind it is known
             self.state(true, Some(&self.blank));
-            // SAFETY: the shader is alive.
-            unsafe { self.ctx.PSSetShader(&self.depth_ps, None) };
-            self.run(r);
-            // SAFETY: as above.
-            unsafe { self.ctx.PSSetShader(&self.ps, None) };
+            // SAFETY: the shaders are alive, and the run is as above.
+            unsafe {
+                c.PSSetShader(&self.depth_ps, None);
+                c.DrawIndexed(r.len() as u32, r.start, 0);
+                c.PSSetShader(&self.ps, None);
+            }
         }
         self.state(false, Some(&self.blend));
         self.run(clear);
@@ -430,12 +446,51 @@ impl Painter {
         }
         let now = self.pictures;
         self.meshes.retain(|_, m| now - m.used < FORGET);
+        self.bodies.retain(|_, m| now - m.used < FORGET);
+        self.orders.retain(|_, o| now - o.1 < REORDER);
         Ok(!lacks)
     }
 
     /// Copies what moves to the graphics card.
     fn fill(&mut self, all: &[Vertex]) -> Result<()> {
-        copied(&self.gpu, &self.ctx, &mut self.moving, all)
+        copied(&self.gpu, &self.ctx, &mut self.moving, all, D3D11_BIND_VERTEX_BUFFER)
+    }
+
+    /// Copies the order everyone's triangles are painted in to the graphics card, with their meshes, and
+    /// gives where each one's is.
+    fn painted(&mut self, all: &[&Placed], eye: &Eye) -> Result<Vec<Run>> {
+        let (mut order, mut runs) = (vec![], vec![]);
+        for p in all {
+            let id = p.mesh.id;
+            if !self.bodies.contains_key(&id) && !p.mesh.order.is_empty() {
+                let whole: Vec<Vertex> = p.mesh.solid.iter().chain(&p.mesh.clear).copied().collect();
+                self.bodies.insert(id, self.store(&whole)?);
+            }
+            if let Some(b) = self.bodies.get_mut(&id) {
+                b.used = self.pictures;
+            }
+            // it only depends on the side they're seen from, not on where they are
+            let way = away(p, eye);
+            let (own, used) = self.orders.entry((id, way.map(f32::to_bits))).or_insert_with(|| (painted_from(&p.mesh, way), 0));
+            *used = self.pictures;
+            let from = order.len() as u32;
+            order.extend_from_slice(own);
+            runs.push(from..order.len() as u32);
+        }
+        copied(&self.gpu, &self.ctx, &mut self.order, &order, D3D11_BIND_INDEX_BUFFER)?;
+        if let Some((b, _)) = &self.order {
+            // SAFETY: the buffer is alive and holds numbers of that size.
+            unsafe { self.ctx.IASetIndexBuffer(b, DXGI_FORMAT_R32_UINT, 0) };
+        }
+        Ok(runs)
+    }
+
+    /// Makes someone's mesh what's drawn next. Their own order says what's in front, so nothing is lifted.
+    fn body(&self, p: &Placed, focus: [f64; 3]) {
+        if let Some(b) = self.bodies.get(&p.mesh.id) {
+            let ([x, y, z], (sin, cos)) = (from_focus(p, focus), yaw(p));
+            self.vertices(&b.buffer, [x, y, z, 0., sin, cos, 0., 0.]);
+        }
     }
 
     /// Draws what's flat, over everything.
@@ -470,8 +525,8 @@ impl Painter {
                 corners.extend([a, b, c, a, c, d]);
             }
         }
-        copied(&self.gpu, &self.ctx, &mut f.corners, &corners)?;
-        let to = [2. / size.0 as f32, 2. / size.1 as f32, 1. / SHEET as f32, 0.];
+        copied(&self.gpu, &self.ctx, &mut f.corners, &corners, D3D11_BIND_VERTEX_BUFFER)?;
+        let to = [2. / size.0 as f32, 2. / size.1 as f32, 1. / SHEET as f32, 0., 0., 0., 0., 0.];
         let (stride, offset, bound) = (size_of::<Corner>() as u32, 0, f.corners.as_ref().map(|c| c.0.clone()));
         self.state(false, None);
         let (Some(f), c) = (&self.flat, &self.ctx) else { return Ok(()) };
@@ -500,7 +555,7 @@ impl Painter {
         }
     }
 
-    fn vertices(&self, buffer: &ID3D11Buffer, at: [f32; 4]) {
+    fn vertices(&self, buffer: &ID3D11Buffer, at: [f32; 8]) {
         let (stride, offset, bound) = (size_of::<Vertex>() as u32, 0, Some(buffer.clone()));
         // SAFETY: the buffer holds vertices of that size, and `at` is as long as the constants.
         unsafe {
@@ -511,12 +566,12 @@ impl Painter {
 
     /// Draws triangles that move.
     fn run(&self, r: Run) {
-        self.run_at(r, [0.; 4]);
+        self.run_at(r, [0.; 3]);
     }
 
-    fn run_at(&self, r: Run, at: [f32; 4]) {
+    fn run_at(&self, r: Run, at: [f32; 3]) {
         if let Some((buffer, _)) = self.moving.as_ref().filter(|_| !r.is_empty()) {
-            self.vertices(buffer, at);
+            self.vertices(buffer, unturned(at));
             // SAFETY: the run is within what `fill` copied.
             unsafe { self.ctx.Draw(r.len() as u32, r.start) };
         }
@@ -526,43 +581,48 @@ impl Painter {
     fn stored(&mut self, all: &[&Placed], focus: [f64; 3]) -> Result<()> {
         for p in all.iter().filter(|p| !moves(p) && !p.mesh.solid.is_empty()) {
             if !self.meshes.contains_key(&p.mesh.id) {
-                let m = self.store(&p.mesh)?;
+                let m = self.store(&p.mesh.solid)?;
                 self.meshes.insert(p.mesh.id, m);
             }
             let Some(m) = self.meshes.get_mut(&p.mesh.id) else { continue };
             m.used = self.pictures;
             let (buffer, count) = (m.buffer.clone(), m.count);
-            let [x, y, z] = from_focus(p, focus);
-            self.vertices(&buffer, [x, y, z, 0.]);
+            self.vertices(&buffer, unturned(from_focus(p, focus)));
             // SAFETY: the buffer holds that many vertices.
             unsafe { self.ctx.Draw(count, 0) };
         }
         Ok(())
     }
 
-    fn store(&self, mesh: &Mesh) -> Result<Stored> {
+    fn store(&self, all: &[Vertex]) -> Result<Stored> {
         let d = D3D11_BUFFER_DESC {
-            ByteWidth: size_of_val(&mesh.solid[..]) as u32,
+            ByteWidth: size_of_val(all) as u32,
             Usage: D3D11_USAGE_IMMUTABLE,
             BindFlags: D3D11_BIND_VERTEX_BUFFER.0 as u32,
             ..Default::default()
         };
-        let data = D3D11_SUBRESOURCE_DATA { pSysMem: mesh.solid.as_ptr().cast(), ..Default::default() };
+        let data = D3D11_SUBRESOURCE_DATA { pSysMem: all.as_ptr().cast(), ..Default::default() };
         let mut b = None;
         // SAFETY: the data is as long as the descriptor says.
         unsafe { self.gpu.dev.CreateBuffer(&raw const d, Some(&raw const data), Some(&raw mut b))? };
-        Ok(Stored { buffer: made(b)?, count: mesh.solid.len() as u32, used: self.pictures })
+        Ok(Stored { buffer: made(b)?, count: all.len() as u32, used: self.pictures })
     }
 }
 
 /// Copies a list to a buffer on the graphics card that has room for it, made anew if it hasn't.
-fn copied<T: Copy>(gpu: &Gpu, ctx: &ID3D11DeviceContext, to: &mut Option<(ID3D11Buffer, usize)>, all: &[T]) -> Result<()> {
+fn copied<T: Copy>(
+    gpu: &Gpu,
+    ctx: &ID3D11DeviceContext,
+    to: &mut Option<(ID3D11Buffer, usize)>,
+    all: &[T],
+    bind: D3D11_BIND_FLAG,
+) -> Result<()> {
     if to.as_ref().is_none_or(|m| m.1 < all.len()) {
         let room = all.len().next_power_of_two().max(4096);
         let d = D3D11_BUFFER_DESC {
             ByteWidth: (room * size_of::<T>()) as u32,
             Usage: D3D11_USAGE_DYNAMIC,
-            BindFlags: D3D11_BIND_VERTEX_BUFFER.0 as u32,
+            BindFlags: bind.0 as u32,
             CPUAccessFlags: D3D11_CPU_ACCESS_WRITE.0 as u32,
             ..Default::default()
         };
@@ -758,14 +818,30 @@ fn distance(eye: &Eye, t: &[Vertex]) -> f32 {
     t.iter().map(|v| eye.see(v.at)[2]).sum::<f32>() / 3.
 }
 
-/// Someone's triangles, in the order they're painted.
-fn person(out: &mut Vec<Vertex>, p: &Placed, focus: [f64; 3], eye: &Eye) {
-    let all: Vec<Vertex> = p.mesh.solid.iter().chain(&p.mesh.clear).map(placed(p, focus)).collect();
-    let far: Vec<f32> = all.as_chunks::<3>().0.iter().map(|t| distance(eye, t)).collect();
-    for i in painter(&p.mesh.order, &far) {
-        // their own order says what's in front, so nothing is lifted
-        out.extend(all[i as usize * 3..][..3].iter().map(|v| Vertex { lift: 0., ..*v }));
-    }
+/// Where a mesh that isn't turned is, for the shader.
+fn unturned([x, y, z]: [f32; 3]) -> [f32; 8] {
+    [x, y, z, 0., 0., 1., 1., 0.]
+}
+
+/// The sine and cosine of how far someone is turned.
+fn yaw(p: &Placed) -> (f32, f32) {
+    let (sin, cos) = (f64::from(p.yaw) * PI / 1024.).sin_cos();
+    (sin as f32, cos as f32)
+}
+
+/// How much farther away from the camera something gets by going along each axis of a mesh.
+fn away(p: &Placed, eye: &Eye) -> [f32; 3] {
+    let (sin, cos) = yaw(p);
+    let far = |at: [f32; 3]| eye.see(at)[2] - eye.distance;
+    [far([cos, -sin, 0.]), far([sin, cos, 0.]), far([0., 0., 1.])]
+}
+
+/// The corners of someone's triangles in the order they're painted, seen along `way`.
+fn painted_from(m: &Mesh, way: [f32; 3]) -> Vec<u32> {
+    let all = || m.solid.as_chunks::<3>().0.iter().chain(m.clear.as_chunks::<3>().0);
+    let far = |v: &Vertex| v.at[0] * way[0] + v.at[1] * way[1] + v.at[2] * way[2];
+    let far: Vec<f32> = all().map(|t| t.iter().map(far).sum::<f32>() / 3.).collect();
+    painter(&m.order, &far).into_iter().flat_map(|i| [i * 3, i * 3 + 1, i * 3 + 2]).collect()
 }
 
 /// See-through triangles of everything but people, farthest first.
@@ -943,9 +1019,12 @@ mod tests {
             let (w, h) = shape.split_once('x').unwrap();
             let size = (w.parse().unwrap(), h.parse().unwrap());
             stage.size = size;
-            for (way, playing, turning, flying) in
-                [("playing", true, false, false), ("turning", true, true, false), ("flying", true, true, true), ("paused", false, true, true)]
-            {
+            for (way, playing, turning, flying) in [
+                ("playing", true, false, false),
+                ("turning", true, true, false),
+                ("flying", true, true, true),
+                ("paused", false, true, true),
+            ] {
                 let mut took: [Vec<f64>; 4] = Default::default();
                 for i in 0..700 {
                     let t = 3. + if playing { f64::from(i) / 60. } else { 0. };

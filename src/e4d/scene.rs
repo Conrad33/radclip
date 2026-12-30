@@ -146,6 +146,8 @@ pub struct Picture {
     pub under: Vec<Placed>,
     pub people: Vec<Placed>,
     pub things: Vec<Placed>,
+    /// more of what's under bridges and of things, by square
+    pub sets: Vec<Arc<Set>>,
     /// what's flat, over everything else
     pub signs: Vec<Sign>,
     /// the game's interface, over that
@@ -304,12 +306,50 @@ struct Place {
 /// A plane, and a square on it.
 type Square = (i32, i32, i32);
 
-/// The scenery of a square that's all here.
-#[derive(Default)]
-struct Set {
-    things: Vec<Placed>,
-    under: Vec<Placed>,
+/// The scenery of a square that's all here, for as long as it stays the same.
+pub struct Set {
+    pub things: Vec<Placed>,
+    pub under: Vec<Placed>,
     moving: Vec<usize>,
+    /// from when until when
+    time: [f64; 2],
+    /// a ball around all of it: its middle in the world and how far it reaches from there
+    pub middle: [f64; 3],
+    pub reach: f32,
+    textures: HashSet<u32>,
+}
+
+impl Set {
+    fn new() -> Self {
+        let time = [f64::NEG_INFINITY, f64::INFINITY];
+        Self { things: vec![], under: vec![], moving: vec![], time, middle: [0.; 3], reach: 0., textures: HashSet::new() }
+    }
+
+    /// It's another from when something in it changes.
+    fn until_change(&mut self, track: &[Object], shown: Option<usize>) {
+        if let Some(j) = shown {
+            self.time[0] = self.time[0].max(track[j].t);
+        }
+        if let Some(next) = track.get(shown.map_or(0, |j| j + 1)) {
+            self.time[1] = self.time[1].min(next.t);
+        }
+    }
+
+    /// Works out what's around all of it. None of it is turned.
+    fn made(mut self) -> Self {
+        let all = || self.things.iter().chain(&self.under);
+        let ball = |p: &Placed| {
+            let a = p.mesh.about();
+            (std::array::from_fn::<_, 3, _>(|i| p.at[i] + f64::from(a.middle[i])), f64::from(a.reach))
+        };
+        let side = |i: usize| all().map(ball).fold([f64::MAX, f64::MIN], |[a, b], (m, r)| [a.min(m[i] - r), b.max(m[i] + r)]);
+        let middle = [0, 1, 2].map(|i| side(i).iter().sum::<f64>() / 2.);
+        let far = |(m, r): ([f64; 3], f64)| (0..3).map(|i| (m[i] - middle[i]).powi(2)).sum::<f64>().sqrt() + r;
+        let reach = all().map(ball).map(far).fold(0., f64::max) as f32;
+        let textures = all().flat_map(|p| p.mesh.about().textures.iter().copied()).collect();
+        (self.middle, self.reach, self.textures) = (middle, reach, textures);
+        self
+    }
 }
 
 /// A boat at a moment.
@@ -1276,13 +1316,12 @@ impl Stage {
             out.partial |= n.is_some_and(|n| matches!(self.fitting(now, n), Got::Later));
         }
         let set = (now.centre.plane, key);
-        let kept = self.sets.get(&set).cloned();
-        if let Some(s) = &kept {
-            out.things.extend_from_slice(&s.things);
-            out.under.extend_from_slice(&s.under);
-        }
+        let kept = self.sets.get(&set).filter(|s| s.time[0] <= now.t && now.t < s.time[1]).cloned();
+        out.sets.extend(kept.iter().filter(|s| !s.things.is_empty() || !s.under.is_empty()).cloned());
         let mut tracks = kept.as_ref().map_or_else(|| self.squares.get(&key).cloned().unwrap_or_default(), |s| s.moving.clone());
-        let mut whole = kept.is_none().then(Set::default).filter(|_| now.is_past((x, y)));
+        // maps can add to it
+        let known = now.scene.terrain.instance || maps::number(x * SQUARE, y * SQUARE).is_none_or(|n| self.maps.contains_key(&n));
+        let mut whole = (kept.is_none() && known).then(Set::new);
         if kept.is_none() && plane >= now.centre.plane {
             let above = self.above(now, (now.centre.plane, x, y));
             if plane == now.centre.plane {
@@ -1295,7 +1334,11 @@ impl Stage {
         for i in tracks {
             let added;
             let (j, o) = if let Some(track) = now.scene.objects.get(i) {
-                let Some(j) = last_by(track, now.t, |o| o.t) else { continue };
+                let shown = last_by(track, now.t, |o| o.t);
+                if let Some(s) = &mut whole {
+                    s.until_change(track, shown);
+                }
+                let Some(j) = shown else { continue };
                 (j, &track[j])
             } else {
                 added = self.added[i - now.scene.objects.len()].clone();
@@ -1353,7 +1396,7 @@ impl Stage {
             }
         }
         if let Some(s) = whole {
-            self.sets.insert(set, Arc::new(s));
+            self.sets.insert(set, Arc::new(s.made()));
         }
     }
 
@@ -1508,9 +1551,18 @@ impl Picture {
         }
     }
 
+    /// All things and what's under bridges, with those by square.
+    #[cfg(test)]
+    pub fn scenery(&self) -> [Vec<&Placed>; 2] {
+        let sets = &self.sets;
+        [sets.iter().flat_map(|s| &s.things).chain(&self.things).collect(), sets.iter().flat_map(|s| &s.under).chain(&self.under).collect()]
+    }
+
     /// The textures it needs, as one more than each's number.
     pub fn textures(&self) -> HashSet<u32> {
-        self.textures_of([&self.floor, &self.under, &self.people, &self.things].into_iter().flatten())
+        let mut all = self.textures_of([&self.floor, &self.under, &self.people, &self.things].into_iter().flatten());
+        all.extend(self.sets.iter().flat_map(|s| &s.textures));
+        all
     }
 
     /// The textures some of it needs, with what's around everything.
@@ -1759,14 +1811,18 @@ impl Eye {
 /// The order to draw someone's triangles in, as the game does: by priority, farthest first in each, with
 /// the last two priorities put between the others by how far they are. `far` is each triangle's distance.
 pub fn painter(order: &[u8], far: &[f32]) -> Vec<u32> {
-    let mut groups: [Vec<u32>; 12] = Default::default();
-    for (i, p) in order.iter().enumerate() {
-        groups[usize::from(*p).min(11)].push(i as u32);
-    }
     let at = |i: u32| far[i as usize];
-    for g in &mut groups {
-        g.sort_by(|a, b| at(*b).total_cmp(&at(*a)));
+    let mut keys: [Vec<u64>; 12] = Default::default();
+    for (i, (p, far)) in order.iter().zip(far).enumerate() {
+        // greater for one that's nearer, and then for one that comes later
+        let bits = far.to_bits();
+        let near = if bits >> 31 == 0 { !bits & 0x7fff_ffff } else { bits };
+        keys[usize::from(*p).min(11)].push(u64::from(near) << 32 | i as u64);
     }
+    let groups = keys.map(|mut g| {
+        g.sort_unstable();
+        g.into_iter().map(|k| k as u32).collect::<Vec<_>>()
+    });
     let average = |a: usize, b: usize| {
         let both = groups[a].iter().chain(&groups[b]);
         both.clone().map(|i| at(*i)).sum::<f32>() / (both.count().max(1)) as f32
@@ -1823,6 +1879,7 @@ pub mod tests {
     fn people_are_painted_by_priority_then_distance() {
         assert_eq!(painter(&[1, 0, 1, 0], &[5., 1., 9., 2.]), [3, 1, 2, 0]);
         // a held thing in front of the body comes after it, and one behind before
+        assert_eq!(painter(&[1; 5], &[1., -2., 1., -0.5, 3.]), [4, 0, 2, 3, 1], "as they come when they're as far");
         assert_eq!(painter(&[1, 10], &[5., 9.]), [1, 0]);
         assert_eq!(painter(&[1, 10], &[5., 2.]), [0, 1]);
     }
@@ -1896,21 +1953,26 @@ pub mod tests {
             row("osrs.region", json!({"base_x": 3192, "base_y": 3192})),
             row("osrs.ground", ground),
             row("osrs.object", json!({"scope": "baseline", "objects": all})),
+            json!({"type": "osrs.object", "elapsed_s": 2., "payload": {"scope": "despawned", "objects": [object(3206, 2, 4)]}}),
         ];
         let mut fake = Fake::default();
         let objects: [&[u8]; 3] = [&[28, 30, 0], &[0], &[1, 1, 0, 0, 4, 0]];
         fake.add(CONFIG, &[(super::super::defs::OBJECT as u16, &objects)]);
         fake.add(MODELS, &[(0, &[&model::tests::square()])]);
-        let rec = read::recording(&read::tests::file(1, &rows)[..], || true).unwrap();
+        let rec = read::recording(&read::tests::file(4, &rows)[..], || true).unwrap();
         let mut cache = Cache::new(fake);
         cache.wait = later();
-        let p = Stage::new(Arc::new(rec), Assets::new(cache)).at(0.5);
+        let mut stage = Stage::new(Arc::new(rec), Assets::new(cache));
+        let p = stage.at(0.5);
         let west = |t: &Placed| t.mesh.solid.iter().map(|v| v.at[0] as i32).min().unwrap();
         let mut found: Vec<_> = p.things.iter().map(|t| ((t.at[0] / TILE) as i32, west(t))).collect();
         found.sort_unstable();
         let plain = found[3].1;
         assert_eq!(found, [(3200, plain + 30), (3202, plain + 16), (3204, plain + 16), (3206, plain)]);
         assert!(p.things.iter().all(|t| t.mesh.solid.iter().all(|v| v.lift == LAYER)));
+        // what's kept of a square is only used while it's the same, wherever it's played from
+        assert_eq!([1., 1.5, 3., 3.5, 1., 1.5].map(|t| stage.at(t).scenery()[0].len()), [4, 4, 3, 3, 4, 4]);
+        assert!(stage.at(1.6).things.is_empty());
     }
 
     #[test]
@@ -2156,7 +2218,7 @@ mod measure {
                     let _ = stage.assets.texture(id as i32 - 1);
                 }
                 first.get_or_insert_with(|| (start.elapsed(), counts.lock().unwrap().values().sum::<usize>()));
-                let all = [&p.floor, &p.under, &p.people, &p.things].into_iter().flatten();
+                let all = p.scenery().into_iter().flatten().chain(&p.floor).chain(&p.people);
                 most = most.max(all.map(|p| (p.mesh.solid.len() + p.mesh.clear.len()) / 3).sum());
                 t += 0.1;
             }
