@@ -1831,6 +1831,7 @@ mod tests {
                 });
                 spin(300, &|_| false);
                 let (start, mut repeat, mut frames, mut from) = (Instant::now(), Instant::now(), 0, None);
+                let (mut last, mut gaps) = ((std::ptr::null(), Instant::now()), vec![]);
                 pressed(key);
                 // full speed after 8 cycles
                 while start.elapsed() < Duration::from_millis(1700) {
@@ -1841,8 +1842,14 @@ mod tests {
                     }
                     step();
                     frames += 1;
+                    let now = with(|h| h.shown.as_ref().map_or(std::ptr::null(), Arc::as_ptr)).unwrap();
+                    if now != last.0 {
+                        gaps.push(last.1.elapsed().as_secs_f64() * 1000.);
+                        last = (now, Instant::now());
+                    }
                     if from.is_none() && start.elapsed() > Duration::from_millis(500) {
                         (from, frames) = (Some((Instant::now(), at())), 0);
+                        gaps.clear();
                     }
                     std::thread::sleep(Duration::from_secs_f64(1. / f64::from(fps)).saturating_sub(frame.elapsed()));
                 }
@@ -1852,7 +1859,10 @@ mod tests {
                 with(|h| h.key_up(key));
                 spin(1500, &|h| !h.app.roam.active());
                 let speed = (a[0] - b[0]).hypot(a[1] - b[1]) / 128. / took;
+                gaps.sort_by(f64::total_cmp);
+                let (average, worst) = (gaps.iter().sum::<f64>() / gaps.len() as f64, gaps[gaps.len() - 1]);
                 println!("playing {playing}, {:.0} frames a second: {speed:.2} tiles a second", f64::from(frames) / took);
+                println!("  a new picture every {average:.1} ms, at most {worst:.1}");
                 if (speed - 36. * 50. / 128.).abs() > 0.6 {
                     bad.push(speed);
                 }
