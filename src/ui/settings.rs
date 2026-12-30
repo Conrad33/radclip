@@ -88,15 +88,15 @@ pub fn draw(ui: &mut Ui, app: &mut App) {
     let page = app.page;
     // what's only for recordings comes after a line
     let general = rows.len();
-    if page == Page::Main {
-        if let Some((show, has)) = app.game_shown() {
-            let all = [
-                (has.screen, "Game interface", icons::SET_GAME, show.screen, Show { screen: !show.screen, ..show }),
-                (has.clicks, "Mouse clicks", icons::SET_MOUSE, show.clicks, Show { clicks: !show.clicks, ..show }),
-                (has.roofs, "Roofs", icons::SET_ROOF, show.roofs, Show { roofs: !show.roofs, ..show }),
-            ];
-            rows.extend(all.into_iter().filter(|r| r.0).map(|(_, name, icon, on, to)| (name.into(), Row::Shown(icon, on, to))));
-        }
+    if page == Page::Main
+        && let Some((show, has)) = app.game_shown()
+    {
+        let all = [
+            (has.screen, "Game interface", icons::SET_GAME, show.screen, Show { screen: !show.screen, ..show }),
+            (has.clicks, "Mouse clicks", icons::SET_MOUSE, show.clicks, Show { clicks: !show.clicks, ..show }),
+            (has.roofs, "Roofs", icons::SET_ROOF, show.roofs, Show { roofs: !show.roofs, ..show }),
+        ];
+        rows.extend(all.into_iter().filter(|r| r.0).map(|(_, name, icon, on, to)| (name.into(), Row::Shown(icon, on, to))));
     }
     let gap = if rows.len() > general { 9.0 } else { 0.0 };
     let head = header(page);
