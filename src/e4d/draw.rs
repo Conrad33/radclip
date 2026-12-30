@@ -19,6 +19,8 @@ const TEXTURES: u32 = 256;
 const MIPS: u32 = 8;
 /// Drop meshes from the graphics card once they've gone this many pictures without being drawn.
 const FORGET: u64 = 600;
+/// People's change all the time, so there are many more.
+const FORGET_BODY: u64 = 150;
 /// And the order someone's triangles were drawn in.
 const REORDER: u64 = 8;
 /// The side of the texture with all flat pictures.
@@ -446,7 +448,7 @@ impl Painter {
         }
         let now = self.pictures;
         self.meshes.retain(|_, m| now - m.used < FORGET);
-        self.bodies.retain(|_, m| now - m.used < FORGET);
+        self.bodies.retain(|_, m| now - m.used < FORGET_BODY);
         self.orders.retain(|_, o| now - o.1 < REORDER);
         Ok(!lacks)
     }

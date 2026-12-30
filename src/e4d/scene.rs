@@ -47,10 +47,11 @@ const STEEP: f64 = 310.;
 /// The farthest down it looks, and how far over the ground a camera away from the player stays.
 const STEEPEST: f64 = 383.;
 const OVER: f64 = 48.;
-/// How many corners of meshes to keep (64 MB) before those that weren't in this many of the last pictures
-/// are forgotten.
-const KEEP: usize = 2 << 20;
-const LATELY: u64 = 150;
+/// How many corners of meshes to keep (100 MB), and how many to make room for (9 MB) once there are more.
+/// Those in this many of the last pictures stay.
+const KEEP: usize = 3 << 20;
+const SPARE: usize = 1 << 18;
+const LATELY: u64 = 60;
 /// The game's sprites on the minimap: the compass, dots (for items, creatures and players, in that order),
 /// and what stands for scenery.
 const COMPASS: i32 = 169;
@@ -928,17 +929,23 @@ impl Stage {
         let lift = if let Key::Object { kind, .. } = key { lift(*kind) } else { 0. };
         let mesh = Arc::new(build(&thing, &posed, still, lift, |_, _| 0.));
         self.corners += mesh.corners();
-        if self.corners > self.keep {
-            let now = self.pictures;
-            let old: Vec<_> = self.meshes.extract_if(|_, m| now - m.1 >= LATELY).collect();
-            // that many take a while to free
-            std::thread::spawn(move || drop(old));
-            let left: usize = self.meshes.values().map(|m| m.0.corners()).sum();
-            self.corners = left + mesh.corners();
-            self.keep = KEEP.max(self.corners * 3 / 2);
-        }
         self.meshes.insert(pose, (mesh.clone(), self.pictures));
+        if self.corners > self.keep {
+            self.forget();
+        }
         Got::Here(mesh)
+    }
+
+    /// Lets go of the meshes used longest ago, a few at a time so memory stays even.
+    fn forget(&mut self) {
+        let all = self.meshes.values().map(|m| (m.1, m.0.corners())).collect();
+        let until = forgotten(all, KEEP - SPARE, self.pictures.saturating_sub(LATELY));
+        let old: Vec<_> = self.meshes.extract_if(|_, m| m.1 < until).collect();
+        // that many take a while to free
+        std::thread::spawn(move || drop(old));
+        self.corners = self.meshes.values().map(|m| m.0.corners()).sum();
+        // a crowd can need more
+        self.keep = KEEP.max(self.corners + SPARE);
     }
 
     /// Which frame of an animation shows: `None` if there's no such animation, and `Never` if it's over.
@@ -1682,6 +1689,20 @@ fn lift(kind: i32) -> f32 {
     }
 }
 
+/// Until when meshes were last used that have to go, so no more than `most` corners are left: `all` is when
+/// each was used and how many it has. Those used from `before` on stay.
+fn forgotten(mut all: Vec<(u64, usize)>, most: usize, before: u64) -> u64 {
+    all.sort_unstable();
+    let (mut left, mut until) = (all.iter().map(|m| m.1).sum::<usize>(), 0);
+    for (used, corners) in all {
+        if left <= most || used >= before {
+            break;
+        }
+        (left, until) = (left - corners, used + 1);
+    }
+    until
+}
+
 /// Makes a model's triangles. `ground` gives how much higher the ground is so far east and north.
 fn build(thing: &Thing, posed: &anim::Posed, still: bool, lift: f32, ground: impl Fn(f32, f32) -> f32) -> Mesh {
     let mut mesh = new_mesh(still);
@@ -1935,6 +1956,14 @@ pub mod tests {
         assert_eq!((canvas, scale, corner), ((765, 503), 2., [0., 50.]));
         assert!((focal - 2. * 668. / 1106.).abs() < 1e-6, "{focal}");
         assert!((shift[0] + 245. * 2. / 1530.).abs() < 1e-6 && (shift[1] - 161. * 2. / 1106.).abs() < 1e-6, "{shift:?}");
+    }
+
+    #[test]
+    fn meshes_used_longest_ago_are_forgotten() {
+        let all = vec![(9, 10), (2, 10), (5, 10), (7, 10)];
+        assert_eq!(forgotten(all.clone(), 40, 100), 0);
+        assert_eq!(forgotten(all.clone(), 25, 100), 6);
+        assert_eq!(forgotten(all, 0, 7), 6, "what's still in use stays");
     }
 
     #[test]
