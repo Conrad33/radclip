@@ -1,0 +1,51 @@
+# Every day, checks that RadPlayer still keeps other programs' overlays out (src/overlays.rs): downloads
+# what NVIDIA, Steam and Discord ship today, and has Windows refuse their overlays' DLLs. Their updates,
+# and Windows', can break that without anything changing here. A failure emails the repo owner and says
+# which overlay it was.
+name: Overlays
+
+on:
+  schedule:
+    - cron: '0 7 * * *'
+  workflow_dispatch:
+  pull_request:
+    paths: [src/overlays.rs, tools/overlay-dlls.sh, .github/workflows/overlays.yml]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  av:
+    uses: ./.github/workflows/av.yml
+
+  overlays:
+    needs: av
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # the version in rust-toolchain.toml
+      - run: rustup toolchain install --no-self-update
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: av
+          path: av
+      - run: Add-Content $env:GITHUB_PATH "$pwd\av"
+      - name: Download the overlays
+        id: download
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: tools/overlay-dlls.sh overlay-dlls
+      # even if one overlay couldn't be had, for the others
+      - name: Check they're refused
+        if: ${{ !cancelled() && steps.download.outcome != 'skipped' }}
+        env:
+          RADPLAYER_OVERLAY_DLLS: overlay-dlls
+        run: cargo test --locked overlay -- --include-ignored
