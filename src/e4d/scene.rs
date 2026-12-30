@@ -604,10 +604,6 @@ impl Stage {
         self.tops(&now, &mut out);
         self.on_boats(&now, &mut out);
         self.interface(&rec, &now, &mut out);
-        // the game's windows have a bar of their own
-        if let Some(b) = rec.boss_at(t).filter(|_| !(self.show.screen && rec.screen.windowed(t))) {
-            signs::boss(&mut self.assets, b, &mut out);
-        }
         out
     }
 

@@ -10,7 +10,6 @@ use super::cache::{Got, here};
 use super::flat::{Piece, Sprite};
 use super::json::{Json, array, flag, text, unsigned};
 use super::layout::moved;
-use super::read::plain;
 use super::recording::last_by;
 use super::signs::BOLD_FONT;
 use std::collections::{BTreeMap, HashMap};
@@ -36,6 +35,8 @@ const CHAT: i32 = 162;
 const CHAT_FONT: i32 = 495;
 const CHAT_LINE: i32 = 14;
 const SMALL_FONT: i32 = 494;
+/// The line over what's being typed.
+const CHAT_RULE: i32 = 0x80_7660;
 /// Its background, the bar along its bottom, and that bar's buttons with where they start.
 const CHAT_BACK: i32 = 1017;
 const CHAT_BAR: (i32, i32) = (1018, 23);
@@ -294,6 +295,34 @@ struct Window {
 
 type Slots = Vec<(i32, i32)>;
 
+/// A line of the chat: whose it is, if the game puts that before it, and what it says.
+#[derive(Debug, PartialEq)]
+struct Said {
+    who: String,
+    words: String,
+}
+
+impl Said {
+    /// As the game's script 84 has them, in the colours of its usual chat.
+    fn new(p: &Json) -> Self {
+        let (name, words) = (text(p, "name", ""), text(p, "text", ""));
+        // some kinds have something before a bar: who says it, or what a click on the line is for
+        let split = || words.split_once('|').unwrap_or(("", words));
+        let (who, words, colour) = match (text(p, "type", ""), text(p, "kind", "")) {
+            ("dialog", _) => (split().0, split().1, "004a23"),
+            ("npc_say", _) => (split().0, split().1, "0000ff"),
+            ("didyouknow", _) => ("", words, "006600"),
+            ("gamemessage" | "levelupmessage", _) => ("", split().1, ""),
+            (_, "own") => ("", words, "0000ff"),
+            _ => ("", words, ""),
+        };
+        let who = if who.is_empty() { name } else { who };
+        let words = if colour.is_empty() { words.into() } else { format!("<col={colour}>{words}") };
+        let who = if who.is_empty() { String::new() } else { format!("{who}:") };
+        Self { who, words }
+    }
+}
+
 /// A click the game leaves a cross at.
 #[derive(Debug)]
 struct Click {
@@ -323,7 +352,7 @@ pub struct Screen {
     canvases: Track<Canvas>,
     /// the tab that's open, or `None` when the interface stopped being recorded
     tabs: Track<Option<i32>>,
-    chat: Track<String>,
+    chat: Track<Said>,
     chat_in: Track<Option<i32>>,
     clicks: Track<Click>,
     zooms: Track<f64>,
@@ -404,15 +433,11 @@ impl Screen {
                 self.zooms.extend(zoom.map(|z| (t, z)));
             }
             "osrs.chatbox" => {
-                let (name, words) = (text(p, "name", ""), text(p, "text", ""));
+                let words = text(p, "text", "");
                 if self.chat.len() >= MAX_LINES || words.is_empty() || words.len() > 2000 {
                     return;
                 }
-                // what someone says in a window can start with their name
-                let words = words.replacen('|', ": ", usize::from(name.is_empty()));
-                // the game has what players say in blue
-                let words = if text(p, "kind", "") == "own" { format!("<col=0000ff>{words}") } else { words };
-                self.chat.push((t, if name.is_empty() { words } else { format!("{}: {words}", plain(name)) }));
+                self.chat.push((t, Said::new(p)));
             }
             "osrs.widgets" if p.get("canvas").is_some() => {
                 let Some(c) = self.canvas_of(p) else { return };
@@ -737,11 +762,21 @@ impl<'a> Drawing<'a> {
         if let Some(f) = self.have(font) {
             // the line at the bottom is for typing
             let bottom = bar - 6 - 16;
-            let most = ((bottom - y - 6).max(0) / CHAT_LINE) as usize;
+            self.out.push(Piece::area(x + 7, bottom, w - 14, 1, CHAT_RULE));
+            let most = ((bottom - y - 8).max(0) / CHAT_LINE) as usize;
             let last = last_by(&self.screen.chat, self.t, |l| l.0).map_or(0, |i| i + 1);
-            let all = self.screen.chat[..last].iter().rev().flat_map(|(_, l)| f.lines(l, w - 33).into_iter().rev());
-            for (i, l) in (0..).zip(all.take(most)) {
-                f.line(&mut self.out, &l, x + 10, bottom - i * CHAT_LINE - CHAT_LINE + f.ascent, 0, false, 0.);
+            // more lines of the same go under what's said, not under who says it
+            let all = self.screen.chat[..last].iter().rev().flat_map(|(_, l)| {
+                let who = f.lines(&l.who, i32::MAX).swap_remove(0);
+                let from = if who.is_empty() { 0 } else { f.long(&who) + 3 };
+                let mut lines: Vec<_> = f.lines(&l.words, w - 33 - from).into_iter().map(|l| (vec![], from, l)).collect();
+                lines[0].0 = who;
+                lines.into_iter().rev()
+            });
+            for (i, (who, from, l)) in (0..).zip(all.take(most)) {
+                let y = bottom - 2 - (i + 1) * CHAT_LINE + f.ascent;
+                f.line(&mut self.out, &who, x + 10, y, 0, false, 0.);
+                f.line(&mut self.out, &l, x + 10 + from, y, 0, false, 0.);
             }
         }
         for p in &mut self.out[first..] {
@@ -894,15 +929,15 @@ mod tests {
             &window(&json!([{"k": 9, "type": 0, "at": [0, 400, 519, 165]}, {"k": 10, "type": 3, "at": [0, 0, 1, 1]}])),
         );
         s.read("osrs.widgets", 1., &json!({"group": 162, "whole": true, "withheld": true, "parent": 548 << 16 | 9}));
-        s.read("osrs.chatbox", 1.5, &json!({"kind": "npc", "name": null, "text": "Bob|Hi"}));
-        s.read("osrs.chatbox", 1.6, &json!({"kind": "game", "text": "<col=ff0000>Done</col>"}));
+        s.read("osrs.chatbox", 1.5, &json!({"kind": "npc", "type": "dialog", "name": null, "text": "Bob|Hi"}));
+        s.read("osrs.chatbox", 1.6, &json!({"kind": "game", "type": "gamemessage", "text": "ID:1|@mes_hl_red@Done</col>"}));
         s.read("osrs.chatbox", 1.7, &json!({"kind": "own", "text": "Hello"}));
-        let said: Vec<_> = s.chat.iter().map(|c| &c.1[..]).collect();
-        assert_eq!(said, ["Bob: Hi", "<col=ff0000>Done</col>", "<col=0000ff>Hello"]);
+        let said: Vec<_> = s.chat.iter().map(|c| (&c.1.who[..], &c.1.words[..])).collect();
+        assert_eq!(said, [("Bob:", "<col=004a23>Hi"), ("", "@mes_hl_red@Done</col>"), ("", "<col=0000ff>Hello")]);
         let mut a = assets();
-        // the back, the bar, its eight buttons with a letter's shadow and the letter for each of theirs
+        // the back, the bar, its eight buttons with a letter's shadow and the letter for each of theirs, and a line
         let names = "AllGamePublicPrivateChannelClanTradeReport".len();
-        let frame = 2 + 8 + names * 2;
+        let frame = 2 + 8 + names * 2 + 1;
         let before = s.draw(&mut a, 1., &s.canvas(1.)).pieces;
         assert_eq!((before.len(), before[0].shown().unwrap()[0]), (frame + 1, [0., 400., 519., 542.]));
         assert_eq!(before[1].shown().unwrap()[0], [0., 542., 519., 565.]);
@@ -911,11 +946,37 @@ mod tests {
         let said = &all[frame..all.len() - 1];
         // the last line is above the one for typing
         let lines: Vec<_> = said.iter().map(|p| (p.at[1], p.colour)).collect();
-        assert_eq!((said.len(), lines[0], lines[5]), ("HelloDoneBob: Hi".len(), (506., [0, 0, 255, 255]), (492., [255, 0, 0, 255])));
-        assert_eq!((lines[9], said[0].at[0]), ((478., [0, 0, 0, 255]), 10.));
+        assert_eq!((said.len(), lines[0], lines[5]), ("HelloDoneBob:Hi".len(), (504., [0, 0, 255, 255]), (490., [224, 10, 25, 255])));
+        assert_eq!((lines[9], said[0].at[0]), ((476., [0, 0, 0, 255]), 10.));
+        // what's said starts 3 after who says it
+        assert_eq!((lines[13], said[13].at[0]), ((476., [0, 74, 35, 255]), 10. + 4. * 4. + 3.));
         assert_eq!(s.canvas(1.).view, [0, 0, 800, 600]);
         s.read("osrs.interface", 3., &json!({"closed": true}));
         assert_eq!(s.state(3.), None);
+    }
+
+    #[test]
+    fn chat_has_the_games_colours_and_wraps() {
+        let said = |kind: &str, of: &str, words: &str| {
+            let s = Said::new(&json!({"kind": of, "type": kind, "text": words}));
+            (s.who, s.words)
+        };
+        let is = |who: &str, words: &str| (who.to_owned(), words.to_owned());
+        assert_eq!(said("npc_say", "npc", "Bob|Hi"), is("Bob:", "<col=0000ff>Hi"));
+        assert_eq!(said("dialog", "npc", "Hi"), is("", "<col=004a23>Hi"));
+        assert_eq!(said("didyouknow", "game", "a|b"), is("", "<col=006600>a|b"));
+        assert_eq!(said("levelupmessage", "game", "5|Well done"), is("", "Well done"));
+        assert_eq!(said("spam", "game", "a|b"), is("", "a|b"));
+        let mut s = Screen::default();
+        let words = "word ".repeat(200);
+        s.read("osrs.chatbox", 1., &json!({"kind": "npc", "type": "npc_say", "text": format!("Bob|{words}")}));
+        let d = s.draw(&mut assets(), 1., &s.canvas(1.)).pieces;
+        let mut at: Vec<_> = d.iter().filter(|p| p.colour == [0, 0, 255, 255]).map(|p| (p.at[1], p.at[0])).collect();
+        at.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        let rows = at.chunk_by(|a, b| a.0 == b.0);
+        let starts: Vec<_> = rows.map(|r| r[0]).collect();
+        // eight lines, each under the first word, from the top of the chat; the start of it is cut off
+        assert_eq!(starts, (0..8).map(|i| (338. + 6. + f64::from(i) as f32 * 14., 29.)).collect::<Vec<_>>());
     }
 
     #[test]

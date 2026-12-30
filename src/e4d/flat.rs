@@ -110,13 +110,88 @@ pub struct Letter {
 
 const SPACE: u8 = b' ';
 
-/// Reads the tags about how letters look, line by line. Others are left out.
+/// The colours codes such as `@mes_hl_red@` stand for, from the game's script 9790. Those from `mes_hl_red`
+/// on are others where the chat is see-through, which recordings don't say: these are for the usual one.
+/// `league_txt` isn't here, as its colour is another for each league.
+const CODES: [(&str, i32); 50] = [
+    ("red", 0xff_0000),
+    ("gre", 0x00_ff00),
+    ("blu", 0x00_00ff),
+    ("yel", 0xff_ff00),
+    ("cya", 0x00_ffff),
+    ("mag", 0xff_00ff),
+    ("whi", 0xff_ffff),
+    ("bla", 0x00_0000),
+    ("dre", 0x80_0000),
+    ("dbl", 0x00_0080),
+    ("dma", 0x80_0080),
+    ("lre", 0xff_9040),
+    ("or1", 0xff_b000),
+    ("or2", 0xff_7000),
+    ("or3", 0xff_3000),
+    ("or4", 0xff_981f),
+    ("gr1", 0xc0_ff00),
+    ("gr2", 0x80_ff00),
+    ("gr3", 0x40_ff00),
+    ("sailing_customisation_highlight", 0xff_981f),
+    ("qj_normal", 0x00_0080),
+    ("qj_highlight", 0x80_0000),
+    ("qj_done", 0xff_0000),
+    ("ttip_list", 0x7f_7f7f),
+    ("ttip_emph_red", 0x7c_0808),
+    ("ttip_emph_red2", 0x7c_0808),
+    ("farm_dead", 0x7f_0000),
+    ("farm_diseased", 0x00_3f00),
+    ("mes_hl_red", 0xe0_0a19),
+    ("mes_hl_gre", 0x06_600c),
+    ("mes_hl_pur", 0x68_00bf),
+    ("mes_hl_mag", 0xef_0083),
+    ("mes_hl_blu", 0x00_00b2),
+    ("mes_hl_cya", 0x00_ffff),
+    ("mes_hl_ora", 0xb2_5000),
+    ("sail_txt", 0x00_5f7f),
+    ("tblock_txt", 0x4f_006f),
+    ("tempoross_warn", 0xd3_0b0b),
+    ("tempoross_info", 0x18_2ce5),
+    ("tempoross_win", 0x91_00b5),
+    ("tempoross_default", 0xd3_0b0b),
+    ("sw_mes_red", 0xb2_0000),
+    ("sw_mes_blu", 0x00_00b2),
+    ("sw_mes_pur", 0x7f_007f),
+    ("q_mes", 0x08_1190),
+    ("ap_mes", 0x00_00ff),
+    ("league_task_comp", 0x06_600c),
+    ("xmas_mes", 0x06_600c),
+    ("ach_comp", 0x06_600c),
+    ("hcm_wf", 0x7a_5b00),
+];
+
+/// A code such as `@red@` at the start of a text, and what's after it.
+fn coded(text: &str) -> Option<(&str, &str)> {
+    let (name, after) = text.strip_prefix('@')?.split_once('@')?;
+    let fits = |c: u8| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_';
+    (!name.is_empty() && name.bytes().all(fits)).then_some((name, after))
+}
+
+/// Reads the tags and codes about how letters look, line by line. Others are left out.
 fn letters(text: &str) -> Vec<Vec<Letter>> {
     const STRIKE: i32 = 0x80_0000;
     let mut lines = vec![vec![]];
     let mut style = Letter::default();
     let mut rest = text;
     while let Some(c) = rest.chars().next() {
+        if let Some((name, after)) = coded(rest) {
+            rest = after;
+            match name {
+                "clr" => style = Letter::default(),
+                "clr_u" => style.under = None,
+                "clr_str" => style.strike = None,
+                "clr_shad" => {}
+                // one that isn't known has the text's own colour, as `mes_normal` and `clr_col` do
+                _ => style.colour = CODES.iter().find(|k| k.0 == name).map(|k| k.1),
+            }
+            continue;
+        }
         let tag = if c == '<' { rest[1..].split_once('>') } else { None };
         let letter = if let Some((tag, after)) = tag {
             rest = after;
@@ -180,10 +255,6 @@ impl Font {
         Ok(Self { ascent: i32::from(sizes[256]), advances: sizes[..256].to_vec(), letters })
     }
 
-    pub fn width(&self, text: &str) -> i32 {
-        text.chars().map(|c| i32::from(self.advances[code(c)])).sum()
-    }
-
     /// Text from `x`, with the bottom of its letters at `y`.
     pub fn write(&self, out: &mut Vec<Piece>, text: &str, x: i32, y: i32, colour: i32, shadow: bool) {
         let mut x = x;
@@ -195,7 +266,8 @@ impl Font {
         }
     }
 
-    fn long(&self, line: &[Letter]) -> i32 {
+    /// How wide a line is.
+    pub fn long(&self, line: &[Letter]) -> i32 {
         line.iter().map(|l| i32::from(self.advances[usize::from(l.code)])).sum()
     }
 
@@ -277,9 +349,10 @@ impl Font {
         }
     }
 
-    /// Text around `x`, with a shadow.
+    /// Text on one line around `x`, with a shadow.
     pub fn centred(&self, out: &mut Vec<Piece>, text: &str, x: i32, y: i32, colour: i32) {
-        self.write(out, text, x - self.width(text) / 2, y, colour, true);
+        let line = letters(text).join(&Letter { code: SPACE, ..Letter::default() });
+        self.line(out, &line, x - self.long(&line) / 2, y, colour, true, 0.);
     }
 }
 
@@ -333,8 +406,6 @@ impl Piece {
 pub enum Anchor {
     /// so far above a point of the world
     Over([f64; 3], f64),
-    /// the middle of the top edge
-    Top,
 }
 
 /// Pieces that go together.
@@ -403,6 +474,7 @@ pub mod tests {
         assert_eq!(lines("one two three", 32), ["one two", "three"]);
         assert_eq!(lines("a<br>b <img=3><lt>c", 100), ["a", "b <c"]);
         assert_eq!(lines("<open", 4), ["<open"]);
+        assert_eq!(lines("@red@a @nothing_known@b me@here.com @ @@ @RED@", 400), ["a b me@here.com @ @@ @RED@"]);
         let place = |align, h| {
             let mut out = vec![];
             f.paragraph(&mut out, "ab <col=ff0000>cd</col>", [100, 50, 20, h], align, 0xff, false);
@@ -418,6 +490,19 @@ pub mod tests {
             out
         };
         assert_eq!((two.len(), two[1].at, two[5].at), (8, [2., 0.], [2., 12.]));
+    }
+
+    #[test]
+    fn codes_colour_what_follows() {
+        let colours = |t: &str| letters(t)[0].iter().map(|l| l.colour).collect::<Vec<_>>();
+        let (red, magenta) = (Some(0xff_0000), Some(0xef_0083));
+        assert_eq!(colours("a@red@b@mes_hl_mag@c</col>d"), [None, red, magenta, None]);
+        assert_eq!(colours("@red@a@mes_normal@b@red@c@not_known@d<col=ff0000>e@clr@f"), [red, None, red, None, red, None]);
+        let l = letters("<u>a@clr_u@b<str>c@clr_str@d");
+        assert_eq!(
+            l[0].iter().map(|l| (l.under.is_some(), l.strike.is_some())).collect::<Vec<_>>(),
+            [(true, false), (false, false), (false, true), (false, false)]
+        );
     }
 
     #[test]
