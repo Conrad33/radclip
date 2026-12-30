@@ -179,6 +179,8 @@ pub struct Stage {
     /// lists of scenery by the plane it's shown with and its square
     squares: HashMap<(i32, i32, i32), Vec<usize>>,
     floors: HashMap<(i32, i32, i32), Arc<Mesh>>,
+    /// the ground of the planes above one that's always shown from there, by square
+    tops: HashMap<(i32, i32, i32), Arc<Mesh>>,
     /// scenery that never moves, by its list and place in it
     placed: HashMap<(usize, usize), Option<Placed>>,
     meshes: HashMap<Pose, Arc<Mesh>>,
@@ -269,6 +271,7 @@ impl Stage {
             scene: usize::MAX,
             squares: HashMap::new(),
             floors: HashMap::new(),
+            tops: HashMap::new(),
             placed: HashMap::new(),
             meshes: HashMap::new(),
             decks: HashMap::new(),
@@ -291,6 +294,7 @@ impl Stage {
         self.scene = scene;
         self.squares.clear();
         self.floors.clear();
+        self.tops.clear();
         self.placed.clear();
         self.decks.clear();
         self.highs.clear();
@@ -361,6 +365,7 @@ impl Stage {
         self.effects(&now, &mut out);
         self.ground(&now, 0..=centre.plane, &mut out);
         self.scenery(&now, 0..=centre.plane, &mut out);
+        self.tops(&now, &mut out);
         self.on_boats(&now, &mut out);
         self.interface(&rec, &now, &mut out);
         // the game's windows have a bar of their own
@@ -852,6 +857,28 @@ impl Stage {
             if !mesh.solid.is_empty() {
                 let at = [f64::from(x0) * TILE, f64::from(y0) * TILE, 0.];
                 out.floor.push(Placed { mesh: mesh.clone(), at, yaw: 0, pitch: 0 });
+            }
+        }
+    }
+
+    /// The ground from the planes above that the game shows from the player's too, whatever roofs do: the
+    /// tops of walls, say.
+    fn tops(&mut self, now: &Moment, out: &mut Picture) {
+        for key @ (plane, sx, sy) in Self::around(now, now.centre.plane..=now.centre.plane) {
+            let (x0, y0) = (sx * SQUARE, sy * SQUARE);
+            if !self.tops.contains_key(&key) {
+                let Some(n) = maps::number(x0, y0).filter(|n| self.maps.get(n) == Some(&true)) else { continue };
+                let Got::Here(map) = self.assets.map(n) else { continue };
+                let mut tiles = vec![];
+                for (x, y) in (x0..x0 + SQUARE).flat_map(|x| (y0..y0 + SQUARE).map(move |y| (x, y))) {
+                    let above = now.terrain.stored_plane(x, y, plane) + 1..=3;
+                    tiles.extend(above.filter(|p| map.shown(*p, x, y)).filter_map(|p| now.terrain.tile(x, y, p)));
+                }
+                self.tops.insert(key, Arc::new(floor(&tiles, [x0, y0], true)));
+            }
+            let mesh = &self.tops[&key];
+            if !mesh.solid.is_empty() {
+                out.floor.push(Placed { mesh: mesh.clone(), at: [f64::from(x0) * TILE, f64::from(y0) * TILE, 0.], yaw: 0, pitch: 0 });
             }
         }
     }

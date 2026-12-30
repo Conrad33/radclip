@@ -1811,6 +1811,57 @@ mod tests {
         camera_keys(&std::env::var("RADCLIP_E4D").unwrap());
     }
 
+    /// How many tiles a second the camera really goes with a key held, as Windows repeats it: with several
+    /// frame rates, playing and paused.
+    #[test]
+    #[ignore = "needs a recording, and downloads from the archive"]
+    fn the_camera_is_as_fast_with_any_frame_rate() {
+        let _alone = hidden(&std::env::var("RADCLIP_E4D").unwrap());
+        let whole = |h: &Host| h.shown.is_some() && h.app.free_camera().is_some() && !h.app.engine.supply().loading;
+        assert!(spin(90_000, &whole));
+        let at = || with(|h| h.app.engine.view().loose).unwrap().unwrap();
+        let mut bad = vec![];
+        for playing in [false, true] {
+            for (key, fps) in [(VK_W, 30), (VK_A, 60), (VK_S, 144), (VK_D, 240), (VK_W, 1000)] {
+                with(|h| {
+                    h.app.engine.look(|v| v.loose = None);
+                    h.app.see_as_recorded(true);
+                    h.app.seek_to(1.0);
+                    h.app.set_playing(playing);
+                });
+                spin(300, &|_| false);
+                let (start, mut repeat, mut frames, mut from) = (Instant::now(), Instant::now(), 0, None);
+                pressed(key);
+                // full speed after 8 cycles
+                while start.elapsed() < Duration::from_millis(1700) {
+                    let frame = Instant::now();
+                    if repeat.elapsed() > Duration::from_millis(33) {
+                        with(|h| h.key(key, true));
+                        repeat = Instant::now();
+                    }
+                    step();
+                    frames += 1;
+                    if from.is_none() && start.elapsed() > Duration::from_millis(500) {
+                        (from, frames) = (Some((Instant::now(), at())), 0);
+                    }
+                    std::thread::sleep(Duration::from_secs_f64(1. / f64::from(fps)).saturating_sub(frame.elapsed()));
+                }
+                step();
+                let (t, a) = from.unwrap();
+                let (took, b) = (t.elapsed().as_secs_f64(), at());
+                with(|h| h.key_up(key));
+                spin(1500, &|h| !h.app.roam.active());
+                let speed = (a[0] - b[0]).hypot(a[1] - b[1]) / 128. / took;
+                println!("playing {playing}, {:.0} frames a second: {speed:.2} tiles a second", f64::from(frames) / took);
+                if (speed - 36. * 50. / 128.).abs() > 0.6 {
+                    bad.push(speed);
+                }
+            }
+        }
+        HOST.with(|h| h.borrow_mut().take());
+        assert!(bad.is_empty(), "{bad:?}");
+    }
+
     /// Takes the camera away from the player the moment a recording is shown for the first time:
     /// `RADCLIP_GAME` is a new folder for the game's files. Pictures on the way, and after it, go into
     /// `RADCLIP_SHOTS`.

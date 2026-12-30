@@ -155,6 +155,12 @@ pub mod tests {
         with(plane, x, y, SHOWN)
     }
 
+    /// A map's settings, with some tiles shown from below.
+    pub fn all_shown(at: &[(i32, i32, i32)]) -> Vec<u8> {
+        let shown = |i: usize| at.iter().any(|(p, x, y)| within(*p, *x, *y) == i);
+        (0..4 * PLANE).flat_map(|i| if shown(i) { vec![0, 49 + SHOWN, 0, 0] } else { vec![0, 0] }).collect()
+    }
+
     /// A map's settings, with one roofed tile that has floor 8.
     pub fn roofed(plane: i32, x: i32, y: i32) -> Vec<u8> {
         with(plane, x, y, ROOFED)
@@ -244,6 +250,46 @@ pub mod tests {
         let mut moved = recorded(10, true);
         moved.scenes[0].objects.iter_mut().take(5).for_each(|t| t[0].y += 1);
         assert_eq!(found(moved), (vec![], vec![]), "a map of another build isn't used");
+    }
+
+    #[test]
+    fn the_tops_of_walls_stay_without_roofs() {
+        use super::super::cache::tests::{Fake, later};
+        use super::super::{assets::Assets, cache, camera::Camera, read, scene::Stage};
+        use serde_json::json;
+        let mut things = vec![11];
+        (0..10).for_each(|i| things.extend([if i == 0 { 1 } else { 65 }, 10 << 2]));
+        things.extend([0, 0]);
+        let object = |i: i32| json!({"x": 3200 + i, "y": 3264, "plane": 0, "id": 10, "type": 10, "orientation": 0});
+        let row = |kind: &str, p| json!({"type": kind, "elapsed_s": 0., "payload": p});
+        let ground = |plane: i32| {
+            let mut p = json!({"base_x": 3200, "base_y": 3264, "plane": plane, "x": 0});
+            p["tiles"] = json!(vec![vec![json!([23_484, 0, 0, 0]); 104]; 20]);
+            p["heights"] = json!(vec![vec![0; 105]; 21]);
+            row("osrs.ground", p)
+        };
+        let rows = [
+            row("osrs.region", json!({"base_x": 3200, "base_y": 3264})),
+            ground(1),
+            ground(2),
+            row("osrs.object", json!({"objects": (0..10).map(object).collect::<Vec<_>>()})),
+        ];
+        let text = String::from_utf8(read::tests::file(1, &rows)).unwrap().replace("\"world_y\":3200", "\"world_y\":3270");
+        let rec = std::sync::Arc::new(read::recording(text.as_bytes(), || true).unwrap());
+        let faces = |shown: &[(i32, i32, i32)]| {
+            let mut fake = Fake::default();
+            fake.add(cache::MAPS, &[(NUMBER as u16, &[&all_shown(shown), &things])]);
+            let mut c = cache::Cache::new(fake);
+            c.wait = later();
+            let mut s = Stage::new(rec.clone(), Assets::new(c));
+            s.show.roofs = false;
+            let mut p = s.at(0.5);
+            s.eye(&mut p, 0.5, &Camera::default(), false);
+            p.floor.iter().map(|f| f.mesh.solid.len()).sum::<usize>()
+        };
+        let one = faces(&[(1, 3, 4)]);
+        assert!(one > 0);
+        assert_eq!((faces(&[]), faces(&[(1, 3, 4), (2, 3, 4), (1, 9, 9)])), (0, 3 * one));
     }
 
     #[test]

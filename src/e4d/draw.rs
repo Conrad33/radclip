@@ -868,7 +868,7 @@ mod tests {
     }
 
     /// Draws `RADCLIP_E4D`'s first recording at each of `RADCLIP_AT`'s times (as time, yaw, pitch and
-    /// zoom, separated by ;) into `RADCLIP_SHOTS`, as large as `RADCLIP_SHAPE` says (1280x720),
+    /// zoom, separated by ;, and a tile for the camera to look at instead of the player) into `RADCLIP_SHOTS`, as large as `RADCLIP_SHAPE` says (1280x720),
     /// without roofs if `RADCLIP_NO_ROOFS` is set.
     #[test]
     #[ignore = "needs a recording, and downloads from the archive"]
@@ -892,6 +892,10 @@ mod tests {
         for (n, at) in var("RADCLIP_AT").split(';').enumerate() {
             let v: Vec<f64> = at.split(',').map(|v| v.parse().unwrap()).collect();
             let camera = Camera { yaw: v[1], pitch: v[2], zoom: v[3] };
+            stage.loose = (v.len() > 5).then(|| {
+                let up = stage.rec.scenes[0].terrain.height(v[4], v[5], 0).unwrap_or(0.);
+                [v[4] * 128., v[5] * 128., f64::from(up)]
+            });
             // no zoom is the recorded camera
             for _ in 0..3 {
                 println!("from maps: {:?}", {
