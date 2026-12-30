@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC2329  # `try` runs the overlays' functions by name
+#
 # Downloads what NVIDIA, Steam and Discord ship today and puts their overlays' DLLs in a folder, for the
 # test that checks RadPlayer still keeps them out (src/overlays.rs, .github/workflows/overlays.yml).
 # Fails, naming the overlay, if one no longer has the DLL RadPlayer looks for, or can't be downloaded.
