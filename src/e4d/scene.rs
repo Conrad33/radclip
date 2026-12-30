@@ -47,9 +47,9 @@ const STEEP: f64 = 310.;
 /// The farthest down it looks, and how far over the ground a camera away from the player stays.
 const STEEPEST: f64 = 383.;
 const OVER: f64 = 48.;
-/// How many corners of meshes to keep (100 MB), and how many to make room for (9 MB) once there are more.
+/// How many corners of meshes to keep (180 MB), and how many to make room for (9 MB) once there are more.
 /// Those in this many of the last pictures stay.
-const KEEP: usize = 3 << 20;
+const KEEP: usize = 5 << 20;
 const SPARE: usize = 1 << 18;
 const LATELY: u64 = 60;
 /// The game's sprites on the minimap: the compass, dots (for items, creatures and players, in that order),
