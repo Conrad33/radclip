@@ -17,8 +17,8 @@ use super::sky::Sky;
 use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::RangeInclusive;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 
 /// The game's units along a tile.
 pub const TILE: f64 = 128.;
@@ -79,6 +79,29 @@ pub struct Mesh {
     pub clear: Vec<Vertex>,
     /// what's drawn over what, for people: by triangle, of the solid ones and then the clear ones
     pub order: Vec<u8>,
+    about: OnceLock<About>,
+}
+
+/// What's worked out about a mesh once.
+pub struct About {
+    /// a ball around all of it: its middle and how far it reaches from there
+    pub middle: [f32; 3],
+    pub reach: f32,
+    /// as one more than each's number
+    textures: HashSet<u32>,
+}
+
+impl Mesh {
+    pub fn about(&self) -> &About {
+        self.about.get_or_init(|| {
+            let all = || self.solid.iter().chain(&self.clear);
+            let side = |i: usize| all().fold([f32::MAX, f32::MIN], |[a, b], v| [a.min(v.at[i]), b.max(v.at[i])]);
+            let middle = [0, 1, 2].map(|i| side(i).iter().sum::<f32>() / 2.);
+            let far = |v: &Vertex| (0..3).map(|i| (v.at[i] - middle[i]).powi(2)).sum::<f32>();
+            let reach = all().map(far).fold(0., f32::max).sqrt();
+            About { middle, reach, textures: all().step_by(3).map(|v| v.texture).filter(|t| *t > 0).collect() }
+        })
+    }
 }
 
 #[derive(Clone)]
@@ -1086,8 +1109,8 @@ impl Picture {
     /// The textures it needs, as one more than each's number.
     pub fn textures(&self) -> std::collections::HashSet<u32> {
         let all = [&self.floor, &self.under, &self.people, &self.things].into_iter().flatten();
-        let all = all.flat_map(|p| p.mesh.solid.iter().chain(&p.mesh.clear).step_by(3));
-        all.chain(self.dome.iter().flat_map(|d| d.corners.iter().step_by(3))).map(|v| v.texture).filter(|t| *t > 0).collect()
+        let dome = self.dome.iter().flat_map(|d| d.corners.iter().step_by(3)).map(|v| v.texture).filter(|t| *t > 0);
+        all.flat_map(|p| p.mesh.about().textures.iter().copied()).chain(dome).collect()
     }
 }
 
@@ -1156,7 +1179,7 @@ fn under_bridge(scene: &Scene, o: &Object) -> bool {
 fn new_mesh(still: bool) -> Mesh {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
-    Mesh { id, still, solid: vec![], clear: vec![], order: vec![] }
+    Mesh { id, still, solid: vec![], clear: vec![], order: vec![], about: OnceLock::new() }
 }
 
 /// Lightness of a textured face as a grey to multiply its texture by.
@@ -1292,6 +1315,23 @@ impl Eye {
         let distance = self.distance + away * self.cos_pitch - up * self.sin_pitch;
         [right, away * self.sin_pitch + up * self.cos_pitch, distance]
     }
+
+    /// Whether some of a ball, with its middle at a point from the focus, can be in a picture `wide` times
+    /// as wide as it's high.
+    pub fn shows(&self, middle: [f32; 3], reach: f32, wide: f32) -> bool {
+        let [right, up, far] = self.see(middle);
+        // how far it is past a side of the picture
+        let past = |v: f32, scale: f32, shift: f32| {
+            let side = |way: f32| {
+                let to = 1. - way * shift;
+                (way * v * scale - to * far) / scale.hypot(to)
+            };
+            side(1.).max(side(-1.))
+        };
+        let out = past(right, self.focal / wide, self.shift[0]).max(past(up, self.focal, self.shift[1])).max(-far);
+        // and a little, as it's rounded
+        out <= reach + 1.
+    }
 }
 
 /// The order to draw someone's triangles in, as the game does: by priority, farthest first in each, with
@@ -1329,6 +1369,28 @@ const _: () = assert!(SCENE as i32 % SQUARE == 0);
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_what_cant_be_seen_is_left_out() {
+        let wide = 16. / 9.;
+        let mut eye = Eye::new(300., 200., 900., 0.8);
+        eye.shift = [0.2, -0.1];
+        let (mut shown, mut left_out) = (0, 0);
+        for i in 0..40i16 {
+            for (j, k) in (0..40i16).flat_map(|j| (0..10i16).map(move |k| (j, k))) {
+                let p = [f32::from(i - 20) * 150., f32::from(j - 20) * 150., f32::from(k) * 90.];
+                let [right, up, far] = eye.see(p);
+                let on = |v: f32, scale: f32, shift: f32| (v * scale / far + shift).abs() <= 1.;
+                let seen = far > 0. && on(right, eye.focal / wide, eye.shift[0]) && on(up, eye.focal, eye.shift[1]);
+                shown += i32::from(seen);
+                assert!(!seen || eye.shows(p, 0., wide));
+                // something around it reaches as far as it
+                assert!(!seen || eye.shows([p[0] + 300., p[1], p[2]], 300., wide));
+                left_out += i32::from(!eye.shows(p, 100., wide));
+            }
+        }
+        assert!(shown > 500 && left_out > 5000, "{shown} {left_out}");
+    }
 
     #[test]
     fn people_are_painted_by_priority_then_distance() {

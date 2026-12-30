@@ -329,18 +329,24 @@ impl Painter {
             return Ok(false);
         }
 
+        let focus = p.focus;
+        // what can't be seen isn't worked on
+        let wide = size.0 as f32 / size.1 as f32;
+        let [on_floor, in_under, in_things, in_people] = [&p.floor, &p.under, &p.things, &p.people].map(|all| {
+            let seen = |p: &&Placed| eye.shows(middle(p, focus), p.mesh.about().reach, wide);
+            all.iter().filter(seen).collect::<Vec<_>>()
+        });
         let mut moving = vec![];
         let mut run = |add: &mut dyn FnMut(&mut Vec<Vertex>)| {
             let from = moving.len() as u32;
             add(&mut moving);
             from..moving.len() as u32
         };
-        let focus = p.focus;
-        let floor = run(&mut |out| moved(out, &p.floor, focus));
-        let under = run(&mut |out| moved(out, &p.under, focus));
-        let things = run(&mut |out| moved(out, &p.things, focus));
-        let people: Vec<Run> = p.people.iter().map(|p| run(&mut |out| person(out, p, focus, eye))).collect();
-        let clear = run(&mut |out| see_through(out, p, eye));
+        let floor = run(&mut |out| moved(out, &on_floor, focus));
+        let under = run(&mut |out| moved(out, &in_under, focus));
+        let things = run(&mut |out| moved(out, &in_things, focus));
+        let people: Vec<Run> = in_people.iter().map(|p| run(&mut |out| person(out, p, focus, eye))).collect();
+        let clear = run(&mut |out| see_through(out, on_floor.iter().chain(&in_under).chain(&in_things), focus, eye));
         let dome = run(&mut |out| out.extend(p.dome.iter().flat_map(|d| &d.corners)));
         self.fill(&moving)?;
 
@@ -391,7 +397,7 @@ impl Painter {
         let [x, y, z] = eye.place();
         self.run_at(dome, [x, y, z, 0.]);
         self.state(true, None);
-        for (list, run) in [(&p.floor, floor), (&p.under, under), (&p.things, things)] {
+        for (list, run) in [(&on_floor, floor), (&in_under, under), (&in_things, things)] {
             self.run(run);
             self.stored(list, focus)?;
         }
@@ -517,7 +523,7 @@ impl Painter {
     }
 
     /// Draws meshes that don't move, from the graphics card's memory.
-    fn stored(&mut self, all: &[Placed], focus: [f64; 3]) -> Result<()> {
+    fn stored(&mut self, all: &[&Placed], focus: [f64; 3]) -> Result<()> {
         for p in all.iter().filter(|p| !moves(p) && !p.mesh.solid.is_empty()) {
             if !self.meshes.contains_key(&p.mesh.id) {
                 let m = self.store(&p.mesh)?;
@@ -723,6 +729,12 @@ fn from_focus(p: &Placed, focus: [f64; 3]) -> [f32; 3] {
     std::array::from_fn(|i| (p.at[i] - focus[i]) as f32)
 }
 
+/// Where the middle of a mesh is.
+fn middle(p: &Placed, focus: [f64; 3]) -> [f32; 3] {
+    let v = Vertex { at: p.mesh.about().middle, colour: [0; 4], uv: [0.; 2], texture: 0, lift: 0. };
+    placed(p, focus)(&v).at
+}
+
 /// Puts a mesh's vertices where it is, turned.
 fn placed(p: &Placed, focus: [f64; 3]) -> impl Fn(&Vertex) -> Vertex + use<> {
     let at = from_focus(p, focus);
@@ -736,7 +748,7 @@ fn placed(p: &Placed, focus: [f64; 3]) -> impl Fn(&Vertex) -> Vertex + use<> {
     }
 }
 
-fn moved(out: &mut Vec<Vertex>, all: &[Placed], focus: [f64; 3]) {
+fn moved(out: &mut Vec<Vertex>, all: &[&Placed], focus: [f64; 3]) {
     for p in all.iter().filter(|p| moves(p)) {
         out.extend(p.mesh.solid.iter().map(placed(p, focus)));
     }
@@ -757,10 +769,10 @@ fn person(out: &mut Vec<Vertex>, p: &Placed, focus: [f64; 3], eye: &Eye) {
 }
 
 /// See-through triangles of everything but people, farthest first.
-fn see_through(out: &mut Vec<Vertex>, p: &Picture, eye: &Eye) {
+fn see_through<'a>(out: &mut Vec<Vertex>, from: impl Iterator<Item = &'a &'a Placed>, focus: [f64; 3], eye: &Eye) {
     let mut all = vec![];
-    for m in [&p.floor, &p.under, &p.things].into_iter().flatten().filter(|m| !m.mesh.clear.is_empty()) {
-        all.extend(m.mesh.clear.iter().map(placed(m, p.focus)));
+    for m in from.filter(|m| !m.mesh.clear.is_empty()) {
+        all.extend(m.mesh.clear.iter().map(placed(m, focus)));
     }
     let mut order: Vec<(f32, &[Vertex; 3])> = all.as_chunks::<3>().0.iter().map(|t| (distance(eye, t), t)).collect();
     order.sort_by(|a, b| b.0.total_cmp(&a.0));
@@ -865,6 +877,73 @@ mod tests {
             }
         }
         assert_eq!(shown(0.8, [0.; 3], 1000., 1024.), [0; 3], "and only in its own direction");
+    }
+
+    /// How long each part of a picture takes while the camera flies around and turns in `RADCLIP_E4D`'s
+    /// first recording, playing and paused.
+    #[test]
+    #[ignore = "needs a recording, and downloads from the archive"]
+    fn a_flight_is_measured() {
+        let paths = std::env::var("RADCLIP_E4D").unwrap();
+        let rec = recording(std::fs::File::open(paths.split(';').next().unwrap()).unwrap(), || true).unwrap();
+        let cache = Cache::new(real(rec.revision, rec.made));
+        let mut stage = Stage::new(Arc::new(rec), Assets::new(cache));
+        all_here(&mut stage);
+        stage.assets.cache.wait = super::super::cache::tests::later();
+        let gpu = Gpu::new().unwrap();
+        let mut painter = Painter::new(gpu.clone()).unwrap();
+        let up = Uploader::new(gpu.clone());
+        let query = |kind| {
+            let (d, mut q) = (D3D11_QUERY_DESC { Query: kind, MiscFlags: 0 }, None);
+            // SAFETY: the descriptor and the out pointer are live locals.
+            unsafe { gpu.dev.CreateQuery(&raw const d, Some(&raw mut q)) }.unwrap();
+            q.unwrap()
+        };
+        let (whole, from, to) = (query(D3D11_QUERY_TIMESTAMP_DISJOINT), query(D3D11_QUERY_TIMESTAMP), query(D3D11_QUERY_TIMESTAMP));
+        let size = (2560, 1440);
+        stage.size = size;
+        for playing in [true, false] {
+            let mut took: [Vec<f64>; 4] = Default::default();
+            for i in 0..700 {
+                let t = 3. + if playing { f64::from(i) / 60. } else { 0. };
+                let turn = f64::from(i) / 700. * std::f64::consts::TAU;
+                let c = stage.rec.scenes[0].centre(t, false).unwrap();
+                stage.loose = Some([(c.x + 15. * turn.sin()) * 128., (c.y + 15. * turn.cos()) * 128., 200.]);
+                let start = std::time::Instant::now();
+                let mut p = stage.at(t);
+                let eye = stage.eye(&mut p, t, &Camera { yaw: f64::from(i) * 9., pitch: 200., zoom: 512. }, false);
+                let staged = start.elapsed();
+                // SAFETY: the queries are alive, and read into locals of their sizes once they're done.
+                let shown = unsafe {
+                    gpu.ctx.Begin(&whole);
+                    gpu.ctx.End(&from);
+                    let start = std::time::Instant::now();
+                    up.drawn(size, 0., 0., |to| painter.draw(&p, &eye, &mut stage.assets, to, size).map(|_| ())).unwrap();
+                    let drawn = start.elapsed();
+                    gpu.ctx.End(&to);
+                    gpu.ctx.End(&whole);
+                    let (mut d, mut a, mut b) = (D3D11_QUERY_DATA_TIMESTAMP_DISJOINT::default(), 0u64, 0u64);
+                    while gpu.ctx.GetData(&whole, Some((&raw mut d).cast()), size_of_val(&d) as u32, 0).is_err() || d.Frequency == 0 {}
+                    while gpu.ctx.GetData(&from, Some((&raw mut a).cast()), 8, 0).is_err() || a == 0 {}
+                    while gpu.ctx.GetData(&to, Some((&raw mut b).cast()), 8, 0).is_err() || b == 0 {}
+                    [staged.as_secs_f64(), drawn.as_secs_f64(), (b - a) as f64 / d.Frequency as f64]
+                };
+                // the first ones load things
+                if i >= 100 {
+                    let all = [shown[0], shown[1], shown[2], shown[0] + shown[1]];
+                    took.iter_mut().zip(all).for_each(|(t, v)| t.push(v * 1000.));
+                }
+            }
+            for (name, t) in ["what's in view", "drawing", "graphics card", "both on the processor"].iter().zip(&mut took) {
+                t.sort_by(f64::total_cmp);
+                let average = t.iter().sum::<f64>() / t.len() as f64;
+                println!(
+                    "playing {playing}, {name}: average {average:.2} ms, 99% {:.2}, worst {:.2}",
+                    t[t.len() * 99 / 100],
+                    t[t.len() - 1]
+                );
+            }
+        }
     }
 
     /// Draws `RADCLIP_E4D`'s first recording at each of `RADCLIP_AT`'s times (as time, yaw, pitch and
