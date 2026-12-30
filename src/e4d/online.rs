@@ -5,15 +5,15 @@
 //! what each table's checksum is, and the table each group's.
 
 use super::bytes::{Bad, Bytes, Res, check};
-use super::cache::{Check, Groups, INDEX, MAPS, MAX_GROUP, Traffic, Want, checked, unpack};
+use super::cache::*;
+use super::defs;
 use super::json::{Json, array, text, time};
-use crate::{process, update};
+use super::web::Web;
+use std::cell::OnceCell;
 use std::hash::{Hash, Hasher};
-use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 const SITE: &str = "archive.openrs2.org";
@@ -23,6 +23,29 @@ const KEEP: u64 = 256 << 20;
 const REST: Duration = Duration::from_secs(20);
 /// The archive's list of copies of the game's data, as kept on disk.
 const LIST: &str = "copies.json";
+/// What nearly every recording needs, asked for together with the list of tables: other tables, and definitions.
+const FIRST: [(u8, u32); 20] = [
+    (INDEX, CONFIG as u32),
+    (INDEX, FRAMES as u32),
+    (INDEX, BASES as u32),
+    (INDEX, MODELS as u32),
+    (INDEX, SPRITES as u32),
+    (INDEX, TEXTURES as u32),
+    (INDEX, MAPS as u32),
+    (INDEX, INTERFACES as u32),
+    (INDEX, FONTS as u32),
+    (INDEX, SOUNDS as u32),
+    (CONFIG, defs::OBJECT),
+    (CONFIG, defs::NPC),
+    (CONFIG, defs::ITEM),
+    (CONFIG, defs::KIT),
+    (CONFIG, defs::SEQUENCE),
+    (CONFIG, defs::SPOT),
+    (CONFIG, defs::FLOOR),
+    (CONFIG, defs::UNDER),
+    (CONFIG, defs::SIGN),
+    (TEXTURES, 0),
+];
 const HOUR: i64 = 3600;
 const DAY: i64 = 24 * HOUR;
 
@@ -53,8 +76,8 @@ pub struct Supply {
 
 pub type Shared = Arc<Mutex<Supply>>;
 
-/// Downloads each address to a file, counting them as they come. The files say what worked.
-type Download = Box<dyn Fn(&[(String, PathBuf)], &AtomicUsize) + Send>;
+/// Downloads each path of the site to a file, counting them as they come. The files say what worked.
+type Download = Box<dyn Fn(&[(String, PathBuf)], &Traffic) + Send>;
 
 /// The archive's data for a recording.
 pub struct Files {
@@ -83,7 +106,17 @@ impl Files {
 /// Where the game's data is kept, and what downloads it, `many` at once.
 #[cfg(not(test))]
 fn place(many: usize) -> (PathBuf, Download) {
-    (crate::settings::dir().join("game"), Box::new(move |all, done| curl(all, done, many)))
+    (crate::settings::dir().join("game"), web(many))
+}
+
+/// Downloads from the archive, with one session from the first time on.
+fn web(many: usize) -> Download {
+    let web = OnceCell::new();
+    Box::new(move |all, traffic| {
+        if let Some(w) = web.get_or_init(|| Web::new(SITE, 443, true, many)) {
+            w.get(all, traffic);
+        }
+    })
 }
 
 /// Tests don't use this PC's files or the network, but those that try a real recording do download.
@@ -138,6 +171,10 @@ impl Groups for Files {
         self.supply().missing |= wants.iter().any(|w| !map(w));
         let out = self.online.fetch(wants);
         let mut s = self.supply();
+        if self.online.traffic.closed.load(Ordering::Relaxed) {
+            // it can be about another recording by now
+            return out;
+        }
         s.failed |= out.iter().any(Res::is_err);
         s.found |= out.iter().any(Res::is_ok);
         drop(s);
@@ -208,11 +245,11 @@ impl Online {
             }
         }
         let part = |i: usize| path(&format!("{}.{}-{}.part", all[i].1, std::process::id(), self.number));
-        let list: Vec<_> = rest.iter().map(|i| (format!("https://{SITE}{}", all[*i].0), part(*i))).collect();
+        let list: Vec<_> = rest.iter().map(|i| (all[*i].0.clone(), part(*i))).collect();
         // what's on disk already is here
         self.traffic.done.store(all.len() - rest.len(), Ordering::Relaxed);
         self.traffic.busy.store(true, Ordering::Relaxed);
-        (self.download)(&list, &self.traffic.done);
+        (self.download)(&list, &self.traffic);
         self.traffic.busy.store(false, Ordering::Relaxed);
         let mut any = false;
         for i in rest {
@@ -239,8 +276,8 @@ impl Online {
             return Ok(());
         }
         let id = self.copy()?;
-        let url = format!("/caches/runescape/{id}/archives/255/groups/255.dat");
-        let raw = self.one(url, format!("{id}-tables.dat"), |raw| checked(raw, None))?;
+        let all = self.first(id);
+        let raw = self.get(&all, |_, raw| checked(raw, None)).swap_remove(0)?;
         let tables = unpack(&raw)?;
         let mut b = Bytes::new(&tables);
         let entry = |_| Ok(Check { crc: b.i32()? as u32, version: b.i32()? as u32 });
@@ -250,7 +287,30 @@ impl Online {
     }
 }
 
+/// Where a group of a copy is in the archive.
+fn of_copy(id: u64, archive: u8, group: u32) -> String {
+    format!("/caches/runescape/{id}/archives/{archive}/groups/{group}.dat")
+}
+
+/// What a group is kept as until it's known which one it should be.
+fn early(id: u64, archive: u8, group: u32) -> String {
+    format!("{id}-{archive}-{group}.dat")
+}
+
 impl Online {
+    /// A copy's list of tables, and with it what's needed next if there's none of that here.
+    fn first(&self, id: u64) -> Vec<(String, String)> {
+        let list = (of_copy(id, INDEX, INDEX.into()), format!("{id}-tables.dat"));
+        let mut all = vec![list];
+        if !self.folder.join(&all[0].1).exists() {
+            let names = std::fs::read_dir(&self.folder).into_iter().flatten().filter_map(|e| e.ok()?.file_name().into_string().ok());
+            let here: Vec<String> = names.collect();
+            let new = FIRST.iter().filter(|(a, g)| !here.iter().any(|n| n.starts_with(&format!("{a}-{g}-"))));
+            all.extend(new.map(|(a, g)| (of_copy(id, *a, *g), early(id, *a, *g))));
+        }
+        all
+    }
+
     /// The archive's number for the copy to use. Its list is kept, as it's long, but the choice isn't: the
     /// copy a recording needs may only be added later.
     fn copy(&mut self) -> Res<u64> {
@@ -294,7 +354,7 @@ impl Groups for Online {
             };
             let (a, g) = (w.archive, w.group);
             let url = match (check, &self.game) {
-                (Some(_), Some((id, _))) if a == INDEX => format!("/caches/runescape/{id}/archives/255/groups/{g}.dat"),
+                (Some(_), Some((id, _))) if a == INDEX => of_copy(*id, a, g),
                 (Some(c), _) => {
                     // as the archive writes them: signed
                     let (version, crc) = (c.version as i32, c.crc as i32);
@@ -303,8 +363,13 @@ impl Groups for Online {
                 (None, _) => return wants.iter().map(|_| Err(Bad("couldn't be downloaded"))).collect(),
             };
             let c = check.unwrap_or(Check { version: 0, crc: 0 });
+            let name = format!("{a}-{g}-{:x}-{:08x}.dat", c.version, c.crc);
+            if let Some((id, _)) = self.game.as_ref().filter(|_| FIRST.contains(&(a, g)) && !self.folder.join(&name).exists()) {
+                // it's looked at like any other
+                let _ = std::fs::rename(self.folder.join(early(*id, a, g)), self.folder.join(&name));
+            }
             checks.push(check);
-            all.push((url, format!("{a}-{g}-{:x}-{:08x}.dat", c.version, c.crc)));
+            all.push((url, name));
         }
         self.get(&all, |i, raw| checked(raw, checks[i]))
     }
@@ -420,53 +485,6 @@ fn tidy(folder: &Path, most: u64) {
     }
 }
 
-/// Whether curl can unpack replies, from what `curl -V` says. Some of Windows' versions can't, and stop if
-/// they're told to ask for packed ones.
-fn unpacks(version: &str) -> bool {
-    version.lines().any(|l| l.starts_with("Features:") && l.split_whitespace().any(|f| f == "libz"))
-}
-
-/// What to download, for curl's `--config`. The files are only named: a curl without Unicode support reads
-/// this in the system's code page, where the folder's name can come out as another.
-fn asks(all: &[(String, PathBuf)]) -> String {
-    let name = |to: &Path| to.file_name().unwrap_or_default().to_string_lossy().into_owned();
-    all.iter().flat_map(|(url, to)| ["url = \"", url, "\"\noutput = \"", &name(to), "\"\n"].map(String::from)).collect()
-}
-
-/// Downloads with Windows' curl, `many` at once, trying again after a while if the site is busy. The files
-/// are all in one folder.
-fn curl(all: &[(String, PathBuf)], done: &AtomicUsize, many: usize) {
-    static UNPACKS: OnceLock<bool> = OnceLock::new();
-    let Some(folder) = all.first().and_then(|(_, to)| to.parent()) else { return };
-    let packed = *UNPACKS.get_or_init(|| {
-        let mut c = Command::new("curl.exe");
-        process::no_window(&mut c);
-        c.arg("-V").stdin(Stdio::null()).output().is_ok_and(|o| unpacks(&String::from_utf8_lossy(&o.stdout)))
-    });
-    let mut c = update::curl();
-    c.current_dir(folder);
-    c.args(["--proto", "=https", "--proto-redir", "=https", "--connect-timeout", "10", "--max-time", "60"]);
-    c.args(["--max-filesize", &MAX_GROUP.to_string(), "--parallel", "--parallel-max", &many.to_string(), "--config", "-"]);
-    if packed {
-        c.arg("--compressed");
-    }
-    // a line for each as it ends
-    c.args(["--write-out", "%{stderr}ended\\n"]);
-    c.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped());
-    let Ok(mut child) = c.spawn() else { return };
-    process::track(&child);
-    if let Some(mut input) = child.stdin.take() {
-        let _ = input.write_all(asks(all).as_bytes());
-    }
-    if let Some(out) = child.stderr.take() {
-        let ended = BufReader::new(out).lines().map_while(Result::ok).filter(|l| l.ends_with("ended"));
-        for _ in ended {
-            done.fetch_add(1, Ordering::Relaxed);
-        }
-    }
-    let _ = child.wait();
-}
-
 #[cfg(test)]
 pub mod tests {
     use super::super::cache::tests::{archive, plain};
@@ -478,16 +496,16 @@ pub mod tests {
     /// Where the tests that try real recordings keep what they download.
     pub fn place(many: usize) -> (PathBuf, Download) {
         let folder = std::env::var_os("RADCLIP_GAME").map(PathBuf::from);
-        (folder.unwrap_or_else(|| std::env::temp_dir().join("radplayer-test-game")), Box::new(move |all, done| curl(all, done, many)))
+        (folder.unwrap_or_else(|| std::env::temp_dir().join("radplayer-test-game")), web(many))
     }
 
     /// The builds of recordings that something was downloaded for, or would have been outside of tests.
     pub static ASKED: Mutex<Vec<i32>> = Mutex::new(vec![]);
 
     pub fn noted(revision: i32, download: Download) -> Download {
-        Box::new(move |all, done| {
+        Box::new(move |all, traffic| {
             ASKED.lock().unwrap().push(revision);
-            download(all, done);
+            download(all, traffic);
         })
     }
 
@@ -541,10 +559,11 @@ pub mod tests {
             let ever = ever.clone();
             let count = Arc::new(Mutex::new((0, 0, 0)));
             let tally = count.clone();
-            let download = move |all: &[(String, PathBuf)], done: &AtomicUsize| {
-                let before = done.load(Ordering::Relaxed);
+            let from = web(8);
+            let download = move |all: &[(String, PathBuf)], traffic: &Traffic| {
+                let before = traffic.done.load(Ordering::Relaxed);
                 let t = Instant::now();
-                curl(all, done, 8);
+                from(all, traffic);
                 let mut kinds: std::collections::BTreeMap<String, (usize, u64)> = std::collections::BTreeMap::new();
                 for (url, to) in all {
                     *ever.lock().unwrap().entry(url.clone()).or_default() += 1;
@@ -553,7 +572,7 @@ pub mod tests {
                     *k = (k.0 + 1, k.1 + std::fs::metadata(to).map_or(0, |m| m.len()));
                 }
                 println!("  {i}: {} in {:?}: {kinds:?}", all.len(), t.elapsed());
-                assert_eq!(done.load(Ordering::Relaxed) - before, all.len(), "each is counted");
+                assert_eq!(traffic.done.load(Ordering::Relaxed) - before, all.len(), "each is counted");
                 all.iter().filter(|a| !a.1.exists()).for_each(|a| println!("failed: {}", a.0));
                 let mut n = tally.lock().unwrap();
                 n.0 += all.len();
@@ -668,10 +687,10 @@ pub mod tests {
         let (dir, log, pages) = (folder.clone(), asked.clone(), Arc::new(pages));
         let make = move || {
             let (log, pages) = (log.clone(), pages.clone());
-            let download = move |all: &[(String, PathBuf)], _: &AtomicUsize| {
+            let download = move |all: &[(String, PathBuf)], _: &Traffic| {
                 for (url, to) in all {
                     log.lock().unwrap().push(url.clone());
-                    if let Some(p) = pages.get(url.trim_start_matches("https://archive.openrs2.org")) {
+                    if let Some(p) = pages.get(url) {
                         std::fs::write(to, p).unwrap();
                     }
                 }
@@ -709,10 +728,16 @@ pub mod tests {
         let mut o = make();
         assert!(o.fetch(&[TABLE])[0].is_ok());
         assert_eq!(o.fetch(&[model])[0], Ok(plain(b"model")));
-        assert_eq!(asked.lock().unwrap().len(), 4);
+        let first = std::mem::take(&mut *asked.lock().unwrap());
+        // the list of copies, that of tables with what's always needed, and the model
+        assert_eq!(first.len(), 2 + FIRST.len() + 1);
+        assert_eq!(first.iter().filter(|a| a.ends_with("/255/groups/7.dat")).count(), 1);
         let mut again = make();
         assert!(again.fetch(&[TABLE])[0].is_ok() && again.fetch(&[model])[0].is_ok());
-        assert_eq!(asked.lock().unwrap().len(), 4, "the second time it's all on disk");
+        assert!(asked.lock().unwrap().is_empty(), "the second time it's all on disk");
+        std::fs::remove_file(folder.join("77-tables.dat")).unwrap();
+        assert!(make().fetch(&[TABLE])[0].is_ok());
+        assert!(!asked.lock().unwrap().iter().any(|a| a.ends_with("/255/groups/7.dat")), "there's one already");
         std::fs::remove_dir_all(folder).unwrap();
     }
 
@@ -846,17 +871,6 @@ pub mod tests {
         tidy(&folder, 1);
         assert!(!ready.is());
         std::fs::remove_dir_all(folder).unwrap();
-    }
-
-    #[test]
-    fn older_versions_of_curl_are_asked_for_what_they_can_do() {
-        let version =
-            |features: &str| format!("curl 8.0.1 (Windows) libcurl/8.0.1 Schannel\r\nProtocols: http https\r\nFeatures: {features}\r\n");
-        assert!(unpacks(&version("HSTS libz SSL")));
-        assert!(!unpacks(&version("AsynchDNS HSTS IPv6 SSL")) && !unpacks(""));
-        // and aren't given a folder they could misread
-        let all = [("https://a/1".to_string(), PathBuf::from("C:\\Users\\Jörg\\game\\1.dat.part"))];
-        assert_eq!(asks(&all), "url = \"https://a/1\"\noutput = \"1.dat.part\"\n");
     }
 
     #[test]

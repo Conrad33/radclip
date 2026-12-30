@@ -71,7 +71,8 @@ decoded ones.
   recording's build (`Map::fits`), not in instances. What was recorded always counts over the maps.
 - A model as it stands in one frame of an animation is kept for a while (`Stage::meshes`), up to `KEEP`
   corners. That is most of the memory a recording takes.
-- The game's files come through `cache.rs`, on its own thread, from archive.openrs2.org (`online.rs`),
+- The game's files come through `cache.rs`, on its own thread, from archive.openrs2.org (`online.rs`), with
+  Windows' own HTTP client (`web.rs`: one session while a recording is open, HTTPS only, nothing about the user),
   without asking, but only while a recording is open: never at startup or for other videos. RuneLite's own
   copy is never read. `choose` picks the archive's copy for the recording's build and time, and `look_again`
   says when to ask for a newer list. Downloads are checked against the checksums in the game's own tables,

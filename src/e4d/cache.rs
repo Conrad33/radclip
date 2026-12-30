@@ -63,6 +63,8 @@ pub struct Traffic {
     pub busy: AtomicBool,
     /// how many of the groups being fetched have come
     pub done: AtomicUsize,
+    /// nothing is needed any more: what's on its way is stopped
+    pub closed: AtomicBool,
 }
 
 /// The part of `raw` that's a container, without the version the game keeps after it.
@@ -242,8 +244,8 @@ macro_rules! here {
 pub(super) use here;
 
 type Key = (u8, u32);
-/// How many groups to ask a source for together: as each time takes a new connection, many if they're
-/// needed now, and fewer ahead of time, so that what's needed next doesn't wait long.
+/// How many groups to ask a source for together: many if they're needed now, as each time waits for the last
+/// of them, and fewer ahead of time, so that what's needed next doesn't wait long.
 const AT_ONCE: usize = 256;
 const AHEAD_AT_ONCE: usize = 64;
 /// The archives whose tables are always needed, after `CONFIG`'s.
@@ -400,6 +402,7 @@ impl Cache {
 
 impl Drop for Cache {
     fn drop(&mut self) {
+        self.traffic.closed.store(true, Ordering::Relaxed);
         self.shared.lock().closed = true;
         self.shared.cv.notify_all();
     }

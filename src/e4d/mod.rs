@@ -32,6 +32,7 @@ mod sky;
 mod synth;
 mod voice;
 mod vorbis;
+mod web;
 
 pub use camera::{Camera, Held, Roam, Turn};
 pub use mix::{TRACKS, wav};
