@@ -12,7 +12,7 @@ use crate::exchange::{Drop, clipboard, clipboard_text, copy_file, copy_picture, 
 use crate::gpu::{Frame, Gpu, Renderer};
 use crate::logic::{keys, player::fit_box};
 use crate::picture::{Pixels, png};
-use crate::ui::{Ui, key_of};
+use crate::ui::{CAMERA_KEYS, Ui, key_of};
 use crate::{recover, timing};
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicIsize, Ordering};
@@ -674,6 +674,11 @@ impl Host {
         if ctrl {
             return false;
         }
+        // these move a recording's camera for as long as they're held
+        if let Some(k) = ek.filter(|k| CAMERA_KEYS.contains(k) && a.recording() && !a.about.open && !u.menu_open()) {
+            u.key(k, true, repeat);
+            return true;
+        }
         let k = match vk {
             VK_MEDIA_PLAY_PAUSE => {
                 a.toggle();
@@ -700,9 +705,11 @@ impl Host {
         if self.step_key == vk.0 {
             self.app.hold_end();
         }
-        if let (Some(u), Some(k)) = (&mut self.ui, key_of(vk.0)) {
+        if let Some(u) = &mut self.ui {
             u.modifiers(down_(VK_SHIFT), down_(VK_CONTROL), down_(VK_MENU));
-            u.key(k, false, false);
+            if let Some(k) = key_of(vk.0) {
+                u.key(k, false, false);
+            }
         }
     }
 
@@ -716,6 +723,10 @@ impl Host {
         }
         // Space presses what Tab reached, in `key`
         if c == ' ' && u.focused() || self.app.about.open {
+            return;
+        }
+        // F moves the free camera down
+        if c.eq_ignore_ascii_case(&'f') && self.app.free_camera() == Some(true) {
             return;
         }
         if let Some(a) = keys::typed(c, down_(VK_SHIFT)) {
@@ -1665,7 +1676,7 @@ mod tests {
         let file = recordings.join("switches.e4d");
         std::fs::write(&file, crate::e4d::read::tests::file(4, &rows)).unwrap();
         app.open_path(&file.to_string_lossy());
-        until(&mut app, "the other recording", |a| a.ready() && a.starting.is_none() && a.recorded_view().is_some());
+        until(&mut app, "the other recording", |a| a.ready() && a.starting.is_none() && a.free_camera().is_some());
         app.set_playing(false);
         app.seek_to(1.0);
         app.show(Open::Settings);

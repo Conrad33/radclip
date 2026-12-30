@@ -2,7 +2,7 @@
 
 use super::assets::Assets;
 use super::cache::Cache;
-use super::camera::Camera;
+use super::camera::{Camera, Room};
 use super::draw::Painter;
 use super::film::Film;
 use super::mix::{Mixer, TRACKS};
@@ -20,7 +20,6 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-/// What an export says when it needs game files nobody has said yes to downloading.
 pub const FPS: f64 = 60.;
 /// How long what's on screen stays while something downloads, before that's shown instead.
 const LONG: Duration = Duration::from_millis(600);
@@ -39,6 +38,8 @@ pub struct View {
     pub camera: Camera,
     /// from where it was seen in the game instead, if that's recorded
     pub recorded: bool,
+    /// what the camera turns around instead of the player, in the game's units
+    pub loose: Option<[f64; 3]>,
     /// what's shown of the game's interface, where it's recorded
     pub show: Show,
     pub size: (u32, u32),
@@ -46,8 +47,16 @@ pub struct View {
 
 impl Default for View {
     fn default() -> Self {
-        Self { camera: Camera::default(), recorded: true, show: Show::default(), size: (1280, 720) }
+        Self { camera: Camera::default(), recorded: true, loose: None, show: Show::default(), size: (1280, 720) }
     }
+}
+
+/// Where a picture was seen from, as a camera that turns around a point, and where that can be.
+#[derive(Clone, Copy, Debug)]
+pub struct Pose {
+    pub camera: Camera,
+    pub at: [f64; 3],
+    pub room: Room,
 }
 
 /// Everyone in a picture by name, and where the game's camera is in it.
@@ -69,6 +78,9 @@ pub struct Player {
     pub who: Who,
     /// the game's own camera in the last frame drawn, as one that turns around the player
     pub orbit: Option<Camera>,
+    pub pose: Option<Pose>,
+    /// how much had arrived when a frame was last drawn without something, if it still lacks that
+    lacking: Option<u64>,
     /// how things were when a frame last couldn't be drawn as something isn't here, if that's still so
     short: Option<u64>,
     /// since when it can't be, whether that's for a download, and how much was here (0 to 1)
@@ -103,6 +115,8 @@ impl Player {
             #[cfg(test)]
             who: Who::default(),
             orbit: None,
+            pose: None,
+            lacking: None,
             short: None,
             waiting: None,
             ahead: Some(0.),
@@ -176,6 +190,11 @@ impl Player {
         self.short.is_some_and(|s| s == self.stage.assets.cache.arrived())
     }
 
+    /// Whether the last frame was drawn without something, and more has come since.
+    pub fn more(&self) -> bool {
+        self.lacking.is_some_and(|a| a != self.stage.assets.cache.arrived())
+    }
+
     /// Says how waiting for a frame goes. True once it's no use to go on showing what was there before:
     /// it's a download that takes a while.
     pub fn wait(&mut self) -> bool {
@@ -233,7 +252,7 @@ impl Player {
     }
 
     /// Draws a frame, waiting up to `wait` for things that aren't here yet. None if some still aren't: a
-    /// scene without them isn't shown.
+    /// scene without them isn't shown. While the camera is away from the player, it's shown without them.
     pub fn draw(&mut self, up: &Uploader, i: i64, wait: Duration) -> Result<Option<Frame>, String> {
         let arrived = self.stage.assets.cache.arrived();
         (self.stage.assets.cache.wait, self.stage.assets.cache.ahead) = (Instant::now() + wait, false);
@@ -241,8 +260,11 @@ impl Player {
         self.stage.still = self.still == Some(i);
         // rounded, a frame can be just before its tick
         let t = i as f64 / FPS + if self.stage.still { 1e-4 } else { 0. };
-        let mut frame = self.frame(up, t, 1. / FPS, self.view.size)?;
-        if frame.is_some() && self.waiting.is_some_and(|w| w.1) && !self.soon(t) {
+        let loose = self.view.loose.is_some();
+        let (frame, whole) = self.frame(up, t, 1. / FPS, self.view.size, loose)?;
+        self.lacking = (loose && !whole).then_some(arrived);
+        let mut frame = (whole || loose).then_some(frame);
+        if whole && !loose && self.waiting.is_some_and(|w| w.1) && !self.soon(t) {
             frame = None;
         }
         self.short = frame.is_none().then_some(arrived);
@@ -281,31 +303,40 @@ impl Player {
     fn whole(&mut self, up: &Uploader, t: f64, size: (u32, u32), go_on: &dyn Fn() -> bool) -> Result<Frame, String> {
         while go_on() {
             self.stage.assets.cache.wait = Instant::now() + Duration::from_millis(200);
-            if let Some(frame) = self.frame(up, t, 0., size)? {
+            if let (frame, true) = self.frame(up, t, 0., size, false)? {
                 return Ok(frame);
             }
         }
         Err("cancelled".into())
     }
 
-    /// None if something in it isn't here yet.
-    fn frame(&mut self, up: &Uploader, t: f64, dur: f64, size: (u32, u32)) -> Result<Option<Frame>, String> {
+    /// A picture, and whether everything in it is here. It's only drawn if so, or `anyway`.
+    fn frame(&mut self, up: &Uploader, t: f64, dur: f64, size: (u32, u32), anyway: bool) -> Result<(Frame, bool), String> {
         let painter = painter(&mut self.painter, up).map_err(gone)?;
         (self.stage.show, self.stage.size) = (self.view.show, size);
+        let keep = |at: [f64; 3]| self.stage.room(t, [at[0], at[1]])?.keep(at);
+        self.stage.loose = self.view.loose.and_then(keep);
+        self.stage.own = self.view.recorded && self.view.loose.is_none();
         let mut picture = self.stage.at(t);
+        picture.anyway = anyway;
         self.orbit = picture.orbit();
         #[cfg(test)]
         {
             self.who = (picture.who.clone(), picture.seen.map(|s| s.at));
         }
         let eye = self.stage.eye(&mut picture, t, &self.view.camera, self.view.recorded);
+        let camera = match self.orbit.filter(|_| self.stage.own) {
+            Some(c) => c,
+            None => Camera { pitch: eye.pitch(), ..self.view.camera },
+        };
+        let at = picture.around(&eye, camera, self.stage.rec.screen.view_height());
+        self.pose = self.stage.room(t, [at[0], at[1]]).map(|room| Pose { camera, at, room });
         let mut whole = false;
         let frame = up.drawn(size, t, dur, |to| {
             whole = painter.draw(&picture, &eye, &mut self.stage.assets, to, size)?;
             Ok(())
         });
-        let frame = frame.map_err(gone)?;
-        Ok(whole.then_some(frame))
+        Ok((frame.map_err(gone)?, whole))
     }
 }
 
@@ -324,6 +355,7 @@ fn painter<'a>(has: &'a mut Option<Painter>, up: &Uploader) -> windows::core::Re
 pub struct Shot {
     pub camera: Camera,
     pub recorded: bool,
+    pub loose: Option<[f64; 3]>,
     pub show: Show,
 }
 
@@ -372,12 +404,12 @@ impl Filmed {
     /// downloaded for them if `download` says so.
     pub fn small(path: &str, download: bool, go_on: impl FnMut() -> bool) -> Result<Self, String> {
         let supply = Arc::new(Mutex::new(Supply { offline: !download, quiet: true, ..Supply::default() }));
-        Self::with(supply, path, Shot { camera: Camera::default(), recorded: true, show: View::default().show }, go_on)
+        Self::with(supply, path, Shot { camera: Camera::default(), recorded: true, loose: None, show: View::default().show }, go_on)
     }
 
     fn with(supply: Shared, path: &str, shot: Shot, go_on: impl FnMut() -> bool) -> Result<Self, String> {
         let mut player = Player::open(path, supply.clone(), go_on)?;
-        player.view = View { camera: shot.camera, recorded: shot.recorded, show: shot.show, ..View::default() };
+        player.view = View { camera: shot.camera, recorded: shot.recorded, loose: shot.loose, show: shot.show, ..View::default() };
         let gpu = Gpu::new().map_err(|e| format!("The graphics card couldn't draw the recording: {e}"))?;
         Ok(Self { player, up: Uploader::new(gpu), supply })
     }
@@ -590,6 +622,88 @@ mod tests {
         n
     }
 
+    /// Moves the camera away from the player in `RADCLIP_E4D`'s recordings, as the keys do: how long
+    /// frames take on the way there, and with everything arrived. The first frame has to be the one from
+    /// before. Pictures go into `RADCLIP_SHOTS`.
+    #[test]
+    #[ignore = "needs recordings, and downloads from the archive"]
+    fn the_camera_leaves_the_player() {
+        use super::super::camera::{Held, Roam};
+        // SAFETY: COM is only started, for this thread's image writing.
+        let _ = unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED) };
+        let gpu = Gpu::new().unwrap();
+        let up = Uploader::new(gpu.clone());
+        let size = (1280, 720);
+        let other = |a: &[u8], b: &[u8]| {
+            let far = |(a, b): &(&[u8], &[u8])| a.iter().zip(*b).any(|(a, b)| a.abs_diff(*b) > 8);
+            a.chunks(4).zip(b.chunks(4)).filter(far).count()
+        };
+        for (n, path) in std::env::var("RADCLIP_E4D").unwrap().split(';').enumerate() {
+            let mut p = Player::open(path, Shared::default(), || true).unwrap();
+            p.view.size = size;
+            let read = |f: &Frame| gpu.read(f.texture().unwrap(), size.0, size.1).unwrap();
+            let save = |name: &str, data: Vec<u8>| {
+                let to = format!(r"{}\{n}-{name}.png", std::env::var("RADCLIP_SHOTS").unwrap());
+                std::fs::write(to, crate::picture::png(&Pixels { w: size.0, h: size.1, data }).unwrap()).unwrap();
+            };
+            let t = p.duration() / 2.;
+            let before = read(&p.whole(&up, t, size, &|| true).unwrap());
+            let pose = p.pose.unwrap();
+            (p.view.camera, p.view.recorded, p.view.loose) = (pose.camera, false, Some(pose.at));
+            let after = read(&p.whole(&up, t, size, &|| true).unwrap());
+            let other_dots = other(&before, &after);
+            println!("{n}: {:?} in {:?}, {other_dots} of {} dots are different", pose.at, pose.room, before.len() / 4);
+            save("before", before);
+            save("after", after);
+            // what's shown, and how long staging and all of it took
+            let still = |p: &mut Player| {
+                let start = Instant::now();
+                for i in 0..60 {
+                    let t = t + f64::from(i) / FPS;
+                    let mut picture = p.stage.at(t);
+                    p.stage.eye(&mut picture, t, &p.view.camera, false);
+                }
+                let staged = start.elapsed() / 60;
+                let all = Instant::now();
+                for i in 0..60 {
+                    p.draw(&up, p.index(t) + i, Duration::ZERO).unwrap().map(|f| read(&f)).unwrap();
+                }
+                println!("  still: {:?} on average, {staged:?} of it staging", all.elapsed() / 60);
+            };
+            still(&mut p);
+            let mut roam = Roam::default();
+            let (mut took, mut lacked, mut at) = (vec![], 0, pose.at);
+            for i in 0..240 {
+                let by = roam.go(1. / 60., pose.camera.yaw, Held { to: [0, 1, 0], slow: false });
+                at = p.pose.unwrap().room.keep(std::array::from_fn(|i| at[i] + by[i])).unwrap();
+                p.view.loose = Some(at);
+                let start = Instant::now();
+                let f = p.draw(&up, p.index(t) + i, Duration::ZERO).unwrap().expect("it's never waited for");
+                read(&f);
+                took.push(start.elapsed());
+                lacked += usize::from(p.lacking.is_some());
+                std::thread::sleep(Duration::from_millis(16).saturating_sub(start.elapsed()));
+            }
+            let slowest = took.iter().max().unwrap();
+            println!(
+                "  going: {:?} on average, {slowest:?} at most, {lacked} of 240 lacked something",
+                took.iter().sum::<Duration>() / 240
+            );
+            let start = Instant::now();
+            let there = read(&p.whole(&up, t, size, &|| true).unwrap());
+            save("there", there.clone());
+            println!("  all there after {:?}, {:.1} tiles on", start.elapsed(), (at[0] - pose.at[0]).hypot(at[1] - pose.at[1]) / 128.);
+            still(&mut p);
+            // a clip is made from there too
+            let shot = Shot { camera: p.view.camera, recorded: false, loose: Some(at), show: p.view.show };
+            let clip = Filmed::new(path, shot, || true).unwrap().at(t, size, &|| true).unwrap();
+            save("clip", clip.clone());
+            let other = other(&clip, &there);
+            println!("  clip: {other} dots are different");
+            assert!(other < 1000);
+        }
+    }
+
     /// Plays a real recording as the app does, then makes clips of it: how long things take, and
     /// that ffmpeg reads back as many frames as there should be.
     #[test]
@@ -620,7 +734,7 @@ mod tests {
         println!("{} frames in 4 s", seen.len());
         let tracks = e.media().map_or(0, |m| m.audio_tracks as u32);
         drop(e);
-        let shot = Some(Shot { camera: Camera::default(), recorded: true, show: View::default().show });
+        let shot = Some(Shot { camera: Camera::default(), recorded: true, loose: None, show: View::default().show });
         for (format, height, fps, frames) in
             [(Format::H264, None, None, 120), (Format::Av1, Some(720), Some(30.), 60), (Format::Gif, Some(240), Some(15.), 30)]
         {

@@ -1,4 +1,5 @@
-//! The camera that turns around the player, with the game's own speeds and limits.
+//! The camera that turns around the player, or around a point that's moved with keys, with the game's own
+//! speeds and limits.
 
 use std::f64::consts::PI;
 
@@ -61,6 +62,128 @@ impl Camera {
 
     pub fn radians(angle: f64) -> f64 {
         angle * PI / 1024.
+    }
+}
+
+/// How fast the keys move what it looks at, in the game's units a cycle: the Oculus orb's with RuneLite's
+/// Detached Camera, and with Shift held.
+const NORMAL: f64 = 36.;
+const SLOW: f64 = 6.;
+/// How much Page Up and Page Down change that by, and how far.
+const FASTER: f64 = 6.;
+const SPEEDS: (f64, f64) = (6., 120.);
+/// How far under and over the ground what it looks at can be: a little under, as on a slope that's
+/// already so with the player, and the camera itself is always higher.
+const HIGH: (f64, f64) = (-128., 5000.);
+/// How far outside of what's recorded that can be and still go to the edge, instead of back to the player.
+const AWAY: f64 = 64. * 128.;
+
+/// Where what the camera looks at can be, in the game's units.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Room {
+    /// the south-west and north-east corners
+    pub from: [f64; 2],
+    pub to: [f64; 2],
+    /// how high the ground under it is
+    pub ground: f64,
+}
+
+impl Room {
+    /// A point, moved to where it can be, or nothing if that's too far away.
+    pub fn keep(&self, mut at: [f64; 3]) -> Option<[f64; 3]> {
+        for i in 0..2 {
+            let v = at[i].clamp(self.from[i], self.to[i]);
+            if (v - at[i]).abs() > AWAY {
+                return None;
+            }
+            at[i] = v;
+        }
+        at[2] = at[2].clamp(self.ground + HIGH.0, self.ground + HIGH.1);
+        Some(at)
+    }
+}
+
+/// The way someone looks from the south, turned so far: the length is 1.
+pub fn ahead(yaw: f64) -> [f64; 2] {
+    let (sin, cos) = Camera::radians(yaw).sin_cos();
+    [-sin, cos]
+}
+
+/// Which way the keys say to go: right, ahead and up, each -1, 0 or 1.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Held {
+    pub to: [i32; 3],
+    pub slow: bool,
+}
+
+/// The keys moving what the camera looks at, as they do with the game's Oculus orb: it gets going over
+/// eight cycles, and slows down by a tenth in each once they're let go.
+pub struct Roam {
+    /// how far it goes in a cycle at full speed, and now
+    normal: f64,
+    speed: f64,
+    /// the way it goes on in after the keys are let go
+    to: [i32; 3],
+    /// what the cycle now moves it by, and how much of that is done
+    now: [f64; 3],
+    done: f64,
+}
+
+impl Default for Roam {
+    fn default() -> Self {
+        Self { normal: NORMAL, speed: 0., to: [0; 3], now: [0.; 3], done: 0. }
+    }
+}
+
+impl Roam {
+    /// Whether it's still moving.
+    pub fn active(&self) -> bool {
+        self.speed > 0. || self.now != [0.; 3]
+    }
+
+    /// Makes it faster by so many steps, or slower.
+    pub fn faster(&mut self, steps: i32) {
+        self.normal = (self.normal + f64::from(steps) * FASTER).clamp(SPEEDS.0, SPEEDS.1);
+    }
+
+    /// How far it goes in some seconds: east, north and up.
+    pub fn go(&mut self, seconds: f64, yaw: f64, held: Held) -> [f64; 3] {
+        let (mut left, mut out) = ((seconds / CYCLE).clamp(0., 50.), [0.; 3]);
+        while left > 0. && (self.active() || held.to != [0; 3]) {
+            if self.done >= 1. || self.now == [0.; 3] {
+                (self.now, self.done) = (self.cycle(yaw, held), 0.);
+            }
+            let part = left.min(1. - self.done);
+            (0..3).for_each(|i| out[i] += self.now[i] * part);
+            self.done += part;
+            left -= part;
+            if self.done >= 1. - 1e-9 {
+                (self.now, self.done) = ([0.; 3], 0.);
+            }
+        }
+        out
+    }
+
+    fn cycle(&mut self, yaw: f64, held: Held) -> [f64; 3] {
+        let mut most = 0.;
+        if held.to != [0; 3] {
+            most = if held.slow { SLOW } else { self.normal };
+            self.to = held.to;
+        }
+        if self.speed < most {
+            self.speed = (self.speed + most / 8.).min(most);
+        } else if self.speed > most {
+            self.speed = (self.speed * 0.9).max(most);
+            // the game leaves out parts of a unit
+            if self.speed < 1. {
+                self.speed = 0.;
+            }
+        }
+        let [right, on, up] = self.to.map(f64::from);
+        let [x, y] = ahead(yaw);
+        // as fast in two directions as in one
+        let along = self.speed / right.hypot(on).max(1.);
+        [(y * right + x * on) * along, (y * on - x * right) * along, up * self.speed]
     }
 }
 
@@ -199,6 +322,74 @@ mod tests {
         c.turn([0., -20.]);
         c.zoom(-1.);
         assert_eq!((c.pitch, c.zoom), (480., 975.));
+    }
+
+    /// How far some keys held for a while take it, and then until it stops.
+    fn went(roam: &mut Roam, yaw: f64, held: Held, long: f64, frame: f64) -> [f64; 3] {
+        let (mut sum, mut t) = ([0.; 3], 0.);
+        while t < long - 1e-9 || roam.active() {
+            let by = roam.go(frame, yaw, if t < long - 1e-9 { held } else { Held::default() });
+            (0..3).for_each(|i| sum[i] += by[i]);
+            t += frame;
+        }
+        sum
+    }
+
+    fn near(a: [f64; 3], b: [f64; 3]) {
+        assert!((0..3).all(|i| (a[i] - b[i]).abs() < 1e-6), "{a:?} {b:?}");
+    }
+
+    #[test]
+    fn keys_move_it_as_the_orb_does() {
+        let on = Held { to: [0, 1, 0], slow: false };
+        let mut r = Roam::default();
+        let first: Vec<f64> = (0..10).map(|_| r.go(CYCLE, 0., on)[1]).collect();
+        assert_eq!(first, [4.5, 9., 13.5, 18., 22.5, 27., 31.5, 36., 36., 36.]);
+        near([r.go(CYCLE, 0., Held::default())[1], r.go(CYCLE, 0., Held::default())[1], 0.], [32.4, 29.16, 0.]);
+        // as far with any frame rate
+        let all = went(&mut Roam::default(), 0., on, 1., CYCLE);
+        assert!((1700. ..2100.).contains(&all[1]), "{all:?}");
+        for fps in [25., 100., 200.] {
+            near(went(&mut Roam::default(), 0., on, 1., 1. / fps), all);
+        }
+    }
+
+    #[test]
+    fn keys_go_by_where_it_is_turned() {
+        let steady = |yaw, to| {
+            let mut r = Roam::default();
+            r.go(8. * CYCLE, yaw, Held { to, slow: false });
+            r.go(CYCLE, yaw, Held { to, slow: false })
+        };
+        near(steady(0., [1, 0, 0]), [36., 0., 0.]);
+        // a quarter turn looks west
+        near(steady(512., [0, 1, 0]), [-36., 0., 0.]);
+        near(steady(512., [1, 0, 0]), [0., 36., 0.]);
+        let half = 36. / 2f64.sqrt();
+        near(steady(0., [-1, -1, 0]), [-half, -half, 0.]);
+        near(steady(0., [0, 1, 1]), [0., 36., 36.]);
+    }
+
+    #[test]
+    fn it_can_be_faster_and_slower() {
+        let speed = |r: &mut Roam, slow| (0..200).map(|_| r.go(CYCLE, 0., Held { to: [0, 1, 0], slow })[1]).last().unwrap();
+        let mut r = Roam::default();
+        assert_eq!((speed(&mut r, true), speed(&mut r, false)), (6., 36.));
+        r.faster(2);
+        assert_eq!(speed(&mut r, false), 48.);
+        r.faster(-100);
+        assert_eq!(speed(&mut r, false), 6.);
+        r.faster(100);
+        assert_eq!(speed(&mut r, false), 120.);
+    }
+
+    #[test]
+    fn it_stays_over_what_is_recorded() {
+        let room = Room { from: [0.; 2], to: [1000., 1000.], ground: 200. };
+        assert_eq!(room.keep([500., 500., 900.]), Some([500., 500., 900.]));
+        assert_eq!(room.keep([-50., 1200., 0.]), Some([0., 1000., 72.]));
+        assert_eq!(room.keep([500., 500., 90_000.]), Some([500., 500., 5200.]));
+        assert_eq!(room.keep([500., 60_000., 900.]), None);
     }
 
     #[test]

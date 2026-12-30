@@ -767,7 +767,7 @@ fn a_recording_starts_from_the_games_own_camera() {
     let camera = serde_json::json!({"camera": [3200.5, 3192.5, 600, 0, 200, 1026, 765, 513]});
     let (mut h, dir) = recording_of("own-camera", &[serde_json::json!({"type": "osrs.camera", "elapsed_s": 0.1, "payload": camera})]);
     h.state_mut().set_playing(false);
-    until(&mut h, "a frame", |a| a.recorded_view() == Some(true));
+    until(&mut h, "a frame", |a| a.free_camera() == Some(false));
     // the wheel moves on from where it was
     wheel_at(&mut h, egui::pos2(300.0, 400.0), 3.0);
     let v = h.state().engine.view();
@@ -775,13 +775,76 @@ fn a_recording_starts_from_the_games_own_camera() {
     // 1026 of 513 is 2, which the game has at a zoom of 610
     assert!((v.camera.zoom - 635.0).abs() < 1.0, "{}", v.camera.zoom);
     // that turned the switch on
-    setting(&mut h, "Manual camera");
-    assert_eq!(h.state().recorded_view(), Some(true));
-    setting(&mut h, "Manual camera");
-    assert_eq!(h.state().recorded_view(), Some(false));
+    setting(&mut h, "Free camera");
+    assert_eq!(h.state().free_camera(), Some(false));
+    setting(&mut h, "Free camera");
+    assert_eq!(h.state().free_camera(), Some(true));
     // from where the recorded one is again
     let v = h.state().engine.view();
     assert!(v.camera.yaw < 1e-6 && (v.camera.pitch - 200.0).abs() < 1e-6 && (v.camera.zoom - 610.0).abs() < 1.0, "{:?}", v.camera);
+    drop(h);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn keys_move_a_recordings_camera_away_from_the_player() {
+    use egui::Key;
+    let camera = serde_json::json!({"camera": [3200.5, 3192.5, 900, 0, 200, 1026, 765, 513]});
+    let (mut h, dir) = recording_of("free-camera", &[serde_json::json!({"type": "osrs.camera", "elapsed_s": 0.1, "payload": camera})]);
+    h.state_mut().set_playing(false);
+    until(&mut h, "a frame", |a| a.free_camera() == Some(false) && a.engine.pose().is_some());
+    h.event(egui::Event::PointerMoved(egui::pos2(300.0, 400.0)));
+    // up, down and faster do nothing yet
+    for key in [Key::R, Key::F, Key::PageUp] {
+        h.key_down(key);
+        h.run_steps(3);
+        h.key_up(key);
+        h.run_steps(1);
+    }
+    assert_eq!((h.state().free_camera(), h.state().engine.view().loose), (Some(false), None));
+    let start = h.state().engine.pose().unwrap();
+    let at = |h: &Harness<'_, App>| h.state().engine.view().loose.unwrap();
+    let hold = |h: &mut Harness<'_, App>, key| {
+        h.key_down(key);
+        h.run_steps(10);
+        h.key_up(key);
+        let mut last = [0.0; 3];
+        while h.state().roam.active() || at(h) != last {
+            last = at(h);
+            h.run_steps(1);
+        }
+        last
+    };
+    // forward is north, as it looks that way, along the ground
+    let north = hold(&mut h, Key::W);
+    assert!(north[1] > start.at[1] + 100.0 && (north[0] - start.at[0]).abs() < 1e-6 && (north[2] - start.at[2]).abs() < 1e-6, "{north:?}");
+    let v = h.state().engine.view();
+    assert!(!v.recorded && v.camera == start.camera && h.state().free_camera() == Some(true));
+    let east = hold(&mut h, Key::D);
+    assert!(east[0] > north[0] + 100.0 && (east[1] - north[1]).abs() < 1e-6);
+    let up = hold(&mut h, Key::R);
+    assert!(up[2] > east[2] + 100.0 && up[..2] == east[..2]);
+    assert!(hold(&mut h, Key::F)[2] < up[2] - 100.0);
+    // turning and zooming leave it where it is, and so does another time
+    let there = at(&h);
+    wheel_at(&mut h, egui::pos2(300.0, 400.0), 2.0);
+    h.state_mut().seek_to(2.0);
+    until(&mut h, "the seek", |a| !a.engine.seeking());
+    h.state_mut().act(Action::Step(1), false);
+    until(&mut h, "the step", |a| !a.engine.seeking());
+    assert_eq!(at(&h), there);
+    // a clip is made from there too
+    let shot = h.state().shot().unwrap();
+    assert_eq!((shot.loose, shot.recorded, shot.camera), (Some(there), false, h.state().engine.view().camera));
+    // it stops when another window is used
+    h.key_down(Key::S);
+    h.run_steps(5);
+    h.event(egui::Event::WindowFocused(false));
+    h.run_steps(60);
+    assert!(!h.state().roam.active() && at(&h)[1] < there[1]);
+    // back to what was recorded, and from there again
+    setting(&mut h, "Free camera");
+    assert_eq!((h.state().free_camera(), h.state().engine.view().loose), (Some(false), None));
     drop(h);
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -992,7 +1055,7 @@ fn whats_shown_of_a_recording_is_in_the_settings() {
         assert!(!h.state().set.get(key, true));
     }
     // it has no camera of the game's
-    assert!(h.query_by_label("Manual camera").is_none());
+    assert!(h.query_by_label("Free camera").is_none());
     drop(h);
     std::fs::remove_dir_all(dir).unwrap();
     // without any of it, or with an ordinary video, there's nothing to switch
@@ -1000,7 +1063,7 @@ fn whats_shown_of_a_recording_is_in_the_settings() {
     h.state_mut().show(Open::Settings);
     h.run_steps(2);
     h.get_by_label("Always on top");
-    for name in ["Manual camera", "Game interface", "Mouse clicks", "Roofs"] {
+    for name in ["Free camera", "Game interface", "Mouse clicks", "Roofs"] {
         assert!(h.query_by_label(name).is_none(), "{name}");
     }
     drop(h);
@@ -1030,6 +1093,9 @@ fn a_video_has_no_camera() {
     let mut h = opened("alpha.mp4");
     let before = h.state().engine.view();
     wheel_at(&mut h, egui::pos2(300.0, 300.0), 3.0);
+    h.key_down(egui::Key::W);
+    h.run_steps(5);
+    h.key_up(egui::Key::W);
     assert_eq!(h.state().engine.view(), before);
     assert!(h.query_by_label("Try again").is_none());
 }

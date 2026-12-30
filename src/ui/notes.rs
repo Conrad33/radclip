@@ -7,7 +7,8 @@ use super::menus;
 use super::style::*;
 use super::widgets::*;
 use crate::app::{App, Open, Req};
-use egui::{Id, Rect, Sense, Ui, vec2};
+use crate::e4d;
+use egui::{Id, Key, Rect, Sense, Ui, vec2};
 
 fn all(app: &App) -> Rect {
     rect(0.0, 0.0, app.win.size.0, app.win.size.1)
@@ -15,7 +16,8 @@ fn all(app: &App) -> Rect {
 
 /// The video itself: a click plays or pauses (or closes the open menu or list), a double click goes
 /// full screen, and a right click opens its menu. In a recording, dragging with the middle button turns
-/// the camera, as in the game, and the wheel zooms, from where the recorded camera was if that's what is shown.
+/// the camera, as in the game, and the wheel zooms, from where the recorded camera was if that's what is
+/// shown. W, A, S and D move what it looks at away from the player.
 pub fn video(ui: &mut Ui, app: &mut App) {
     let recording = app.recording() && app.ready();
     let sense = if recording { Sense::CLICK | Sense::DRAG } else { Sense::CLICK };
@@ -24,9 +26,10 @@ pub fn video(ui: &mut Ui, app: &mut App) {
         let turn = turned(ui, app, &resp);
         let wheel = |e: &egui::Event| if let egui::Event::MouseWheel { delta, .. } = e { delta.y / 3.0 } else { 0.0 };
         let steps: f32 = if resp.hovered() { ui.input(|i| i.events.iter().map(wheel).sum()) } else { 0.0 };
-        if (turn != [0.0; 2] || steps != 0.0) && app.recorded_view() == Some(true) {
+        if (turn != [0.0; 2] || steps != 0.0) && app.free_camera() == Some(false) {
             app.see_as_recorded(false);
         }
+        roamed(ui, app);
         app.engine.look(|v| {
             v.camera.turn(turn);
             v.camera.zoom(f64::from(steps));
@@ -63,6 +66,54 @@ fn turned(ui: &Ui, app: &mut App, video: &egui::Response) -> [f64; 2] {
     ui.ctx().request_repaint();
     // it starts now, however long ago the last frame was
     if going { app.turn.go(f64::from(dt), dots(at.or(from))) } else { [0.0; 2] }
+}
+
+/// The keys that move a recording's camera.
+pub const CAMERA_KEYS: [Key; 8] = [Key::W, Key::S, Key::A, Key::D, Key::R, Key::F, Key::PageUp, Key::PageDown];
+
+/// Moves what a recording's camera looks at by the keys that are held.
+fn roamed(ui: &Ui, app: &mut App) {
+    let on = app.free_camera() == Some(true);
+    let (mut held, mut faster, dt) = (e4d::Held::default(), 0, ui.input(|i| i.unstable_dt));
+    if !app.about.open && !ui.ctx().egui_wants_keyboard_input() {
+        ui.input(|i| {
+            // of two opposite ones the first counts, as in the game
+            let one = |a, b| if i.key_down(a) { 1 } else { -i32::from(i.key_down(b)) };
+            // up and down only once it's on
+            let up = if on { one(Key::R, Key::F) } else { 0 };
+            held = e4d::Held { to: [-one(Key::A, Key::D), one(Key::W, Key::S), up], slow: i.modifiers.shift };
+            faster = i.num_presses(Key::PageUp) as i32 - i.num_presses(Key::PageDown) as i32;
+        });
+    }
+    if on && faster != 0 {
+        app.roam.faster(faster);
+    }
+    let Some(pose) = app.engine.pose() else { return };
+    let v = app.engine.view();
+    let at = match v.loose {
+        // the player went to another place altogether: it goes along
+        Some(at) if pose.room.keep(at).is_none() => {
+            app.engine.look(|v| v.loose = None);
+            return;
+        }
+        Some(at) => at,
+        None if held.to != [0; 3] => {
+            // from what's on screen
+            app.engine.look(|v| (v.camera, v.recorded) = (pose.camera, false));
+            pose.at
+        }
+        None => return,
+    };
+    let going = app.roam.active();
+    if !going && held.to == [0; 3] {
+        return;
+    }
+    // it starts now, however long ago the last frame was
+    let dt = if going { f64::from(dt) } else { f64::from(dt).min(1.0 / 60.0) };
+    let by = app.roam.go(dt, app.engine.view().camera.yaw, held);
+    let to = pose.room.keep(std::array::from_fn(|i| at[i] + by[i]));
+    app.engine.look(|v| v.loose = to.or(Some(at)));
+    ui.ctx().request_repaint();
 }
 
 pub fn empty(ui: &mut Ui, app: &mut App) {

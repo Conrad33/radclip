@@ -62,6 +62,8 @@ decoded ones.
 
 - What the game does is what counts, not what the plugin's own viewer does. `camera.rs` has the game's
   speeds, limits and distances, by its 20 ms cycles; turning starts from exactly where the recorded camera was.
+  The free camera is the game's Oculus orb as RuneLite's Detached Camera plugin sets it: `View::loose` is the
+  point it turns around instead of the player, moved by `Roam`, and what's drawn is what's around that.
 - The game's files come through `cache.rs`, on its own thread, from archive.openrs2.org (`online.rs`),
   without asking, but only while a recording is open: never at startup or for other videos. RuneLite's own
   copy is never read. `choose` picks the archive's copy for the recording's build and time, and `look_again`
@@ -72,7 +74,8 @@ decoded ones.
   everything, or fails and says why.
 - A scene is only shown whole: `Player::draw` gives no frame until everything in it is here. Meanwhile the
   last picture stays, then it's black with a bar (`Player::wait`), and the clock is held. What's needed now
-  is fetched before what's asked for ahead of time (`Cache::ahead`).
+  is fetched before what's asked for ahead of time (`Cache::ahead`). Only with the camera away from the
+  player is it shown without what's still missing, and drawn again as that comes.
 - The game draws people up to a few tiles behind where they are. A step goes to a game tick and shows them
   on that tick's tile (`still`); playing shows them as the game drew them.
 - `screen.rs` lays out the game's interface from what was recorded of it, `layout.rs` keeps it at the

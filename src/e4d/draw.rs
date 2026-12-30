@@ -324,7 +324,8 @@ impl Painter {
     pub fn draw(&mut self, p: &Picture, eye: &Eye, assets: &mut Assets, to: &ID3D11Texture2D, size: (u32, u32)) -> Result<bool> {
         self.pictures += 1;
         self.resize(size)?;
-        if self.load_textures(p.textures(), assets) || p.partial {
+        let lacks = self.load_textures(p.textures(), assets) || p.partial;
+        if lacks && !p.anyway {
             return Ok(false);
         }
 
@@ -423,7 +424,7 @@ impl Painter {
         }
         let now = self.pictures;
         self.meshes.retain(|_, m| now - m.used < FORGET);
-        Ok(true)
+        Ok(!lacks)
     }
 
     /// Copies what moves to the graphics card.

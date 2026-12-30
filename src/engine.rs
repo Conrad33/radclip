@@ -108,6 +108,8 @@ struct Shared {
     view: Mutex<View>,
     /// the recorded camera at the frame drawn last
     orbit: Mutex<Option<e4d::Camera>>,
+    /// where that frame was seen from
+    pose: Mutex<Option<e4d::Pose>>,
     /// what the open recording has of the game's interface
     has: Mutex<Option<e4d::Show>>,
     /// the frames the game's ticks start at in the open recording
@@ -151,6 +153,7 @@ impl Engine {
             want_early: std::sync::atomic::AtomicBool::new(true),
             view: Mutex::default(),
             orbit: Mutex::default(),
+            pose: Mutex::default(),
             has: Mutex::default(),
             ticks: Mutex::default(),
             #[cfg(test)]
@@ -194,6 +197,11 @@ impl Engine {
     /// isn't recorded.
     pub fn orbit(&self) -> Option<e4d::Camera> {
         *self.sh.orbit.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Where the open recording is seen from.
+    pub fn pose(&self) -> Option<e4d::Pose> {
+        *self.sh.pose.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// What the open recording has of the game's interface.
@@ -1230,6 +1238,7 @@ impl Worker {
         p.view = view;
         let drawn = p.draw(&up, i, wait).transpose();
         *self.sh.orbit.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = p.orbit;
+        *self.sh.pose.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = p.pose;
         self.redo = drawn.is_none();
         let Some(drawn) = drawn else { return false };
         #[cfg(test)]
@@ -1256,7 +1265,7 @@ impl Worker {
             }
             (st.frames.get(st.cur).map(|f| f.pts), st.ahead(), st.playing)
         };
-        if shown.is_none() || view != p.view || self.redo {
+        if shown.is_none() || view != p.view || self.redo || !running && p.more() {
             if shown.is_some() && view == p.view && p.stuck() {
                 return self.waiting();
             }
@@ -1303,6 +1312,7 @@ impl Worker {
         p.waited();
         p.next += 1;
         *self.sh.orbit.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = p.orbit;
+        *self.sh.pose.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = p.pose;
         let mut st = self.sh.lock();
         // a new device or a new video has no use for it
         if st.frames.is_empty() || matches!(st.cmd, Some(Cmd::Open { .. })) {

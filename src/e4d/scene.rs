@@ -3,9 +3,9 @@
 use super::anim::{self, At, Moves, frame_at};
 use super::assets::{Assets, Key, Thing, eighth, quarter};
 use super::cache::{Got, here};
-use super::camera::{CYCLE, Camera, distance, least_pitch};
+use super::camera::{CYCLE, Camera, Room, ahead, distance, least_pitch};
 use super::defs::Sequence;
-use super::flat::{Piece, Sign, Sprite};
+use super::flat::{Anchor, Piece, Sign, Sprite};
 use super::ground::{self, SCENE, Terrain, Tile};
 use super::maps;
 use super::minimap::{self, Around, Ground, Mark};
@@ -38,6 +38,9 @@ const SQUARES: i32 = 6;
 const LOADED: i32 = 104;
 /// Looking down this far or more, the game only minds a roof over the player.
 const STEEP: f64 = 310.;
+/// The farthest down it looks, and how far over the ground a camera away from the player stays.
+const STEEPEST: f64 = 383.;
+const OVER: f64 = 48.;
 /// How many meshes to keep that may not be needed again.
 const KEEP: usize = 4096;
 /// The game's sprites on the minimap: the compass, dots (for items, creatures and players, in that order),
@@ -108,6 +111,8 @@ pub struct Picture {
     pub fit: Option<Fit>,
     /// something isn't here yet
     pub partial: bool,
+    /// it's shown without that
+    pub anyway: bool,
     /// who is in it, as sampled
     #[cfg(test)]
     pub who: Vec<(String, Sample)>,
@@ -163,6 +168,10 @@ pub struct Stage {
     pub size: (u32, u32),
     /// shows everyone on the tile they had in the tick, instead of on the way to it
     pub still: bool,
+    /// what the camera turns around, if that's not the player
+    pub loose: Option<[f64; 3]>,
+    /// it's seen as in the game
+    pub own: bool,
     pub rec: Arc<Recording>,
     pub assets: Assets,
     /// the scene `squares`, `floors` and `placed` are of
@@ -220,6 +229,8 @@ struct Moment<'a> {
     t: f64,
     still: bool,
     centre: Sample,
+    /// what's around here is shown, in tiles
+    middle: [f64; 2],
     scene: &'a Scene,
     boats: Vec<Moored<'a>>,
 }
@@ -231,7 +242,8 @@ impl<'a> Moment<'a> {
         let t = t.max(scene.opening());
         // boats don't move by tiles, and those on them go along
         let still = still && scene.boats.is_empty();
-        Some(Self { terrain: &scene.terrain, t, still, centre: scene.centre(t, still)?, scene, boats: vec![] })
+        let centre = scene.centre(t, still)?;
+        Some(Self { terrain: &scene.terrain, t, still, middle: [centre.x, centre.y], centre, scene, boats: vec![] })
     }
 
     /// How high someone stands.
@@ -241,7 +253,7 @@ impl<'a> Moment<'a> {
     }
 
     fn near(&self, x: f64, y: f64, tiles: f64) -> bool {
-        (x - self.centre.x).abs() <= tiles && (y - self.centre.y).abs() <= tiles
+        (x - self.middle[0]).abs() <= tiles && (y - self.middle[1]).abs() <= tiles
     }
 }
 
@@ -250,6 +262,8 @@ impl Stage {
         let mut s = Self {
             size: (1280, 720),
             still: false,
+            loose: None,
+            own: true,
             rec,
             assets,
             scene: usize::MAX,
@@ -289,13 +303,45 @@ impl Stage {
         }
     }
 
+    /// Where what the camera looks at can be at a moment.
+    pub fn room(&mut self, t: f64, over: [f64; 2]) -> Option<Room> {
+        let rec = self.rec.clone();
+        self.enter(rec.scene_at(t));
+        let now = self.moment(&rec, t)?;
+        let c = [now.centre.x, now.centre.y];
+        let (base, half) = ([now.terrain.base.0, now.terrain.base.1].map(f64::from), f64::from(LOADED) / 2.);
+        // what the game had loaded, or as much around the player if that isn't recorded
+        let known = (0..2).all(|i| (base[i]..base[i] + 2. * half).contains(&c[i]));
+        let from: [f64; 2] = std::array::from_fn(|i| if known { base[i] } else { c[i] - half });
+        let to = from.map(|v| (v + 2. * half - 1.) * TILE);
+        let from = from.map(|v| (v + 1.) * TILE);
+        let [x, y] = std::array::from_fn(|i| over[i].clamp(from[i], to[i]) / TILE);
+        // a floor above the ground only counts where there is one
+        let floor = |p: i32| {
+            let (tx, ty) = (x.floor() as i32, y.floor() as i32);
+            let stored = now.terrain.stored_plane(tx, ty, p);
+            now.terrain.tile(tx, ty, stored).and_then(|_| now.terrain.stored_height(x, y, stored))
+        };
+        let ground = (0..=now.centre.plane).rev().find_map(floor).or_else(|| now.terrain.height(x, y, 0));
+        Some(Room { from, to, ground: ground.map_or_else(|| now.height(c[0], c[1]), f64::from) })
+    }
+
+    /// A moment as it's seen from here.
+    fn moment<'a>(&self, rec: &'a Recording, t: f64) -> Option<Moment<'a>> {
+        let mut now = Moment::new(rec, self.scene, t, self.still)?;
+        if let Some(at) = self.loose {
+            now.middle = [at[0] / TILE, at[1] / TILE];
+        }
+        Some(now)
+    }
+
     pub fn at(&mut self, t: f64) -> Picture {
         let rec = self.rec.clone();
         self.enter(rec.scene_at(t));
         let sky = rec.sky_at(t).to_be_bytes();
         let mut out = Picture { sky: [sky[1], sky[2], sky[3]], tick: (t * 50. + 1e-7).floor(), ..Picture::default() };
         out.dome = rec.dome_at(t).cloned();
-        let Some(mut now) = Moment::new(&rec, self.scene, t, self.still) else { return out };
+        let Some(mut now) = self.moment(&rec, t) else { return out };
         let (scene, centre, t) = (now.scene, now.centre, now.t);
         for (index, boat) in scene.boats.iter().enumerate() {
             let Some(at) = boat.at(t).filter(|p| p.plane == centre.plane && now.near(p.x, p.y, 48.)) else { continue };
@@ -353,8 +399,19 @@ impl Stage {
         };
         let compass = drawn.holes.iter().any(|h| h.compass).then(|| have(self.assets.sprites(COMPASS))).flatten();
         let map = drawn.holes.iter().any(|h| !h.compass).then(|| self.around_map(now, rec, out));
-        let cross = if clicks { rec.screen.cross(&mut self.assets, now.t, &fit) } else { Got::Never };
+        let mut cross = if clicks { rec.screen.cross(&mut self.assets, now.t, &fit) } else { Got::Never };
         out.partial |= matches!(cross, Got::Later);
+        if !self.own
+            && (self.loose.is_some() || out.seen.is_some())
+            && let Got::Here(c) = &mut cross
+        {
+            // it stays with what was clicked, which isn't where it was in the picture
+            let at = c.as_ref().and_then(|_| rec.screen.clicked(now.t)).and_then(|(t, to)| clicked(now, t, to));
+            out.signs.extend(c.take().zip(at).map(|(p, at)| {
+                let half = [p.sprite.size.0 / 2, p.sprite.size.1 / 2];
+                Sign { anchor: Anchor::Over(at, 0.), pieces: vec![Piece::new(&p.sprite, -half[0], -half[1])] }
+            }));
+        }
         out.screen = Some(Shown { fit, drawn, map, compass, holes: vec![], cross: cross.here().flatten() });
     }
 
@@ -471,14 +528,22 @@ impl Stage {
     }
 
     /// Where a picture of a moment is seen from: the game's own camera if `recorded` and there is one, or
-    /// one that turns around the player as the game's does.
+    /// one that turns around the player, or a point, as the game's does.
     pub fn eye(&mut self, p: &mut Picture, t: f64, camera: &Camera, recorded: bool) -> Eye {
-        let (yaw, pitch, eye) = if let Some(s) = p.seen.filter(|_| recorded) {
+        let height = self.rec.screen.view_height();
+        let (yaw, pitch, eye) = if let Some(at) = self.loose {
+            p.focus = at;
+            let up = |pitch| Eye::new(camera.yaw, pitch, distance(pitch, height), camera.scale());
+            // it looks down farther where a hill would be in its way
+            let mut steps = (0..=255).map(|i| camera.pitch + f64::from(i)).take_while(|v| *v <= STEEPEST);
+            let clear = steps.find(|v| self.over_ground(at, &up(*v)));
+            let pitch = clear.unwrap_or(STEEPEST);
+            (camera.yaw, pitch, up(pitch))
+        } else if let Some(s) = p.seen.filter(|_| recorded) {
             p.focus = [s.at[0] * TILE, s.at[1] * TILE, s.at[2]];
             (s.yaw, s.pitch, Eye::new(s.yaw, s.pitch, 0., s.zoom))
         } else {
             let least = self.least_pitch(t);
-            let height = self.rec.screen.view_height();
             p.focus = p.looked_at(camera, height).unwrap_or([p.focus[0], p.focus[1], p.focus[2] + camera.above()]);
             let pitch = if least > least_pitch(0.) { camera.pitch.max(least) } else { camera.pitch };
             (camera.yaw, pitch, Eye::new(camera.yaw, pitch, distance(pitch, height), camera.scale()))
@@ -496,11 +561,18 @@ impl Stage {
         }
     }
 
+    /// Whether a camera that looks at a point is higher than the ground it's over.
+    fn over_ground(&self, at: [f64; 3], eye: &Eye) -> bool {
+        let [x, y, up] = eye.place().map(f64::from);
+        let ground = self.rec.scenes.get(self.scene).and_then(|s| s.terrain.height((at[0] + x) / TILE, (at[1] + y) / TILE, 0));
+        ground.is_none_or(|g| at[2] + up > f64::from(g) + OVER)
+    }
+
     /// Adds what's above the player, unless there's a roof over them or in the camera's way: the game shows
     /// all of it or none.
     fn roofs(&mut self, p: &mut Picture, t: f64, from: [f64; 2], pitch: f64) {
         let rec = self.rec.clone();
-        let Some(now) = Moment::new(&rec, self.scene, t, self.still) else { return };
+        let Some(now) = self.moment(&rec, t) else { return };
         if self.show.roofs && !self.covered(&now, from, pitch, p) {
             self.upstairs(&now, p);
         }
@@ -512,9 +584,14 @@ impl Stage {
     }
 
     /// Whether the player is under a roof, or the camera would see one on the way to them. It is where
-    /// that isn't known.
+    /// that isn't known. With the camera around something else, that's what counts, as with
+    /// the game's Oculus orb.
     fn covered(&mut self, now: &Moment, from: [f64; 2], pitch: f64, out: &mut Picture) -> bool {
-        let to = [now.centre.x, now.centre.y].map(|v| v.floor() as i32);
+        let mut to = [now.centre.x, now.centre.y];
+        if let Some(at) = self.loose {
+            to = [at[0] / TILE, at[1] / TILE];
+        }
+        let to = to.map(|v| v.floor() as i32);
         let mut way = vec![to];
         if pitch < STEEP {
             let from = from.map(|v| v.floor() as i32);
@@ -567,7 +644,7 @@ impl Stage {
     /// when to go on from, or None at the end, and whether something there isn't here yet.
     pub fn look_ahead(&mut self, t: f64) -> (Option<f64>, bool) {
         self.assets.cache.wait = std::time::Instant::now();
-        self.still = false;
+        (self.still, self.loose) = (false, None);
         let mut picture = self.at(t);
         if self.show.roofs {
             // the camera can be moved until then
@@ -749,8 +826,7 @@ impl Stage {
 
     /// The squares around the camera's middle, on some planes.
     fn around(now: &Moment, planes: RangeInclusive<i32>) -> impl Iterator<Item = (i32, i32, i32)> + use<> {
-        let square = |v: f64| (v as i32).div_euclid(SQUARE);
-        let (x, y) = (square(now.centre.x), square(now.centre.y));
+        let [x, y] = now.middle.map(|v| (v as i32).div_euclid(SQUARE));
         let each = -SQUARES..=SQUARES;
         planes.flat_map(move |p| each.clone().flat_map(move |dx| (-SQUARES..=SQUARES).map(move |dy| (p, x + dx, y + dy))))
     }
@@ -947,6 +1023,14 @@ impl Stage {
 }
 
 impl Picture {
+    /// What the camera was around, for one that turns around that to see the same: `camera` as it was given
+    /// to `eye`.
+    pub fn around(&self, eye: &Eye, camera: Camera, height: f64) -> [f64; 3] {
+        let far = distance(camera.pitch, height) - f64::from(eye.distance);
+        let ([x, y], (sin, cos)) = (ahead(camera.yaw), Camera::radians(camera.pitch).sin_cos());
+        [self.focus[0] + x * cos * far, self.focus[1] + y * cos * far, self.focus[2] - sin * far]
+    }
+
     /// What the game's own camera looks at, a little behind the player as they move, for a camera with
     /// another zoom. `None` if it's somewhere else, as in a scene that moves it.
     fn looked_at(&self, camera: &Camera, height: f64) -> Option<[f64; 3]> {
@@ -978,6 +1062,21 @@ impl Picture {
         let all = all.flat_map(|p| p.mesh.solid.iter().chain(&p.mesh.clear).step_by(3));
         all.chain(self.dome.iter().flat_map(|d| d.corners.iter().step_by(3))).map(|v| v.texture).filter(|t| *t > 0).collect()
     }
+}
+
+/// Where in the world something was clicked, from where the game's camera was then: `to` is how far that
+/// is to the right and up for each unit away, before the camera's zoom.
+fn clicked(now: &Moment, t: f64, to: [f64; 2]) -> Option<[f64; 3]> {
+    const STEP: f64 = 16.;
+    let s = now.scene.seen(t)?;
+    let from = [s.at[0] * TILE, s.at[1] * TILE, s.at[2]];
+    let ([x, y], (sin, cos)) = (ahead(s.yaw), Camera::radians(s.pitch).sin_cos());
+    let (right, up) = (to[0] / s.zoom, to[1] / s.zoom);
+    let on = cos + up * sin;
+    let way = [x * on + y * right, y * on - x * right, up * cos - sin];
+    (1..600)
+        .map(|i| std::array::from_fn(|k| from[k] + way[k] * STEP * f64::from(i)))
+        .find(|p: &[f64; 3]| now.terrain.height(p[0] / TILE, p[1] / TILE, now.centre.plane).is_some_and(|h| p[2] <= f64::from(h)))
 }
 
 /// Someone: what they're ordered by, and the tile they're in the middle of.
@@ -1128,6 +1227,11 @@ impl Eye {
             shift: [0.; 2],
             dot: 1. / GAME_HEIGHT,
         }
+    }
+
+    /// How far down it looks, 2048 to a turn.
+    pub fn pitch(&self) -> f64 {
+        f64::from(self.sin_pitch).atan2(f64::from(self.cos_pitch)) * 1024. / std::f64::consts::PI
     }
 
     /// Lines what it sees up with the game's window.
@@ -1342,6 +1446,102 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_loose_camera_stays_over_the_hills() {
+        let mut s = floored();
+        let rec = Arc::get_mut(&mut s.rec).unwrap();
+        // it goes up to the south, steeper than the camera does; each height is from the one before
+        let rows: Vec<Vec<i32>> = vec![(0..105).map(|y| if y == 0 { -3200 } else { 100 * i32::from(y <= 32) }).collect(); 105];
+        let tiles = vec![vec![serde_json::json!([23_484, 0, 0, 0]); 104]; 104];
+        let hill = serde_json::json!({"plane": 0, "x": 0, "tiles": tiles, "heights": rows});
+        ground::read(&hill, &mut rec.scenes[0].terrain, (3168, 3168), (104, 104)).unwrap();
+        s.loose = Some([3200. * TILE, 3200. * TILE, 0.]);
+        let given = |yaw| Camera { yaw, pitch: 128., zoom: 400. };
+        let mut pitch = |yaw| {
+            let mut p = s.at(0.5);
+            let eye = s.eye(&mut p, 0.5, &given(yaw), false);
+            let [_, y, up] = eye.place().map(f64::from);
+            assert!(up > -y / TILE * 100., "{y} {up}");
+            eye.pitch()
+        };
+        let (north, south) = (pitch(1024.), pitch(0.));
+        assert!((north - 128.).abs() < 0.01 && south > 200., "{north} {south}");
+    }
+
+    /// A recording with a floor all over what's loaded, the game's camera, and a click.
+    fn floored() -> Stage {
+        use super::super::{cache::Cache, read};
+        let row = |kind: &str, t: f64, p: serde_json::Value| serde_json::json!({"type": kind, "elapsed_s": t, "payload": p});
+        let ground = serde_json::json!({"base_x": 3168, "base_y": 3168, "plane": 0, "x": 0,
+            "tiles": vec![vec![serde_json::json!([23_484, 0, 0, 0]); 104]; 104], "heights": vec![vec![0; 105]; 105]});
+        let rows = [
+            row("osrs.region", 0., serde_json::json!({"base_x": 3168, "base_y": 3168})),
+            row("osrs.ground", 0., ground),
+            row("osrs.camera", 0.1, serde_json::json!({"camera": [3200.5, 3192.5, 600, 0, 200, 1026, 765, 513]})),
+            row("osrs.click", 0.4, serde_json::json!({"action": "walk", "at": [400, 300], "canvas": [765, 513]})),
+        ];
+        let rec = Arc::new(read::recording(&read::tests::file(1, &rows)[..], || true).unwrap());
+        Stage::new(rec, Assets::new(Cache::new(super::super::cache::tests::Fake::default())))
+    }
+
+    /// Where a point of the world is in a picture.
+    fn seen_at(p: &Picture, eye: &Eye, at: [f64; 3]) -> [f32; 3] {
+        let [x, y, far] = eye.see(std::array::from_fn(|i| (at[i] - p.focus[i]) as f32));
+        [eye.focal * x / far, eye.focal * y / far, far]
+    }
+
+    #[test]
+    fn a_camera_comes_loose_where_it_was() {
+        let mut s = floored();
+        let height = s.rec.screen.view_height();
+        for recorded in [true, false] {
+            (s.loose, s.own) = (None, recorded);
+            let given = Camera { yaw: 300., pitch: 250., zoom: 400. };
+            let mut p = s.at(0.5);
+            let eye = s.eye(&mut p, 0.5, &given, recorded);
+            let camera = if recorded { p.orbit().unwrap() } else { given };
+            let at = p.around(&eye, camera, height);
+            s.loose = Some(at);
+            let mut q = s.at(0.5);
+            let loose = s.eye(&mut q, 0.5, &camera, false);
+            for point in [[3200.5 * TILE, 3200.5 * TILE, 0.], [3190. * TILE, 3215. * TILE, 90.]] {
+                let (a, b) = (seen_at(&p, &eye, point), seen_at(&q, &loose, point));
+                assert!((0..3).all(|i| (a[i] - b[i]).abs() < 0.01), "{recorded}: {a:?} {b:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn whats_around_a_loose_camera_is_shown() {
+        let mut s = floored();
+        let west = |s: &mut Stage| s.at(0.5).floor.iter().map(|p| (p.at[0] / TILE) as i32).min();
+        let near = west(&mut s).unwrap();
+        s.loose = Some([3264. * TILE, 3200. * TILE, 0.]);
+        assert!(west(&mut s).unwrap() > near + 40);
+        // it stays within what's loaded, on the ground
+        let room = s.room(0.5, [3400. * TILE, 3200. * TILE]).unwrap();
+        assert_eq!((room.from, room.to), ([3169. * TILE; 2], [3271. * TILE; 2]));
+        assert_eq!(room.keep([3300. * TILE, 3200. * TILE, -50.]), Some([3271. * TILE, 3200. * TILE, -50.]));
+        assert_eq!(room.keep([3200. * TILE, 3200. * TILE, -500.]), Some([3200. * TILE, 3200. * TILE, -TILE]));
+        assert_eq!(room.keep([3400. * TILE, 3200. * TILE, 0.]), None);
+    }
+
+    #[test]
+    fn a_click_is_found_in_the_world() {
+        let mut s = floored();
+        let rec = s.rec.clone();
+        s.enter(0);
+        let now = s.moment(&rec, 0.5).unwrap();
+        let (t, to) = rec.screen.clicked(0.5).unwrap();
+        let at = clicked(&now, t, to).unwrap();
+        assert!(at[2] <= 0. && at[2] > -20., "{at:?}");
+        // seen from the game's camera it's where it was clicked
+        let mut p = s.at(0.5);
+        let eye = s.eye(&mut p, 0.5, &Camera::default(), true);
+        let [x, y, _] = seen_at(&p, &eye, at);
+        assert!((f64::from(x) / 2. - to[0]).abs() < 1e-3 && (f64::from(y) / 2. - to[1]).abs() < 1e-3, "{x} {y} {to:?}");
     }
 
     #[test]

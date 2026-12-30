@@ -531,6 +531,14 @@ impl Screen {
         Got::Here(Some(Piece::new(s, place(0) - s.size.0 / 2, place(1) - s.size.1 / 2)))
     }
 
+    /// When the last click was, and how far to the right and up of the world's middle for each of what the
+    /// game's zoom is for.
+    pub fn clicked(&self, t: f64) -> Option<(f64, [f64; 2])> {
+        let (at, click) = &self.clicks[last_by(&self.clicks, t, |c| c.0)?];
+        let (middle, high) = (click.canvas.middle(), f64::from(click.canvas.view[3]));
+        Some((*at, [(f64::from(click.at[0]) - middle[0]) / high, (middle[1] - f64::from(click.at[1])) / high]))
+    }
+
     /// Everything but the clicks, in the window's own dots.
     pub fn draw(&self, assets: &mut Assets, t: f64, to: &Canvas) -> Drawn {
         let was = self.canvas(t);

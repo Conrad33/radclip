@@ -347,6 +347,8 @@ pub struct App {
     pub starting: Option<Instant>,
     /// the middle mouse button turning a recording's camera
     pub turn: e4d::Turn,
+    /// the keys moving what it looks at
+    pub roam: e4d::Roam,
     /// the playback options kept between runs
     pub prefs: Prefs,
     pub a_sel: Option<Vec<usize>>,
@@ -441,6 +443,7 @@ impl App {
             build: BuildInfo::current(),
             consent: Consent::Ask,
             turn: e4d::Turn::default(),
+            roam: e4d::Roam::default(),
             win: Win {
                 menu: false,
                 snack: None,
@@ -653,15 +656,20 @@ impl App {
         self.cur().is_some_and(|f| e4d::is_recording(&f.path))
     }
 
-    /// Whether the open recording is seen from the game's own camera: `None` if it doesn't have that.
-    pub fn recorded_view(&self) -> Option<bool> {
-        self.engine.orbit().filter(|_| self.recording()).map(|_| self.engine.view().recorded)
+    /// Whether the open recording is seen from a camera that can be moved, instead of the game's own:
+    /// `None` if there's nothing to go back to from it.
+    pub fn free_camera(&self) -> Option<bool> {
+        let v = self.engine.view();
+        self.recording().then(|| self.engine.orbit().map(|_| !v.recorded).or(v.loose.map(|_| true))).flatten()
     }
 
     /// Goes to the game's own camera, or to one that starts from where it is and can be moved.
-    pub fn see_as_recorded(&self, yes: bool) {
+    pub fn see_as_recorded(&mut self, yes: bool) {
         let from = self.engine.orbit().filter(|_| !yes && self.engine.view().recorded);
-        self.engine.look(|v| (v.camera, v.recorded) = (from.unwrap_or(v.camera), yes));
+        self.engine.look(|v| (v.camera, v.recorded, v.loose) = (from.unwrap_or(v.camera), yes, v.loose.filter(|_| !yes)));
+        if yes {
+            self.roam = e4d::Roam::default();
+        }
     }
 
     /// What's shown of the game in the open recording, and what there is of it.
@@ -677,9 +685,9 @@ impl App {
     }
 
     /// What a clip of the open recording needs to know.
-    fn shot(&self) -> Option<e4d::Shot> {
+    pub fn shot(&self) -> Option<e4d::Shot> {
         let v = self.engine.view();
-        self.recording().then_some(e4d::Shot { camera: v.camera, recorded: v.recorded, show: v.show })
+        self.recording().then_some(e4d::Shot { camera: v.camera, recorded: v.recorded, loose: v.loose, show: v.show })
     }
 
     /// Tries again to download the game's files the open recording needs.
@@ -700,8 +708,8 @@ impl App {
         let Some(f) = self.list.files.get(i).cloned() else { return };
         let recording = e4d::is_recording(&f.path);
         if recording && self.cur().is_none_or(|c| c.path != f.path) {
-            self.engine.look(|v| (v.camera, v.recorded) = (e4d::Camera::default(), true));
-            self.turn = e4d::Turn::default();
+            self.engine.look(|v| (v.camera, v.recorded, v.loose) = (e4d::Camera::default(), true, None));
+            (self.turn, self.roam) = (e4d::Turn::default(), e4d::Roam::default());
         }
         self.list.idx = Some(i);
         pl::visit(&mut self.list.hist, &f.path);
