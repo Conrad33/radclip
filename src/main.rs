@@ -32,6 +32,14 @@ mod ui;
 mod update;
 mod window;
 
+/// Asks RivaTuner Statistics Server to leave RadPlayer alone: it looks for this name among the exe's
+/// exports (`build.rs` puts it there), and 0 keeps its overlay and frame limit out. A user who wants
+/// them can still set `ForceHooking=1` in an RTSS profile for RadPlayer.
+#[used]
+#[unsafe(no_mangle)]
+#[allow(non_upper_case_globals)]
+pub static RTSSHooksCompatibility: u32 = 0;
+
 /// The file or folder the app was started with (the first argument that isn't a switch).
 fn path_arg(args: &[String]) -> Option<String> {
     args.iter().skip(1).find(|a| !a.starts_with('-')).cloned()
@@ -73,6 +81,17 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rtss_finds_its_opt_out_in_the_exe() {
+        use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+        // SAFETY: the running exe's own handle, which stays loaded, and a constant name.
+        let found = unsafe { GetProcAddress(GetModuleHandleW(None).unwrap(), windows::core::s!("RTSSHooksCompatibility")) };
+        let value = found.expect("not exported") as *const u32;
+        assert_eq!(value, &raw const RTSSHooksCompatibility);
+        // SAFETY: it's the static above.
+        assert_eq!(unsafe { value.read() }, 0);
+    }
 
     #[test]
     fn path_arg_skips_the_exe_and_switches() {
