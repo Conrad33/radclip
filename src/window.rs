@@ -1783,18 +1783,26 @@ mod tests {
         let at = || with(|h| h.app.engine.view().loose).unwrap();
         assert!(f_fills_the_screen());
         // the arrow keys turn it, and don't seek or change the volume
+        with(|h| h.app.seek_to(1.));
+        assert!(spin(20_000, &|h| !h.app.engine.seeking() && (h.app.shown_t() - 1.).abs() < 0.05), "it didn't seek");
+        spin(200, &|_| false);
         let now = || with(|h| (h.app.shown_t(), h.app.prefs.volume, h.app.engine.view().recorded)).unwrap();
         let start = now();
+        assert!(start.2);
         for (key, i, way) in [(VK_RIGHT, 0, 1.), (VK_LEFT, 0, -1.), (VK_UP, 1, 1.), (VK_DOWN, 1, -1.)] {
             let camera = || with(|h| h.app.engine.pose()).flatten().map(|p| [p.camera.yaw, p.camera.pitch]).unwrap();
             let was = camera();
             held(key, 200);
+            // seeking and the volume say so
+            let said = with(|h| h.app.win.osd.as_ref().map(|o| o.0.clone())).flatten();
+            assert!(said.as_deref().is_none_or(|s| s == "Free camera enabled"), "{key:?}: {said:?}");
             spin(2000, &|h| !h.app.turn.active());
             spin(200, &|_| false);
             let by = camera()[i] - was[i];
             assert!(((by + 1024.).rem_euclid(2048.) - 1024.) * way > 1., "{key:?}: {by}");
         }
-        assert_eq!((now(), start.2), ((start.0, start.1, false), true));
+        let end = now();
+        assert!((end.0 - start.0).abs() < 0.05 && end.1 == start.1 && !end.2, "{start:?} {end:?}");
         with(|h| h.app.see_as_recorded(true));
         // turned or zoomed, but still around the player
         with(|h| h.app.see_as_recorded(false));

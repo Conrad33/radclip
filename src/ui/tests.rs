@@ -940,13 +940,14 @@ fn the_arrow_keys_turn_a_recordings_camera() {
     let (mut h, dir) = recording_with_camera("arrows");
     let start = h.state().engine.pose().unwrap().camera;
     let view = |h: &Harness<'_, App>| h.state().engine.view().camera;
-    // how far some keys held together turn it, until it stops
+    // how far some keys held together turn it, until it stops; a step is a quarter of a second here, and more
+    // than a few would go past half a turn
     let turned = |h: &mut Harness<'_, App>, keys: &[Key]| {
         let was = view(h);
         for k in keys {
             h.key_down(*k);
         }
-        h.run_steps(10);
+        h.run_steps(4);
         for k in keys {
             h.key_up(*k);
         }
@@ -968,7 +969,8 @@ fn the_arrow_keys_turn_a_recordings_camera() {
     assert!(!v.recorded && v.loose.is_none());
     assert!((v.camera.pitch - start.pitch).abs() < 1e-6 && (v.camera.zoom - start.zoom).abs() < 1e-6, "{v:?} {start:?}");
     let by = (v.camera.yaw - start.yaw).rem_euclid(2048.0);
-    assert!(by > 1.0 && by < 200.0, "{by}");
+    // 11 in each of the game's 50 cycles a second, for three steps at most
+    assert!(by > 1.0 && by < 11.0 * 50.0 * 0.25 * 3.0, "{by}");
     assert_eq!(said(&mut h).as_deref(), Some("Free camera enabled"));
     // each its own way, and the first of two opposite ones
     let [x, y] = turned(&mut h, &[Key::ArrowRight]);
