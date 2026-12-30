@@ -32,7 +32,8 @@ the next time. RuneLite isn't needed.
 The settings menu has switches for the free camera, the game's interface, mouse clicks and roofs, where a
 recording has them. Stepping goes from one of the game's own frames (one every 20 ms) to the next. The microphone, where it was recorded, is an audio track of its own that a clip can leave out.
 The minimap and the chat's frame are drawn as the game does. Music isn't in recordings, and neither is
-what other players say in the chat.
+what other players say in the chat. Clicks in the game's windows have a yellow ring, as in Embertide Studio;
+the game itself shows nothing there.
 
 Created using intellectual property belonging to Jagex Limited under the terms of Jagex's Fan Content Policy.
 This content is not endorsed by or affiliated with Jagex.

@@ -7,13 +7,13 @@
 
 use super::assets::Assets;
 use super::cache::{Got, here};
-use super::flat::{Piece, Sprite};
+use super::flat::{Piece, Sprite, made_sprite};
 use super::json::{Json, array, flag, text, unsigned};
 use super::layout::moved;
 use super::recording::last_by;
 use super::signs::BOLD_FONT;
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 const MAX_ROWS: usize = 25_000;
 const MAX_UPDATES: usize = 150_000;
@@ -344,6 +344,42 @@ struct Click {
     walk: bool,
 }
 
+/// A click the game shows nothing for: on what's in its windows.
+#[derive(Debug)]
+struct Press {
+    at: [i32; 2],
+    canvas: Canvas,
+    /// the window it was in, if that's known
+    window: Option<i32>,
+}
+
+/// How long the ring around such a click shows, and in how many pictures.
+const RING_TIME: f64 = 0.4;
+const RINGS: usize = 8;
+/// How many of its dots make one of the interface's, and how many of those it's wide.
+const FINE: i32 = 4;
+const RING: i32 = 18;
+
+/// The pictures of the ring, each with its opacity. It gets smaller, and is yellow with a dark edge.
+static RING_PICTURES: LazyLock<[(Arc<Sprite>, u8); RINGS]> = LazyLock::new(|| {
+    std::array::from_fn(|i| {
+        let left = 1. - (i as f64 + 0.5) / RINGS as f64;
+        let radius = 2.5 + 4. * left;
+        let side = RING * FINE;
+        let place = |v: i32| (f64::from(v) + 0.5) / f64::from(FINE) - f64::from(RING) / 2.;
+        let dot = |j: i32| {
+            let off = (place(j % side).hypot(place(j / side)) - radius).abs();
+            let line = |wide: f64| (wide / 2. + 0.5 - off).clamp(0., 1.);
+            let (yellow, black) = (line(1.5), line(3.) * 0.85);
+            let all = yellow + black * (1. - yellow);
+            let light = if all > 0. { (255. * yellow / all).round() as u8 } else { 0 };
+            [light, light, 0, (255. * all).round() as u8]
+        };
+        let sprite = made_sprite(side, side, (0..side * side).map(dot).collect());
+        (Arc::new(sprite), (255. * (0.35 + left).min(1.)).round() as u8)
+    })
+});
+
 /// Whether the game leaves a cross where something was clicked, and if so whether it's the one for walking.
 /// It leaves none for what's in its windows.
 fn cross(action: &str) -> Option<bool> {
@@ -368,6 +404,7 @@ pub struct Screen {
     chat: Track<Said>,
     chat_in: Track<Option<i32>>,
     clicks: Track<Click>,
+    presses: Track<Press>,
     zooms: Track<f64>,
     /// when any of it changed
     changes: Vec<f64>,
@@ -425,12 +462,16 @@ impl Screen {
                 let at = array(p, "at");
                 let place = |i: usize| unsigned(at.get(i), MAX_SIDE);
                 let canvas = self.canvas_of(p).or(now(&self.canvases, t).copied()).unwrap_or(self.usual());
-                if let (Some(x), Some(y), Some(walk)) = (place(0), place(1), cross(text(p, "action", "")))
-                    && x < canvas.w
-                    && y < canvas.h
-                    && self.clicks.len() < MAX_CLICKS
-                {
-                    self.clicks.push((t, Click { at: [x, y], canvas, walk }));
+                let (Some(x), Some(y)) = (place(0), place(1)) else { return };
+                let action = text(p, "action", "");
+                if x >= canvas.w || y >= canvas.h || self.clicks.len() + self.presses.len() >= MAX_CLICKS || action.is_empty() {
+                    return;
+                }
+                let at = [x, y];
+                if let Some(walk) = cross(action) {
+                    self.clicks.push((t, Click { at, canvas, walk }));
+                } else {
+                    self.presses.push((t, Press { at, canvas, window: unsigned(p.get("group"), 32_767) }));
                 }
                 return;
             }
@@ -524,7 +565,7 @@ impl Screen {
     /// Whether there's something of the game's windows, and of clicks.
     pub fn has(&self) -> (bool, bool) {
         let screen = self.windowed || !self.inventory.is_empty() || !self.equipment.is_empty() || !self.chat.is_empty();
-        (screen, !self.clicks.is_empty())
+        (screen, !self.clicks.is_empty() || self.windowed && !self.presses.is_empty())
     }
 
     /// Whether the game's own windows are there at a time, with what they say about it.
@@ -627,14 +668,65 @@ impl Screen {
         Some((*at, [(f64::from(click.at[0]) - middle[0]) / high, (middle[1] - f64::from(click.at[1])) / high]))
     }
 
+    /// The clicks in the game's windows that show at a time: which, which picture of the ring, and where
+    /// `place` says it is by now. That's asked for those whose window is still open.
+    pub fn rings(&self, t: f64, mut place: impl FnMut(usize) -> Option<[f64; 2]>) -> Vec<Piece> {
+        let last = last_by(&self.presses, t, |p| p.0).map_or(0, |i| i + 1);
+        let shows = self.presses[..last].iter().rposition(|p| t - p.0 >= RING_TIME - 1e-6).map_or(0, |i| i + 1);
+        let mut out = vec![];
+        for (i, (at, press)) in self.presses.iter().enumerate().take(last).skip(shows) {
+            let open = |t| press.window.and_then(|w| now(self.windows.get(&w)?, t)).is_some_and(Option::is_some);
+            // a little more, as times in recordings are rounded
+            let picture = ((t - at) / (RING_TIME / RINGS as f64) + 1e-6) as usize;
+            let Some((sprite, opacity)) = RING_PICTURES.get(picture) else { continue };
+            if !self.windowed(t) || open(*at) && !open(t) {
+                continue;
+            }
+            let Some(at) = place(i) else { continue };
+            let mut p = Piece::new(sprite, 0, 0);
+            p.at = at.map(|v| (v - f64::from(RING) / 2.) as f32);
+            (p.stretch, p.colour[3]) = ([1. / FINE as f32; 2], *opacity);
+            out.push(p);
+        }
+        out
+    }
+
+    /// Where a click in the game's windows is once they're laid out for a window of another size: as far into
+    /// what was clicked as it was then.
+    pub fn pressed(&self, assets: &mut Assets, press: usize, to: &Canvas) -> Got<[f64; 2]> {
+        let Some((t, press)) = self.presses.get(press) else { return Got::Never };
+        let (was, at) = (&press.canvas, press.at);
+        if (was.w, was.h) == (to.w, to.h) {
+            // in the middle of the dot
+            return Got::Here(at.map(|v| f64::from(v) + 0.5));
+        }
+        let mut lay = |to: &Canvas| {
+            let mut d = Drawing::new(self, assets, *t, was.inner);
+            d.places = Some(vec![]);
+            d.windows(-1, Room::all(was, to), 0);
+            (d.places.unwrap_or_default(), d.later)
+        };
+        let (old, _) = lay(was);
+        let on = |p: &&Place| {
+            let [x, y, w, h] = p.at;
+            (x..x + w).contains(&at[0]) && (y..y + h).contains(&at[1]) && press.window.is_none_or(|w| w == p.window)
+        };
+        // the last of the smallest is on top
+        let Some(clicked) = old.iter().rev().filter(on).min_by_key(|p| i64::from(p.at[2]) * i64::from(p.at[3])) else { return Got::Never };
+        let (new, later) = lay(to);
+        if later {
+            return Got::Later;
+        }
+        let Some(is) = new.iter().find(|p| p.part == clicked.part) else { return Got::Never };
+        let along = |i: usize| (f64::from(at[i] - clicked.at[i]) + 0.5) / f64::from(clicked.at[i + 2]);
+        Got::Here([0, 1].map(|i| f64::from(is.at[i]) + along(i) * f64::from(is.at[i + 2])))
+    }
+
     /// Everything but the clicks, in the window's own dots.
     pub fn draw(&self, assets: &mut Assets, t: f64, to: &Canvas) -> Drawn {
         let was = self.canvas(t);
-        let all = Room { at: [0; 2], clip: [0, 0, to.w, to.h], was: [was.w, was.h], is: [to.w, to.h] };
-        let mut d = Drawing { screen: self, assets, t, inner: was.inner, inside: HashMap::new(), out: vec![], holes: vec![], later: false };
-        for w in self.windows.values().filter_map(|w| now(w, t)?.as_ref()) {
-            d.inside.entry(w.parent).or_default().push(w);
-        }
+        let all = Room::all(&was, to);
+        let mut d = Drawing::new(self, assets, t, was.inner);
         if self.windowed(t) {
             d.windows(-1, all, 0);
         } else {
@@ -660,6 +752,20 @@ struct Room {
     is: [i32; 2],
 }
 
+impl Room {
+    fn all(was: &Canvas, to: &Canvas) -> Self {
+        Self { at: [0; 2], clip: [0, 0, to.w, to.h], was: [was.w, was.h], is: [to.w, to.h] }
+    }
+}
+
+/// Where a part of a window is: left, top, width and height.
+struct Place {
+    window: i32,
+    /// only to tell which it is
+    part: *const Part,
+    at: [i32; 4],
+}
+
 fn meet(a: [i32; 4], b: [i32; 4]) -> Option<[i32; 4]> {
     let m = [a[0].max(b[0]), a[1].max(b[1]), a[2].min(b[2]), a[3].min(b[3])];
     (m[0] < m[2] && m[1] < m[3]).then_some(m)
@@ -674,10 +780,20 @@ struct Drawing<'a> {
     inside: HashMap<i32, Vec<&'a Window>>,
     out: Vec<Piece>,
     holes: Vec<Hole>,
+    /// where all of it is, if that's what it's for
+    places: Option<Vec<Place>>,
     later: bool,
 }
 
 impl<'a> Drawing<'a> {
+    fn new(screen: &'a Screen, assets: &'a mut Assets, t: f64, inner: bool) -> Self {
+        let mut inside: HashMap<i32, Vec<&'a Window>> = HashMap::new();
+        for w in screen.windows.values().filter_map(|w| now(w, t)?.as_ref()) {
+            inside.entry(w.parent).or_default().push(w);
+        }
+        Self { screen, assets, t, inner, inside, out: vec![], holes: vec![], places: None, later: false }
+    }
+
     fn have<T>(&mut self, got: Got<T>) -> Option<T> {
         self.later |= matches!(got, Got::Later);
         got.here()
@@ -716,13 +832,19 @@ impl<'a> Drawing<'a> {
             let (x, y) = (from[0].saturating_add(x), from[1].saturating_add(y));
             let bounds = [x, y, x.saturating_add(w), y.saturating_add(h)];
             let Some(inside) = meet(bounds, room.clip) else { continue };
+            if let Some(all) = &mut self.places {
+                all.push(Place { window, part: p, at: [x, y, w, h] });
+                if p.kind != LAYER || p.made {
+                    continue;
+                }
+            }
             if p.kind == LAYER && !p.made {
                 if depth < MAX_DEPTH {
                     let room = Room { at: [x, y], clip: inside, was: [p.at[2], p.at[3]], is: [w, h] };
                     let scrolled = [x.saturating_sub(p.scroll[0]), y.saturating_sub(p.scroll[1])];
                     self.parts(window, within, p.number, Room { at: scrolled, ..room }, depth + 1);
                     let number = window << 16 | p.number;
-                    if now(&self.screen.chat_in, self.t) == Some(&Some(number)) {
+                    if self.places.is_none() && now(&self.screen.chat_in, self.t) == Some(&Some(number)) {
                         self.chat([x, y, w, h], inside);
                     }
                     self.windows(number, room, depth + 1);
@@ -1098,6 +1220,61 @@ mod tests {
         assert_eq!([at(1.1, own), at(1.39, own), at(3.25, own)].map(|p| p.unwrap().0), [1, 3, 6]);
         // on a wider picture it's as far from the middle as it was
         assert_eq!([at(1., (1000, 600)), at(3., (1000, 600))].map(|p| p.unwrap().1), [[192., 42.], [492., 292.]]);
+    }
+
+    #[test]
+    fn clicks_in_the_games_windows_have_a_ring() {
+        let mut s = Screen::default();
+        s.read("osrs.widgets", 0.5, &json!({"canvas": [800, 500], "resizable": true, "rel": true}));
+        let parts = json!([
+            {"k": 0, "type": 0, "at": [0, 0, 800, 500]},
+            {"k": 1, "type": 0, "parent": 0, "at": [590, 0, 210, 200]},
+            {"k": 2, "type": 3, "parent": 1, "at": [10, 20, 40, 40], "filled": true},
+            {"k": 4, "type": 3, "parent": 0, "at": [100, 450, 50, 50], "filled": true},
+        ]);
+        s.read("osrs.widgets", 0.5, &window(&parts));
+        let click = |at: [i32; 2]| json!({"at": at, "canvas": [800, 500], "resizable": true, "action": "cc_op", "group": 548});
+        s.read("osrs.click", 1., &click([610, 30]));
+        s.read("osrs.click", 1.1, &click([110, 460]));
+        s.read("osrs.click", 1.1, &click([900, 460]));
+        s.read("osrs.click", 2.9, &click([110, 460]));
+        s.read("osrs.widgets", 3., &json!({"group": 548, "closed": true}));
+        assert_eq!(s.has(), (true, true));
+        // the second is kept in the middle by its rule, and the first is in what stays at the right
+        let middle = layout_file(3, [-275, 0], [50, 50], [0, 0], [1, 2]);
+        let all = layout_file(0, [0, 0], [0, 0], [1, 1], [0, 0]);
+        let mut fake = fake();
+        fake.add(INTERFACES, &[(548, &[&all, b"", b"", b"", &middle])]);
+        let mut a = with(fake);
+        let mut at = |t, size| {
+            let to = s.fit(t, size).canvas;
+            let rings = s.rings(t, |i| s.pressed(&mut a, i, &to).here());
+            rings.iter().map(|p| ([0, 1].map(|i| p.at[i] + RING as f32 / 2.), p.colour[3])).collect::<Vec<_>>()
+        };
+        let own = (800, 500);
+        assert_eq!(at(0.99, own), []);
+        assert_eq!(at(1., own), [([610.5, 30.5], 255)]);
+        assert_eq!(at(1.15, own).iter().map(|p| p.0).collect::<Vec<_>>(), [[610.5, 30.5], [110.5, 460.5]], "both show");
+        assert_eq!(at(1.4, own).iter().map(|p| p.0).collect::<Vec<_>>(), [[110.5, 460.5]]);
+        assert_eq!(at(1.5, own), []);
+        assert!(at(1.45, own)[0].1 < 130, "it fades");
+        assert_eq!(at(1.15, (2000, 1000)).iter().map(|p| p.0).collect::<Vec<_>>(), [[810.5, 30.5], [210.5, 460.5]]);
+        assert_eq!((at(2.95, own).len(), at(3., own).len()), (1, 0), "its window closed");
+    }
+
+    #[test]
+    fn the_ring_gets_smaller() {
+        let far = |i: usize| {
+            let dots = &RING_PICTURES[i].0.dots;
+            let side = (RING * FINE) as usize;
+            // along a line from the middle to the right
+            let line = &dots[side / 2 * side + side / 2..(side / 2 + 1) * side];
+            let bright = |d: &[u8; 4]| d[0] == 255 && d[3] == 255;
+            assert!(line.last().unwrap()[3] == 0 && line.iter().any(|d| d[0] == 0 && d[3] > 120), "a dark edge");
+            line.iter().position(bright).unwrap()
+        };
+        let all: Vec<_> = (0..RINGS).map(far).collect();
+        assert!(all.is_sorted_by(|a, b| a > b), "{all:?}");
     }
 
     #[test]

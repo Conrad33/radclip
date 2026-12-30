@@ -191,6 +191,8 @@ pub struct Shown {
     /// what shows through its holes, and which piece each is under
     holes: Vec<(usize, Piece)>,
     cross: Option<Piece>,
+    /// around clicks in its windows
+    rings: Vec<Piece>,
 }
 
 impl Shown {
@@ -217,9 +219,17 @@ impl Shown {
             from = *under;
         }
         out.extend(&self.drawn.pieces[from..]);
+        out.extend(&self.rings);
         out.extend(&self.cross);
         out
     }
+}
+
+/// Where clicks in the game's windows are when those are laid out for a size. None for one that isn't shown.
+#[derive(Default)]
+struct Pressed {
+    size: (i32, i32),
+    at: HashMap<usize, Option<[f64; 2]>>,
 }
 
 /// A recording and the game's data, with what's been made of them so far.
@@ -283,6 +293,8 @@ pub struct Stage {
     /// what's shown of the interface, and how it looked last with the state it was in
     pub show: Show,
     screen: Option<((usize, i32, i32), Arc<Drawn>)>,
+    /// where clicks in its windows are, for a size of it
+    pressed: Pressed,
     /// the minimap's ground, by what's on it
     chart: Option<(u64, Arc<Ground>)>,
 }
@@ -479,6 +491,7 @@ impl Stage {
             more: false,
             show: Show::default(),
             screen: None,
+            pressed: Pressed::default(),
             chart: None,
         };
         s.enter(0);
@@ -636,7 +649,26 @@ impl Stage {
                 Sign { anchor: Anchor::Over(at, 0.), pieces: vec![Piece::new(&p.sprite, -half[0], -half[1])] }
             }));
         }
-        out.screen = Some(Shown { fit, drawn, map, compass, holes: vec![], cross: cross.here().flatten() });
+        let rings = if screen && clicks {
+            let size = (fit.canvas.w, fit.canvas.h);
+            if self.pressed.size != size {
+                self.pressed = Pressed { size, at: HashMap::new() };
+            }
+            rec.screen.rings(now.t, |i| {
+                if let Some(at) = self.pressed.at.get(&i) {
+                    return *at;
+                }
+                let at = rec.screen.pressed(&mut self.assets, i, &fit.canvas);
+                out.partial |= matches!(at, Got::Later);
+                if matches!(at, Got::Later) {
+                    return None;
+                }
+                *self.pressed.at.entry(i).or_insert(at.here())
+            })
+        } else {
+            vec![]
+        };
+        out.screen = Some(Shown { fit, drawn, map, compass, holes: vec![], cross: cross.here().flatten(), rings });
     }
 
     /// The minimap, before it's turned.
