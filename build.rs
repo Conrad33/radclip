@@ -1,5 +1,6 @@
 //! Compiles the shaders with Windows' own compiler, so the app doesn't spend its start doing it, and
-//! adds the icon and manifest. A cross-compile from Linux leaves the shaders to be compiled at start.
+//! adds the icon, the manifest and the export RTSS reads. A cross-compile from Linux leaves the shaders
+//! to be compiled at start.
 
 use std::path::PathBuf;
 
@@ -61,6 +62,10 @@ fn main() {
     for (file, entry, target) in SHADERS {
         let src = std::fs::read(file).expect(file);
         std::fs::write(out.join(format!("{entry}.cso")), compile(&src, entry, target)).expect("write shader");
+    }
+    // RTSS looks for this in the exe's exports, and an exe exports nothing unless told to (`main.rs`)
+    if std::env::var("CARGO_CFG_TARGET_ENV").is_ok_and(|e| e == "msvc") {
+        println!("cargo:rustc-link-arg=/EXPORT:RTSSHooksCompatibility,DATA");
     }
     embed_resource::compile("radplayer.rc", embed_resource::NONE).manifest_optional().expect("resources");
 }
