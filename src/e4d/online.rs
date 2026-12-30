@@ -1,7 +1,7 @@
 //! The game's data from the OpenRS2 Archive, a public collection of it, as it was when a recording was made.
 //!
-//! Only the groups a recording needs are downloaded, only once the person watching has said yes, and
-//! they're kept in the RadPlayer folder. Replies aren't trusted: the archive's own list of tables says
+//! Only the groups a recording needs are downloaded, only while one is open, and they're kept in
+//! the RadPlayer folder. Replies aren't trusted: the archive's own list of tables says
 //! what each table's checksum is, and the table each group's.
 
 use super::bytes::{Bad, Bytes, Res, check};
@@ -11,9 +11,9 @@ use crate::{process, update};
 use std::hash::{Hash, Hasher};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
 const SITE: &str = "archive.openrs2.org";
@@ -44,6 +44,9 @@ pub struct Supply {
     pub found: bool,
     /// only what's on this computer is used, downloads from before included
     pub offline: bool,
+    /// drawing fails
+    #[cfg(test)]
+    pub broken: bool,
     /// it's for later: few requests at once, and nothing more once the folder is nearly full
     pub quiet: bool,
 }
@@ -417,20 +420,43 @@ fn tidy(folder: &Path, most: u64) {
     }
 }
 
-/// Downloads with Windows' curl, `many` at once, trying again after a while if the site is busy.
+/// Whether curl can unpack replies, from what `curl -V` says. Some of Windows' versions can't, and stop if
+/// they're told to ask for packed ones.
+fn unpacks(version: &str) -> bool {
+    version.lines().any(|l| l.starts_with("Features:") && l.split_whitespace().any(|f| f == "libz"))
+}
+
+/// What to download, for curl's `--config`. The files are only named: a curl without Unicode support reads
+/// this in the system's code page, where the folder's name can come out as another.
+fn asks(all: &[(String, PathBuf)]) -> String {
+    let name = |to: &Path| to.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    all.iter().map(|(url, to)| format!("url = \"{url}\"\noutput = \"{}\"\n", name(to))).collect()
+}
+
+/// Downloads with Windows' curl, `many` at once, trying again after a while if the site is busy. The files
+/// are all in one folder.
 fn curl(all: &[(String, PathBuf)], done: &AtomicUsize, many: usize) {
+    static UNPACKS: OnceLock<bool> = OnceLock::new();
+    let Some(folder) = all.first().and_then(|(_, to)| to.parent()) else { return };
+    let packed = *UNPACKS.get_or_init(|| {
+        let mut c = Command::new("curl.exe");
+        process::no_window(&mut c);
+        c.arg("-V").stdin(Stdio::null()).output().is_ok_and(|o| unpacks(&String::from_utf8_lossy(&o.stdout)))
+    });
     let mut c = update::curl();
+    c.current_dir(folder);
     c.args(["--proto", "=https", "--proto-redir", "=https", "--connect-timeout", "10", "--max-time", "60"]);
-    c.args(["--max-filesize", &MAX_GROUP.to_string(), "--parallel", "--parallel-max", &many.to_string(), "--compressed", "--config", "-"]);
+    c.args(["--max-filesize", &MAX_GROUP.to_string(), "--parallel", "--parallel-max", &many.to_string(), "--config", "-"]);
+    if packed {
+        c.arg("--compressed");
+    }
     // a line for each as it ends
     c.args(["--write-out", "%{stderr}ended\\n"]);
     c.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped());
     let Ok(mut child) = c.spawn() else { return };
     process::track(&child);
     if let Some(mut input) = child.stdin.take() {
-        for (url, to) in all {
-            let _ = writeln!(input, "url = \"{url}\"\noutput = \"{}\"", to.to_string_lossy().replace('\\', "/"));
-        }
+        let _ = input.write_all(asks(all).as_bytes());
     }
     if let Some(out) = child.stderr.take() {
         let ended = BufReader::new(out).lines().map_while(Result::ok).filter(|l| l.ends_with("ended"));
@@ -820,6 +846,17 @@ pub mod tests {
         tidy(&folder, 1);
         assert!(!ready.is());
         std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn older_versions_of_curl_are_asked_for_what_they_can_do() {
+        let version =
+            |features: &str| format!("curl 8.0.1 (Windows) libcurl/8.0.1 Schannel\r\nProtocols: http https\r\nFeatures: {features}\r\n");
+        assert!(unpacks(&version("HSTS libz SSL")));
+        assert!(!unpacks(&version("AsynchDNS HSTS IPv6 SSL")) && !unpacks(""));
+        // and aren't given a folder they could misread
+        let all = [("https://a/1".to_string(), PathBuf::from("C:\\Users\\Jörg\\game\\1.dat.part"))];
+        assert_eq!(asks(&all), "url = \"https://a/1\"\noutput = \"1.dat.part\"\n");
     }
 
     #[test]

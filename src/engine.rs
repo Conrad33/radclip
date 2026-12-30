@@ -1144,7 +1144,11 @@ impl Worker {
     }
 
     fn seek_recording(&mut self, goal: Goal, still: bool) {
-        let Some(p) = &mut self.recording else { return };
+        let Some(p) = &mut self.recording else {
+            // it couldn't be drawn
+            self.sh.lock().seeking = false;
+            return;
+        };
         let i = match goal {
             Goal::At(t) => p.index(t),
             Goal::Before(t) => (p.index(t) - 1).max(0),
@@ -1307,7 +1311,15 @@ impl Worker {
         }
         let Some(up) = self.uploader() else { return false };
         let Some(p) = &mut self.recording else { return false };
-        let Ok(f) = p.draw(&up, p.next, ARRIVE_NEXT) else { return false };
+        let i = p.next;
+        let f = match p.draw(&up, i, ARRIVE_NEXT) {
+            Ok(f) => f,
+            Err(e) => {
+                self.show(&up, i, Err(e));
+                (self.sh.wake)();
+                return false;
+            }
+        };
         let Some(f) = f else { return dry && self.waiting() };
         p.waited();
         p.next += 1;

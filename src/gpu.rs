@@ -114,8 +114,7 @@ pub struct Colour {
 pub struct Shape {
     pub w: u32,
     pub h: u32,
-    /// 8, or 10 and up in 16-bit samples
-    pub deep: bool,
+    pub format: DXGI_FORMAT,
 }
 
 /// A video frame's textures. Interleaved ones go back to a pool for the next frame when dropped.
@@ -211,7 +210,7 @@ impl Uploader {
             let mut d = D3D11_TEXTURE2D_DESC::default();
             src.GetDesc(&raw mut d);
             let deep = d.Format != DXGI_FORMAT_NV12;
-            let shape = Shape { w: d.Width, h: d.Height, deep };
+            let shape = Shape { w: d.Width, h: d.Height, format: d.Format };
             let spare = {
                 let mut p = self.pool.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                 p.iter().position(|x| x.0 == shape).map(|i| p.swap_remove(i))
@@ -246,7 +245,7 @@ impl Uploader {
             unsafe { self.gpu.dev.CreateTexture2D(&raw const d, Some(&raw const init), Some(&raw mut t))? };
             srv[i] = Some(self.view(&t.ok_or_else(windows::core::Error::empty)?, format)?);
         }
-        let shape = Shape { w: data[0].w, h: data[0].h, deep };
+        let shape = Shape { w: data[0].w, h: data[0].h, format };
         let chroma_w = if data[1].w < data[0].w { data[1].w } else { 0 };
         let bits = if deep { 65535.0 / ((1u32 << depth) - 1) as f32 } else { 1.0 };
         Ok(Self::frame(Planes { tex: None, srv, shape, pool: None }, 3, chroma_w, bits, pts, dur, look))
@@ -254,7 +253,7 @@ impl Uploader {
 
     /// A frame that `draw` fills in, given a BGRA texture of the size.
     pub fn drawn(&self, size: (u32, u32), pts: f64, dur: f64, draw: impl FnOnce(&ID3D11Texture2D) -> Result<()>) -> Result<Frame> {
-        let shape = Shape { w: size.0, h: size.1, deep: false };
+        let shape = Shape { w: size.0, h: size.1, format: DXGI_FORMAT_B8G8R8A8_UNORM };
         let spare = {
             let mut p = self.pool.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             p.iter().position(|x| x.0 == shape).map(|i| p.swap_remove(i))
@@ -263,11 +262,11 @@ impl Uploader {
             (t, s)
         } else {
             let mut t = None;
-            let d = desc(size.0, size.1, DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_BIND_SHADER_RESOURCE);
+            let d = desc(size.0, size.1, shape.format, D3D11_BIND_SHADER_RESOURCE);
             // SAFETY: the descriptor and the out pointer are live locals.
             unsafe { self.gpu.dev.CreateTexture2D(&raw const d, None, Some(&raw mut t))? };
             let t = t.ok_or_else(windows::core::Error::empty)?;
-            let s = [Some(self.view(&t, DXGI_FORMAT_B8G8R8A8_UNORM)?), None, None];
+            let s = [Some(self.view(&t, shape.format)?), None, None];
             (t, s)
         };
         draw(&tex)?;
@@ -628,6 +627,31 @@ mod tests {
 
     fn rgb(c: Colour, y: f32, u: f32, v: f32) -> [i32; 3] {
         yuv_rows(&c).map(|r| ((r[0] * y / 255.0 + r[1] * u / 255.0 + r[2] * v / 255.0 + r[3]) * 255.0).round() as i32)
+    }
+
+    #[test]
+    fn a_video_and_a_recording_of_one_size_have_their_own_textures() {
+        let up = Uploader::new(Gpu::new().unwrap());
+        let size = (64, 32);
+        let mut card = None;
+        // SAFETY: the descriptor and the out pointer are live locals.
+        unsafe {
+            up.gpu.dev.CreateTexture2D(&desc(64, 32, DXGI_FORMAT_NV12, D3D11_BIND_SHADER_RESOURCE), None, Some(&raw mut card)).unwrap()
+        };
+        let card = card.unwrap();
+        let colour = Colour { full_range: false, matrix: 709, transfer: 0, wide: false, peak: 1.0 };
+        let video = || up.decoded(&card, 0, 0., 0., Look { crop: (0, 0, 64, 32), colour, turns: 0, shown: size }).unwrap();
+        let recording = || up.drawn(size, 0., 0., |_| Ok(())).unwrap();
+        let format = |f: &Frame| {
+            let mut d = D3D11_TEXTURE2D_DESC::default();
+            // SAFETY: a live texture and a live local.
+            unsafe { f.planes.tex.as_ref().unwrap().GetDesc(&raw mut d) };
+            d.Format
+        };
+        // each goes back to the pool before the next
+        assert_eq!(format(&recording()), DXGI_FORMAT_B8G8R8A8_UNORM);
+        assert_eq!(format(&video()), DXGI_FORMAT_NV12);
+        assert_eq!(format(&recording()), DXGI_FORMAT_B8G8R8A8_UNORM);
     }
 
     #[test]

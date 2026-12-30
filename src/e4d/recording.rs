@@ -296,10 +296,10 @@ impl Scene {
         Some(s)
     }
 
-    /// Where the camera looks: at the player who recorded, or the nearest there is to that.
+    /// Where the camera looks: at the player who recorded, or where they were last while they aren't seen.
     pub fn centre(&self, t: f64, still: bool) -> Option<Sample> {
         let player = self.actor("player");
-        let near = |p: &Actor| p.sample(t, still).or_else(|| p.moves.first().copied()).or_else(|| p.ticks.first().copied());
+        let near = |p: &Actor| p.place(t, still).or_else(|| p.moves.first().copied()).or_else(|| p.ticks.first().copied());
         player.and_then(near).or_else(|| self.actors.iter().find_map(|a| a.sample(t, still)))
     }
 
@@ -319,15 +319,21 @@ impl Actor {
         let state = last(&self.present, t);
         let shown = last(&self.npcs, t);
         let gone = state.is_some_and(|(since, here)| !here || tick.t < *since) || shown.is_some_and(|(_, npc)| *npc < 0);
-        if gone || t - tick.t > SEEN {
-            return None;
-        }
+        if gone || t - tick.t > SEEN { None } else { self.place(t, still) }
+    }
+
+    /// The same, or if they aren't seen then, where they last were.
+    fn place(&self, t: f64, still: bool) -> Option<Sample> {
+        let i = last_by(&self.ticks, t, |s| s.t)?;
+        let tick = &self.ticks[i];
+        let state = last(&self.present, t);
+        let shown = last(&self.npcs, t);
         let fine = last_by(&self.moves, t, |s| s.t).filter(|m| {
             if still {
                 return false;
             }
             let m = &self.moves[*m];
-            m.plane == tick.plane && state.is_none_or(|(since, _)| m.t >= *since)
+            m.plane == tick.plane && state.is_none_or(|(since, here)| !here || m.t >= *since)
         });
         let mut s = match fine {
             Some(m) => self.between(&self.moves, m, t),
@@ -601,6 +607,20 @@ mod tests {
         assert_eq!((x(&a, 0.3), x(&a, 0.55)), (Some(1.), None), "stays put until they leave");
         a.present.push((0.6, true));
         assert_eq!(x(&a, 0.6), Some(2.));
+    }
+
+    #[test]
+    fn the_camera_stays_where_the_player_was_last() {
+        let mut scene = Scene::new(0., "");
+        scene.names.insert("player".into(), 0);
+        scene.actors.push(walker());
+        let x = |s: &Scene, t| s.centre(t, false).map(|s| s.x);
+        assert_eq!((x(&scene, -1.), x(&scene, 0.3), x(&scene, 60.)), (Some(1.), Some(1.5), Some(20.)));
+        // where they were drawn, a little behind their tile
+        scene.actors[0].moves = vec![sample(0., 1.), sample(1.2, 19.5)];
+        assert_eq!((x(&scene, 3.), x(&scene, 60.)), (Some(19.5), Some(19.5)));
+        scene.actors[0].present = vec![(2., false)];
+        assert_eq!(x(&scene, 2.5), Some(19.5));
     }
 
     #[test]

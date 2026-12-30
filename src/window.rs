@@ -746,6 +746,14 @@ fn down_(k: VIRTUAL_KEY) -> bool {
     unsafe { GetKeyState(i32::from(k.0)) < 0 }
 }
 
+/// Gives up the mouse once no button that drags is down: giving it up ends the drag of one that still is.
+fn let_go() {
+    if !down_(VK_LBUTTON) && !down_(VK_MBUTTON) {
+        // SAFETY: a plain call.
+        let _ = unsafe { ReleaseCapture() };
+    }
+}
+
 unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     // SAFETY: Windows calls this on the window's thread with the window's messages; the pointers in `l` are
     // valid for the messages that carry them (WM_GETMINMAXINFO, WM_NCCALCSIZE, WM_COPYDATA).
@@ -866,7 +874,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
             }
             WM_LBUTTONUP => {
                 with(|h| h.press(l, egui::PointerButton::Primary, false));
-                let _ = ReleaseCapture();
+                let_go();
                 return done;
             }
             WM_MBUTTONDOWN | WM_MBUTTONDBLCLK => {
@@ -876,7 +884,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
             }
             WM_MBUTTONUP => {
                 with(|h| h.press(l, egui::PointerButton::Middle, false));
-                let _ = ReleaseCapture();
+                let_go();
                 return done;
             }
             WM_RBUTTONDOWN | WM_RBUTTONDBLCLK | WM_RBUTTONUP => {
@@ -1803,6 +1811,30 @@ mod tests {
         std::fs::write(&path, file(4, &[serde_json::json!({"type": "osrs.camera", "elapsed_s": 0.1, "payload": camera})])).unwrap();
         camera_keys(&path.to_string_lossy());
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn one_buttons_drag_goes_on_when_the_other_comes_up() {
+        let _alone = hidden(&format!("{}/test/media/alpha.mp4", env!("CARGO_MANIFEST_DIR")));
+        let hwnd = with(|h| h.hwnd).unwrap();
+        // a message, with the buttons that are down after it
+        let send = |msg, left: bool, middle: bool| {
+            let mut keys = [0u8; 256];
+            keys[usize::from(VK_LBUTTON.0)] = u8::from(left) << 7;
+            keys[usize::from(VK_MBUTTON.0)] = u8::from(middle) << 7;
+            // SAFETY: a live array of the size it takes, and this thread's window, whose host is set.
+            unsafe {
+                SetKeyboardState(&keys).unwrap();
+                proc(hwnd, msg, WPARAM(0), LPARAM(0));
+                GetCapture() == hwnd
+            }
+        };
+        assert!(send(WM_MBUTTONDOWN, false, true) && send(WM_LBUTTONDOWN, true, true));
+        assert!(send(WM_LBUTTONUP, false, true), "the middle button still drags");
+        assert!(!send(WM_MBUTTONUP, false, false));
+        assert!(send(WM_LBUTTONDOWN, true, false) && send(WM_MBUTTONDOWN, true, true));
+        assert!(send(WM_MBUTTONUP, true, false), "the left button still drags");
+        assert!(!send(WM_LBUTTONUP, false, false));
     }
 
     #[test]

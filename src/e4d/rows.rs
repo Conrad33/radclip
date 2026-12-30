@@ -1,5 +1,6 @@
 //! A recording's rows: the file unpacked and split into JSON rows, with the batches of positions that are
-//! stored as bytes taken apart. The file isn't trusted, so everything has a limit.
+//! stored as bytes taken apart. The file isn't trusted, so everything has a limit. One that was cut off has
+//! the rows before that; other damage is an error.
 //!
 //! The format is described in 3D Recorder's docs/recording-format.md. A file is JSON lines, or tagged
 //! frames where most rows of positions are only what changed since the last.
@@ -8,7 +9,7 @@ use super::bytes::{Bad, Bytes, Res, check};
 use super::json::{Json, number, text};
 use flate2::read::MultiGzDecoder;
 use std::collections::{HashMap, HashSet};
-use std::io::{BufRead, BufReader, Read};
+use std::io::{BufRead, BufReader, ErrorKind, Read};
 
 /// The most a file may unpack to, and be before it's unpacked.
 pub const MAX_BYTES: u64 = 128 << 20;
@@ -142,6 +143,15 @@ fn unreadable(_: std::io::Error) -> Bad {
     Bad("can't read the file")
 }
 
+/// Whether something was read whole. If the file ends first, it was cut off there.
+fn whole(read: std::io::Result<()>) -> Res<bool> {
+    match read {
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == ErrorKind::UnexpectedEof => Ok(false),
+        Err(e) => Err(unreadable(e)),
+    }
+}
+
 fn json(data: &[u8]) -> Res<Json> {
     let (mut depth, mut quoted, mut escaped) = (0usize, false, false);
     for c in data {
@@ -192,15 +202,19 @@ impl<R: Read> Rows<R> {
         let mut line = vec![];
         loop {
             line.clear();
-            let n = (&mut self.input).take(MAX_ROW as u64 + 1).read_until(b'\n', &mut line).map_err(unreadable)?;
-            if n == 0 {
+            whole((&mut self.input).take(MAX_ROW as u64 + 1).read_until(b'\n', &mut line).map(|_| ()))?;
+            if line.is_empty() {
                 return Ok(None);
             }
             self.within_limits()?;
-            check(n <= MAX_ROW, "a row that's too long")?;
+            check(line.len() <= MAX_ROW, "a row that's too long")?;
             if !line.trim_ascii().is_empty() {
                 break;
             }
+        }
+        if !line.ends_with(b"\n") && serde_json::from_slice::<Json>(&line).is_err_and(|e| e.is_eof()) {
+            // cut off in this row
+            return Ok(None);
         }
         let mut json = json(&line)?;
         let mut moves = vec![];
@@ -240,21 +254,27 @@ impl<R: Read> Rows<R> {
     }
 
     fn frame(&mut self) -> Res<Option<Row>> {
-        let Some(tag) = self.input.by_ref().bytes().next().transpose().map_err(unreadable)? else {
+        let mut tag = [0];
+        if !whole(self.input.read_exact(&mut tag))? {
             check(self.count > 0, "an empty recording")?;
             return Ok(None);
-        };
+        }
+        let [tag] = tag;
         self.within_limits()?;
         let mut head = [0; 5];
         let mut n = 0;
         while n < 5 && (n == 0 || head[n - 1] >= 128) {
-            self.input.read_exact(&mut head[n..=n]).map_err(unreadable)?;
+            if !whole(self.input.read_exact(&mut head[n..=n]))? {
+                return Ok(None);
+            }
             n += 1;
         }
         let size = length(&mut Bytes::new(&head[..n]))?;
         check(size > 0 && size <= MAX_ROW, "a row's length")?;
         let mut body = vec![0; size];
-        self.input.read_exact(&mut body).map_err(unreadable)?;
+        if !whole(self.input.read_exact(&mut body))? {
+            return Ok(None);
+        }
         let mut b = Bytes::new(&body);
         let Kind::Frames { template, ticks } = &mut self.kind else { return Err(Bad("a row's kind")) };
         let (first, boats) = (self.count == 1, tag & 4 != 0);
@@ -382,7 +402,6 @@ pub mod tests {
     fn frames_that_are_damaged_fail() {
         let whole = framed(|out| frame(out, 1, &anchor(1., &[1, 0, 1, b'a', 0])));
         assert!(all(&whole).is_ok());
-        assert!(all(&whole[..whole.len() - 1]).is_err());
         assert!(all(b"E4D\x02").is_err());
         assert!(all(&framed(|out| frame(out, 2, &[1, 1, 0, 0]))).is_err(), "a change to no row");
         assert!(all(&framed(|out| frame(out, 9, &[1]))).is_err());
@@ -393,6 +412,47 @@ pub mod tests {
             bad[i] ^= 0xff;
             let _ = all(&bad); // may read, must not panic
         }
+    }
+
+    #[test]
+    fn a_file_thats_cut_off_has_the_rows_before_that() {
+        use std::io::Write;
+        let pack = |data: &[u8]| {
+            let mut gz = flate2::write::GzEncoder::new(vec![], flate2::Compression::default());
+            gz.write_all(data).unwrap();
+            gz.finish().unwrap()
+        };
+        let frames = framed(|out| {
+            frame(out, 1, &anchor(1., &[1, 0, 1, b'a', 0]));
+            frame(out, 2, &[1, 100, 0, 1, 1, 0]);
+        });
+        let head = json!({"type": "mccr.header", "osrs": {}});
+        let lines = format!("{head}\n{{\"a\": \"é\", \"b\": [true, 1.5]}}\n{{\"a\": null}}");
+        for file in [&frames[..], lines.as_bytes()] {
+            assert_eq!(all(file).unwrap().len(), 3);
+            assert_eq!(all(&file[..file.len() - 1]).unwrap().len(), 2);
+            // cut anywhere, it has no more than what's before that, packed or not
+            let mut most = 0;
+            for i in 4..file.len() {
+                let n = all(&file[..i]).map_or(0, |r| r.len());
+                assert!((most..3).contains(&n), "{i}");
+                most = n;
+            }
+            assert_eq!(most, 2);
+            let gz = pack(file);
+            for i in 0..gz.len() {
+                assert!(all(&gz[..i]).map_or(0, |r| r.len()) <= 3, "{i}");
+            }
+            // without the end of the packed data, everything is still there
+            assert_eq!(all(&gz[..gz.len() - 8]).unwrap().len(), 3);
+            // which doesn't excuse other damage
+            let mut bad = gz.clone();
+            let crc = gz.len() - 8;
+            bad[crc] ^= 1;
+            assert!(all(&bad).is_err());
+        }
+        assert!(all(format!("{head}\n{{\"a\": \n{head}\n").as_bytes()).is_err(), "a row in the middle");
+        assert!(all(format!("{head}\n{{\"a\": x").as_bytes()).is_err(), "not JSON up to there");
     }
 
     #[test]

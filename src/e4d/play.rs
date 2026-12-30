@@ -265,6 +265,10 @@ impl Player {
     /// Draws a frame, waiting up to `wait` for things that aren't here yet. None if some still aren't: a
     /// scene without them isn't shown. While the camera is away from the player, it's shown without them.
     pub fn draw(&mut self, up: &Uploader, i: i64, wait: Duration) -> Result<Option<Frame>, String> {
+        #[cfg(test)]
+        if self.supply().broken {
+            return Err("broken".into());
+        }
         let arrived = self.stage.assets.cache.arrived();
         (self.stage.assets.cache.wait, self.stage.assets.cache.ahead) = (Instant::now() + wait, false);
         self.mixer.ask(&mut self.stage.assets, self.heard);

@@ -1224,6 +1224,42 @@ fn a_clip_of_a_recording_is_not_made_without_the_games_files() {
 }
 
 #[test]
+fn a_recording_that_cant_be_drawn_any_more_says_so() {
+    let (mut h, dir) = recording("broken");
+    until(&mut h, "playback", |a| a.shown_t() > 0.3);
+    h.state().engine.set_supply(|s| s.broken = true);
+    until(&mut h, "the error", |a| a.error);
+    assert_eq!(h.state().engine.error().as_deref(), Some("broken"));
+    assert!(!h.state().playing && !h.state().ready());
+    // nothing waits for it
+    h.state().engine.seek_tick(1.0);
+    until(&mut h, "the seek", |a| !a.engine.seeking());
+    h.state_mut().load(0, false);
+    until(&mut h, "the recording again", |a| a.ready() && !a.error);
+    // the same when it's paused, and drawn from another side
+    h.state().engine.set_supply(|s| s.broken = true);
+    h.state().engine.look(|v| v.camera.yaw += 100.0);
+    until(&mut h, "the error again", |a| a.error);
+    drop(h);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_recording_thats_cut_off_plays_up_to_there() {
+    let dir = std::env::temp_dir().join(format!("radplayer-e4d-cut-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("cut.e4d");
+    let whole = crate::e4d::read::tests::file(4, &[]);
+    std::fs::write(&file, &whole[..whole.len() - 10]).unwrap();
+    let mut h = stage();
+    h.state_mut().open_path(&file.to_string_lossy());
+    until(&mut h, "the recording", |a| a.ready() && a.starting.is_none());
+    assert!((h.state().dur() - 3.5).abs() < 0.01, "{}", h.state().dur());
+    drop(h);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn a_damaged_recording_says_so() {
     let dir = std::env::temp_dir().join(format!("radplayer-e4d-bad-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();

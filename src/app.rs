@@ -1541,6 +1541,14 @@ impl App {
         }
     }
 
+    /// The open file can't be shown: the error is there instead.
+    fn failed(&mut self) {
+        self.engine.play(false, None);
+        (self.error, self.loaded, self.media, self.playing) = (true, false, None, false);
+        (self.pos, self.scrub, self.scrub_next, self.step_q, self.starting) = (None, None, None, 0, None);
+        self.dirty = true;
+    }
+
     /// Handles everything that's due. Returns what to show and how long until there's more to do.
     pub fn tick(&mut self) -> (Now, Duration) {
         while let Ok(m) = self.rx.try_recv() {
@@ -1555,16 +1563,15 @@ impl App {
                 self.on_loaded();
                 self.dirty = true;
             } else if !self.error && self.engine.error().is_some() {
-                self.error = true;
-                self.playing = false;
-                self.pos = None;
-                self.starting = None;
-                self.dirty = true;
+                self.failed();
             }
         } else if self.loaded {
             let m = self.engine.media();
             if m.is_some() {
                 self.media = m;
+            } else if self.engine.error().is_some() {
+                // a recording that can't be drawn any more
+                self.failed();
             }
         }
         let mut n = self.engine.now();
