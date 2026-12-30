@@ -8,7 +8,6 @@ use super::film::Film;
 use super::mix::{Mixer, TRACKS};
 use super::online::{Files, Ready, Shared, Supply};
 use super::read;
-use super::recording::Scene;
 use super::scene::{Eye, Picture, Stage};
 use super::screen::Show;
 use crate::audio::RATE;
@@ -71,8 +70,6 @@ pub struct Player {
     pub view: View,
     /// the number of the next frame to draw
     pub next: i64,
-    /// the frame that shows everyone on the tile they had in that tick, if one does
-    pub still: Option<i64>,
     /// who was in the last picture, and where its camera was
     #[cfg(test)]
     pub who: Who,
@@ -117,7 +114,6 @@ impl Player {
             supply,
             view: View::default(),
             next: 0,
-            still: None,
             #[cfg(test)]
             who: Who::default(),
             orbit: None,
@@ -151,16 +147,9 @@ impl Player {
         Show { screen, clicks, roofs: rec.has_roofs() }
     }
 
-    /// The frames the game's ticks are first seen in. The first frame shows how it was at the start, so
-    /// that isn't another.
-    pub fn ticks(&self) -> Vec<i64> {
-        let opening = self.stage.rec.scenes.first().map_or(0., Scene::opening);
-        let own = self.stage.rec.ticks().into_iter().filter(|t| *t > opening);
-        let ticks = own.map(|t| (t * FPS - 1e-3).ceil() as i64).filter(|i| *i <= self.last());
-        let mut all: Vec<i64> = [0].into_iter().chain(ticks).collect();
-        all.sort_unstable();
-        all.dedup();
-        all
+    /// The times steps go to.
+    pub fn stops(&self) -> Vec<f64> {
+        self.stage.rec.stops()
     }
 
     /// The number of the sample after the last.
@@ -178,6 +167,11 @@ impl Player {
         self.heard += n as i64;
         self.mixer.ask(&mut self.stage.assets, self.heard);
         out
+    }
+
+    /// The number of the first frame after a time, which can be between two.
+    pub fn after(t: f64) -> i64 {
+        (t * FPS + 1e-3).floor() as i64 + 1
     }
 
     /// The number of the frame at a time.
@@ -262,9 +256,9 @@ impl Player {
         self.stage.assets.cache.settled();
     }
 
-    /// Draws a frame, waiting up to `wait` for things that aren't here yet. None if some still aren't: a
+    /// Draws the picture at a time, waiting up to `wait` for things that aren't here yet. None if some still aren't: a
     /// scene without them isn't shown. While the camera is away from the player, it's shown without them.
-    pub fn draw(&mut self, up: &Uploader, i: i64, wait: Duration) -> Result<Option<Frame>, String> {
+    pub fn draw(&mut self, up: &Uploader, t: f64, wait: Duration) -> Result<Option<Frame>, String> {
         #[cfg(test)]
         if self.supply().broken {
             return Err("broken".into());
@@ -272,9 +266,6 @@ impl Player {
         let arrived = self.stage.assets.cache.arrived();
         (self.stage.assets.cache.wait, self.stage.assets.cache.ahead) = (Instant::now() + wait, false);
         self.mixer.ask(&mut self.stage.assets, self.heard);
-        self.stage.still = self.still == Some(i);
-        // rounded, a frame can be just before its tick
-        let t = i as f64 / FPS + if self.stage.still { 1e-4 } else { 0. };
         let loose = self.view.loose.is_some();
         let (frame, whole) = self.frame(up, t, 1. / FPS, self.view.size, loose)?;
         // what there was no time for doesn't wait for anything
@@ -288,10 +279,7 @@ impl Player {
         if frame.is_some() {
             self.stage.assets.cache.settled();
         }
-        Ok(frame.map(|mut f| {
-            f.pts = i as f64 / FPS;
-            f
-        }))
+        Ok(frame)
     }
 
     /// Whether what's needed a little after `t` is here too, so playing doesn't stop again at once.
@@ -307,13 +295,13 @@ impl Player {
     }
 
     /// A black frame.
-    pub fn blank(&mut self, up: &Uploader, i: i64) -> Result<Frame, String> {
+    pub fn blank(&mut self, up: &Uploader, t: f64) -> Result<Frame, String> {
         let size = self.view.size;
         let eye = Eye::new(0., 0., 1., 1.);
         let painter = painter(&mut self.painter, up).map_err(gone)?;
         let assets = &mut self.stage.assets;
         let draw = |to: &_| painter.draw(&Picture::default(), &eye, assets, to, size).map(|_| ());
-        up.drawn(size, i as f64 / FPS, 1. / FPS, draw).map_err(gone)
+        up.drawn(size, t, 1. / FPS, draw).map_err(gone)
     }
 
     /// Draws a frame with everything in it, however long it takes, while `go_on` says to.
@@ -542,37 +530,6 @@ mod tests {
     use crate::clip::{ClipOpts, ClipState, Format};
     use crate::engine::Engine;
 
-    /// The recorded ticks are uneven, and the game draws people behind the tile they're on.
-    #[test]
-    fn each_tick_is_one_stop_with_everyone_on_their_tile() {
-        let tile = |i: usize| 3200 + i as i32;
-        let times = [0.0046, 0.1861, 0.8295, 1.3805, 1.5, 3.41, 3.9999];
-        let poses = |t: f64, i| {
-            let p = serde_json::json!(["npc:cat", tile(i), 3205, 0, 0, 512, -1, 808, -1, null, -1]);
-            serde_json::json!({"type": "osrs.poses", "elapsed_s": t, "payload": {"poses": [p]}})
-        };
-        let mut rows: Vec<_> = times.iter().enumerate().map(|(i, t)| poses(*t, i)).collect();
-        rows.extend(times.iter().enumerate().map(|(i, t)| {
-            let o = serde_json::json!({"world_x": tile(i), "world_y": 3200, "orientation": 0});
-            serde_json::json!({"type": "player.position", "elapsed_s": t, "payload": {"plane": 0, "osrs": o}})
-        }));
-        rows.push(serde_json::json!({"type": "osrs.motion", "elapsed_s": 0.5, "payload": {"samples": [["npc:cat", 3200.7, 3205.5, 0, 512, -1, -1, 808]]}}));
-        let file = std::env::temp_dir().join(format!("radplayer-ticks-{}.e4d", std::process::id()));
-        std::fs::write(&file, read::tests::file(0, &rows)).unwrap();
-        let p = Player::open(&file.to_string_lossy(), Shared::default(), || true).unwrap();
-        std::fs::remove_file(file).unwrap();
-        // the test file has a tick at 0 of its own
-        let all = p.ticks();
-        assert_eq!(all, [0, 1, 12, 50, 83, 90, 205]);
-        let scene = &p.stage.rec.clone().scenes[0];
-        for (i, frame) in all.iter().enumerate().skip(1) {
-            let t = *frame as f64 / FPS + 1e-4;
-            let at = |who: &str| scene.actor(who).unwrap().sample(t, true).unwrap().x;
-            assert_eq!((at("player"), at("npc:cat")), (f64::from(tile(i - 1)) + 0.5, f64::from(tile(i - 1)) + 0.5));
-        }
-        assert!((scene.actor("npc:cat").unwrap().sample(0.8296, false).unwrap().x - 3200.7).abs() < 0.01, "but not while it plays");
-    }
-
     #[test]
     fn the_start_shows_who_is_there_first() {
         let pose = serde_json::json!(["npc:cat", 3201, 3205, 0, 0, 512, -1, 808, -1, null, -1]);
@@ -585,9 +542,9 @@ mod tests {
         let text: Vec<String> = rows.iter().map(ToString::to_string).collect();
         let rec = read::recording(text.join("\n").as_bytes(), || true).unwrap();
         let scene = &rec.scenes[0];
-        assert!(scene.actor("npc:cat").unwrap().sample(0., false).is_none());
+        assert!(scene.actor("npc:cat").unwrap().sample(0.).is_none());
         assert!((scene.opening() - 0.0046).abs() < 1e-9);
-        assert!(scene.actor("npc:cat").unwrap().sample(scene.opening(), false).is_some());
+        assert!(scene.actor("npc:cat").unwrap().sample(scene.opening()).is_some());
     }
 
     #[test]
@@ -701,7 +658,7 @@ mod tests {
                 let staged = start.elapsed() / 60;
                 let all = Instant::now();
                 for i in 0..60 {
-                    p.draw(&up, p.index(t) + i, Duration::ZERO).unwrap().map(|f| read(&f)).unwrap();
+                    p.draw(&up, t + f64::from(i) / FPS, Duration::ZERO).unwrap().map(|f| read(&f)).unwrap();
                 }
                 println!("  still: {:?} on average, {staged:?} of it staging", all.elapsed() / 60);
             };
@@ -713,7 +670,7 @@ mod tests {
                 at = p.pose.unwrap().room.keep(std::array::from_fn(|i| at[i] + by[i])).unwrap();
                 p.view.loose = Some(at);
                 let start = Instant::now();
-                let f = p.draw(&up, p.index(t) + i, Duration::ZERO).unwrap().expect("it's never waited for");
+                let f = p.draw(&up, t + f64::from(i) / FPS, Duration::ZERO).unwrap().expect("it's never waited for");
                 read(&f);
                 took.push(start.elapsed());
                 lacked += usize::from(p.lacking.is_some());

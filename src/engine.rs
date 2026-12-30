@@ -57,8 +57,6 @@ enum Cmd {
         at: f64,
     },
     Seek(f64),
-    /// a recording's game tick, with everyone on the tile they had in it
-    Tick(f64),
     /// the frame before this time
     Back(f64),
     Quit,
@@ -112,8 +110,8 @@ struct Shared {
     pose: Mutex<Option<e4d::Pose>>,
     /// what the open recording has of the game's interface
     has: Mutex<Option<e4d::Show>>,
-    /// the frames the game's ticks start at in the open recording
-    ticks: Mutex<Vec<i64>>,
+    /// the times steps go to in the open recording
+    stops: Mutex<Vec<f64>>,
     #[cfg(test)]
     who: Mutex<e4d::Who>,
     supply: SharedSupply,
@@ -155,7 +153,7 @@ impl Engine {
             orbit: Mutex::default(),
             pose: Mutex::default(),
             has: Mutex::default(),
-            ticks: Mutex::default(),
+            stops: Mutex::default(),
             #[cfg(test)]
             who: Mutex::default(),
             supply: SharedSupply::default(),
@@ -274,27 +272,18 @@ impl Engine {
         self.send(Cmd::Seek(t));
     }
 
-    /// When the game tick before or after the frame on screen starts in the open recording, if there's one.
-    pub fn tick(&self, dir: i32) -> Option<f64> {
+    /// The time a step from the frame on screen goes to in the open recording, if there's one.
+    pub fn stop(&self, dir: i32) -> Option<f64> {
         let at = {
             let st = self.sh.lock();
-            (st.frames.get(st.cur)?.pts * e4d::FPS).round() as i64
+            st.frames.get(st.cur)?.pts
         };
-        let all = self.sh.ticks.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let next = all.partition_point(|t| *t <= at);
-        let to = if dir > 0 {
-            *all.get(next)?
+        let all = self.sh.stops.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if dir > 0 {
+            all.get(all.partition_point(|t| *t <= at + EPS)).copied()
         } else {
-            // from partway through a tick too, it's the one before; there's none before the first, so its start
-            let now = next.checked_sub(1)?;
-            now.checked_sub(1).map(|i| all[i]).or_else(|| Some(all[0]).filter(|t| *t < at))?
-        };
-        Some(to as f64 / e4d::FPS)
-    }
-
-    /// Goes to a game tick `tick` gave.
-    pub fn seek_tick(&self, t: f64) {
-        self.send(Cmd::Tick(t));
+            all[..all.partition_point(|t| *t < at - EPS)].last().copied()
+        }
     }
 
     /// Moves one frame. False when it has to wait for the decoder, or there's nowhere to go.
@@ -534,7 +523,6 @@ impl Worker {
                     }
                 }
                 Some(Cmd::Seek(t)) => self.seek(Goal::At(t), t),
-                Some(Cmd::Tick(t)) => self.seek_recording(Goal::At(t), true),
                 Some(Cmd::Back(t)) => self.seek(Goal::Before(t), t - EPS),
                 None => {
                     if !self.work() {
@@ -773,7 +761,7 @@ impl Worker {
 
     fn seek(&mut self, goal: Goal, t: f64) {
         if self.recording.is_some() {
-            return self.seek_recording(goal, false);
+            return self.seek_recording(t);
         }
         let Some(f) = &mut self.f else {
             self.sh.lock().seeking = false;
@@ -1131,7 +1119,7 @@ impl Worker {
             subs: Arc::default(),
         };
         *self.sh.has.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(p.has());
-        *self.sh.ticks.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = p.ticks();
+        *self.sh.stops.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = p.stops();
         self.recording = Some(p);
         {
             let mut st = self.sh.lock();
@@ -1139,31 +1127,31 @@ impl Worker {
                 st.media = Some(media);
             }
         }
-        self.seek_recording(Goal::At(at), false);
+        self.seek_recording(at);
         Ok(())
     }
 
-    fn seek_recording(&mut self, goal: Goal, still: bool) {
+    /// Shows a recording at exactly `t`, which can be between two of its frames.
+    fn seek_recording(&mut self, t: f64) {
         let Some(p) = &mut self.recording else {
             // it couldn't be drawn
             self.sh.lock().seeking = false;
             return;
         };
-        let i = match goal {
-            Goal::At(t) => p.index(t),
-            Goal::Before(t) => (p.index(t) - 1).max(0),
-        };
-        let t = i as f64 / e4d::FPS;
+        let t = t.clamp(0.0, p.duration());
         self.sh.audio.seek(t, p.tracks());
         p.go(t);
-        p.still = still.then_some(i);
+        if p.heard >= p.heard_end() {
+            // there's no sound left to wait for
+            self.sh.audio.set_eof();
+        }
         self.redo = true;
-        let mut there = self.redraw(i, ARRIVE);
+        let mut there = self.redraw(t, ARRIVE);
         // what was on screen stays there for a while
         while self.redo && !there {
             let Some(p) = &mut self.recording else { break };
             if p.wait() {
-                self.blank(i);
+                self.blank(t);
                 break;
             }
             let stuck = p.stuck();
@@ -1175,7 +1163,7 @@ impl Worker {
                 drop(self.sh.cv.wait_timeout(st, Duration::from_millis(10)));
             } else {
                 drop(st);
-                there = self.redraw(i, ARRIVE_NEXT);
+                there = self.redraw(t, ARRIVE_NEXT);
             }
         }
         if there {
@@ -1192,17 +1180,17 @@ impl Worker {
     }
 
     /// Shows black in place of what isn't here yet.
-    fn blank(&mut self, i: i64) {
+    fn blank(&mut self, t: f64) {
         let Some(up) = self.uploader() else { return };
         let Some(p) = &mut self.recording else { return };
-        let drawn = p.blank(&up, i);
-        self.show(&up, i, drawn);
+        let drawn = p.blank(&up, t);
+        self.show(&up, t, drawn);
     }
 
     /// Puts a frame in place of all there are.
-    fn show(&mut self, up: &Uploader, i: i64, drawn: Result<Frame, String>) {
+    fn show(&mut self, up: &Uploader, t: f64, drawn: Result<Frame, String>) {
         if let Some(p) = &mut self.recording {
-            p.next = i + 1;
+            p.next = e4d::Player::after(t);
         }
         let mut st = self.sh.lock();
         if matches!(st.cmd, Some(Cmd::Open { .. })) {
@@ -1234,13 +1222,13 @@ impl Worker {
         }
     }
 
-    /// Draws frame `i` in place of all there are, if everything in it is here.
-    fn redraw(&mut self, i: i64, wait: Duration) -> bool {
+    /// Draws the picture at `t` in place of all there are, if everything in it is here.
+    fn redraw(&mut self, t: f64, wait: Duration) -> bool {
         let Some(up) = self.uploader() else { return false };
         let view = *self.sh.view.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let Some(p) = &mut self.recording else { return false };
         p.view = view;
-        let drawn = p.draw(&up, i, wait).transpose();
+        let drawn = p.draw(&up, t, wait).transpose();
         *self.sh.orbit.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = p.orbit;
         *self.sh.pose.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = p.pose;
         self.redo = drawn.is_none();
@@ -1250,7 +1238,7 @@ impl Worker {
             *self.sh.who.lock().unwrap() = p.who.clone();
         }
         p.waited();
-        self.show(&up, i, drawn);
+        self.show(&up, t, drawn);
         true
     }
 
@@ -1276,8 +1264,8 @@ impl Worker {
             if self.sh.gpu.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_ref().is_some_and(Gpu::lost) {
                 return false;
             }
-            let i = p.index(shown.filter(|_| !running).unwrap_or(now));
-            if !self.redraw(i, if shown.is_some() { ARRIVE_NEXT } else { ARRIVE }) {
+            let at = shown.filter(|_| !running).unwrap_or_else(|| p.index(now) as f64 / e4d::FPS);
+            if !self.redraw(at, if shown.is_some() { ARRIVE_NEXT } else { ARRIVE }) {
                 return self.waiting();
             }
             self.sound_ahead();
@@ -1311,11 +1299,11 @@ impl Worker {
         }
         let Some(up) = self.uploader() else { return false };
         let Some(p) = &mut self.recording else { return false };
-        let i = p.next;
-        let f = match p.draw(&up, i, ARRIVE_NEXT) {
+        let t = p.next as f64 / e4d::FPS;
+        let f = match p.draw(&up, t, ARRIVE_NEXT) {
             Ok(f) => f,
             Err(e) => {
-                self.show(&up, i, Err(e));
+                self.show(&up, t, Err(e));
                 (self.sh.wake)();
                 return false;
             }

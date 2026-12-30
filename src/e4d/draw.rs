@@ -1031,7 +1031,7 @@ mod tests {
                 for i in 0..700 {
                     let t = 3. + if playing { f64::from(i) / 60. } else { 0. };
                     let turn = f64::from(i) / 700. * std::f64::consts::TAU;
-                    let c = stage.rec.scenes[0].centre(t, false).unwrap();
+                    let c = stage.rec.scenes[0].centre(t).unwrap();
                     stage.loose = flying.then(|| [(c.x + 15. * turn.sin()) * 128., (c.y + 15. * turn.cos()) * 128., 200.]);
                     let yaw = if turning { f64::from(i) * 9. } else { 0. };
                     let start = std::time::Instant::now();

@@ -214,8 +214,6 @@ impl Shown {
 pub struct Stage {
     /// the size of the pictures
     pub size: (u32, u32),
-    /// shows everyone on the tile they had in the tick, instead of on the way to it
-    pub still: bool,
     /// only the files things need are wanted: models are left without their shapes
     pub bare: bool,
     /// how many tiles past what the game had loaded are shown, and how long a picture can take over what's far
@@ -375,7 +373,6 @@ struct Present<'a> {
 struct Moment<'a> {
     terrain: &'a Terrain,
     t: f64,
-    still: bool,
     centre: Sample,
     /// what's around here is shown, in tiles
     middle: [f64; 2],
@@ -389,18 +386,16 @@ struct Moment<'a> {
 
 impl<'a> Moment<'a> {
     /// A moment in a scene, without its boats.
-    fn new(rec: &'a Recording, scene: usize, t: f64, still: bool, past: i32) -> Option<Self> {
+    fn new(rec: &'a Recording, scene: usize, t: f64, past: i32) -> Option<Self> {
         let scene = rec.scenes.get(scene)?;
         let t = t.max(scene.opening());
-        // boats don't move by tiles, and those on them go along
-        let still = still && scene.boats.is_empty();
-        let centre = scene.centre(t, still)?;
+        let centre = scene.centre(t)?;
         let (at, base) = ([centre.x, centre.y].map(|v| v.floor() as i32), scene.terrain.base);
         let known = (0..LOADED).contains(&(at[0] - base.0)) && (0..LOADED).contains(&(at[1] - base.1));
         let around = |v: i32| (v - LOADED / 2).div_euclid(SQUARE) * SQUARE;
         let past = if known && !scene.terrain.instance && base.0 % SQUARE == 0 && base.1 % SQUARE == 0 { past } else { 0 };
         let base = if known { base.into() } else { at.map(around) };
-        Some(Self { terrain: &scene.terrain, t, still, middle: [centre.x, centre.y], base, past, centre, scene, boats: vec![] })
+        Some(Self { terrain: &scene.terrain, t, middle: [centre.x, centre.y], base, past, centre, scene, boats: vec![] })
     }
 
     /// How high someone stands.
@@ -441,7 +436,6 @@ impl Stage {
     pub fn new(rec: Arc<Recording>, assets: Assets) -> Self {
         let mut s = Self {
             size: (1280, 720),
-            still: false,
             past: PAST,
             slice: SLICE,
             bare: false,
@@ -554,7 +548,7 @@ impl Stage {
 
     /// A moment as it's seen from here.
     fn moment<'a>(&self, rec: &'a Recording, t: f64) -> Option<Moment<'a>> {
-        let mut now = Moment::new(rec, self.scene, t, self.still, self.past)?;
+        let mut now = Moment::new(rec, self.scene, t, self.past)?;
         if let Some(at) = self.loose {
             now.middle = [at[0] / TILE, at[1] / TILE];
         }
@@ -578,10 +572,6 @@ impl Stage {
             now.boats.push(Moored { index, boat, at, base: f64::from(sea - deck) });
         }
         out.seen = scene.seen(t);
-        if let Some((s, drawn)) = out.seen.as_mut().zip(scene.centre(t, false)).filter(|_| now.still) {
-            // it goes along with the player
-            s.at = [s.at[0] + centre.x - drawn.x, s.at[1] + centre.y - drawn.y, s.at[2]];
-        }
         out.focus = [centre.x * TILE, centre.y * TILE, now.height(centre.x, centre.y)];
 
         self.people(&now, &rec, &mut out);
@@ -852,7 +842,7 @@ impl Stage {
         let Some(scene) = rec.scenes.get(self.scene) else { return 0. };
         let mut least = None;
         for i in (0..CYCLES).rev() {
-            let Some(p) = scene.centre(t - f64::from(i) * CYCLE, false) else { continue };
+            let Some(p) = scene.centre(t - f64::from(i) * CYCLE) else { continue };
             let high = self.high(&scene.terrain, p.x.floor() as i32, p.y.floor() as i32, p.plane);
             let ground = scene.terrain.height(p.x, p.y, p.plane).unwrap_or(high);
             let need = least_pitch(f64::from(high - ground));
@@ -874,12 +864,12 @@ impl Stage {
     /// when to go on from, or None at the end, and whether something there isn't here yet: `more` is for what's far.
     pub fn look_ahead(&mut self, t: f64) -> (Option<f64>, bool) {
         self.assets.cache.wait = std::time::Instant::now();
-        (self.still, self.loose) = (false, None);
+        self.loose = None;
         let mut picture = self.at(t);
         if self.show.roofs {
             // the camera can be moved until then
             let rec = self.rec.clone();
-            if let Some(now) = Moment::new(&rec, self.scene, t, false, self.past) {
+            if let Some(now) = Moment::new(&rec, self.scene, t, self.past) {
                 self.upstairs(&now, &mut picture);
             }
         }
@@ -962,7 +952,7 @@ impl Stage {
 
     /// Someone who's near, if they are.
     fn standing<'a>(&mut self, a: &Actor, now: &Moment, rec: &'a Recording) -> Option<Present<'a>> {
-        let mut s = a.sample(now.t, now.still).filter(|s| s.plane == now.centre.plane && now.shows(s.x, s.y))?;
+        let mut s = a.sample(now.t).filter(|s| s.plane == now.centre.plane && now.shows(s.x, s.y))?;
         let look = rec.look(&a.name, now.t);
         let npc = look.map(|l| l.npc).filter(|n| *n >= 0).unwrap_or(if s.npc >= 0 { s.npc } else { a.npc });
         let (size, first) = if npc < 0 { (1, false) } else { self.assets.npc(npc).here().map_or((1, false), |d| (d.size, d.first)) };
@@ -978,7 +968,7 @@ impl Stage {
         for (i, a) in now.scene.actors.iter().enumerate() {
             let Some(Present { s, look, npc, size, first }) = self.standing(a, now, rec) else { continue };
             #[cfg(test)]
-            out.who.extend(a.sample(now.t, now.still).map(|s| (a.name.clone(), s)));
+            out.who.extend(a.sample(now.t).map(|s| (a.name.clone(), s)));
             let person = Person {
                 at: [s.x * TILE, s.y * TILE, now.height(s.x, s.y)],
                 sample: s,
@@ -1060,7 +1050,7 @@ impl Stage {
     fn effects(&mut self, now: &Moment, out: &mut Picture) {
         let mut left = MOST;
         for e in &now.scene.effects {
-            let Some(p) = e.at(now.scene, now.centre.plane, now.t, now.still, |npc| self.size(npc)) else { continue };
+            let Some(p) = e.at(now.scene, now.centre.plane, now.t, |npc| self.size(npc)) else { continue };
             if !now.shows(p.x, p.y) || left == 0 {
                 continue;
             }
