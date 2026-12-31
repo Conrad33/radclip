@@ -98,7 +98,8 @@ try discord Discord
 [ ! -d "$tmp/Discord" ] || keep Discord DiscordHook64.dll
 try rtss RTSS
 if [ -d "$tmp/RTSS" ]; then
-  hooks=$(find "$tmp/RTSS" -iname RTSSHooks64.dll -type f -print -quit)
+  # its setup has it as RTSSHooks64.dll.copy
+  hooks=$(find "$tmp/RTSS" -iname 'RTSSHooks64.dll*' -type f -print -quit)
   if [ -n "$hooks" ] && grep -qa RTSSHooksCompatibility "$hooks"; then
     echo "RTSS: still looks for RTSSHooksCompatibility"
   else
