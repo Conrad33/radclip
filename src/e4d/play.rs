@@ -626,6 +626,8 @@ mod tests {
         fake.add(SOUNDS, &[(0, &[&[0]])]);
         let (go, wait) = std::sync::mpsc::channel();
         p.stage.assets = Assets::new(Cache::new(Slow(fake, wait)));
+        // opening it asked for the game's own files, which aren't there in tests
+        *p.supply() = Supply::default();
         assert!(!p.prepared() && p.stuck(), "the sound at the end isn't here");
         std::thread::sleep(Duration::from_millis(50));
         assert!(!p.prepared() && p.stuck());
