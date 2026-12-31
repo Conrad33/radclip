@@ -23,6 +23,8 @@ pub const MODELS: u8 = 7;
 pub const SPRITES: u8 = 8;
 pub const TEXTURES: u8 = 9;
 pub const FONTS: u8 = 13;
+/// Animations made of curves. Builds of the game before 229 have them among `FRAMES`, which `Cache` sees to.
+pub const CURVES: u8 = 22;
 /// Holds a table for each other archive: which groups it has, and the files in each.
 pub const INDEX: u8 = 255;
 
@@ -49,6 +51,11 @@ pub trait Groups: Send {
     /// The bytes of each group as the game stores them (a container, still packed, that matches its
     /// check), or why there are none. May take a while: only `Cache`'s own thread calls it.
     fn fetch(&mut self, wants: &[Want]) -> Vec<Res<Vec<u8>>>;
+
+    /// Whether this build of the game has no such archive, once a table was fetched.
+    fn lacks(&self, _archive: u8) -> bool {
+        false
+    }
 
     /// Counts what's downloaded, if anything is.
     fn traffic(&self) -> Arc<Traffic> {
@@ -249,7 +256,7 @@ type Key = (u8, u32);
 const AT_ONCE: usize = 1024;
 const AHEAD_AT_ONCE: usize = 64;
 /// The archives whose tables are always needed, after `CONFIG`'s.
-const ALWAYS: [u8; 5] = [FRAMES, BASES, MODELS, SPRITES, TEXTURES];
+const ALWAYS: [u8; 6] = [FRAMES, BASES, MODELS, SPRITES, TEXTURES, CURVES];
 
 #[derive(Default)]
 struct State {
@@ -299,7 +306,8 @@ impl Shared {
             drop(st);
             let mut new: Vec<Want> = vec![];
             let first = if keys.iter().any(|k| k.0 == CONFIG) { &ALWAYS[..] } else { &[] };
-            for archive in keys.iter().map(|k| &k.0).chain(first) {
+            let both = keys.iter().any(|k| k.0 == CURVES).then_some(&FRAMES);
+            for archive in keys.iter().map(|k| &k.0).chain(both).chain(first) {
                 if !tables.contains_key(archive) && !new.iter().any(|w| w.group == u32::from(*archive)) {
                     new.push(Want { archive: INDEX, group: u32::from(*archive), check: None });
                 }
@@ -309,17 +317,22 @@ impl Shared {
                     tables.insert(w.group as u8, raw.and_then(|raw| table(&unpack(&raw)?)).ok());
                 }
             }
+            let old = source.lacks(CURVES);
+            let place = |k: &Key| if old && k.0 == CURVES { (FRAMES, k.1) } else { *k };
             let entry = |k: &Key| tables.get(&k.0).and_then(|t| t.as_ref()?.get(&k.1));
-            let wants: Vec<Want> = keys.iter().filter_map(|k| Some(Want { archive: k.0, group: k.1, check: Some(entry(k)?.0) })).collect();
-            let mut got: HashMap<Key, Group> = HashMap::new();
+            let (mut wants, mut wanted) = (vec![], HashSet::new());
+            for k in keys.iter().map(place).filter(|k| wanted.insert(*k)) {
+                wants.extend(entry(&k).map(|e| Want { archive: k.0, group: k.1, check: Some(e.0) }));
+            }
+            let mut got: HashMap<Key, Arc<Group>> = HashMap::new();
             for (w, raw) in wants.iter().zip(source.fetch(&wants)) {
                 let key = (w.archive, w.group);
                 let group = raw.and_then(|raw| unpack(&raw)).ok().zip(entry(&key)).and_then(|(data, e)| Group::split(data, &e.1).ok());
-                got.extend(group.map(|g| (key, g)));
+                got.extend(group.map(|g| (key, Arc::new(g))));
             }
             st = self.lock();
             for k in keys {
-                st.groups.insert(k, got.remove(&k).map(Arc::new));
+                st.groups.insert(k, got.get(&place(&k)).cloned());
             }
             (st.arrived, st.urgent) = (st.arrived + 1, false);
             self.cv.notify_all();
@@ -508,6 +521,32 @@ pub mod tests {
         assert_eq!((file(6, 0), file(6, 1), file(6, 2)), (Some(b"one".to_vec()), Some(b"three".to_vec()), None));
         assert_eq!(file(9, 0), None, "its checksum is wrong");
         assert_eq!((file(7, 0), cache.group(3, 0).here().is_none()), (None, true));
+    }
+
+    /// They were moved to an archive of their own, with the same numbers.
+    #[test]
+    fn curves_of_older_builds_are_among_the_frames() {
+        struct Old(Fake);
+        impl Groups for Old {
+            fn fetch(&mut self, wants: &[Want]) -> Vec<Res<Vec<u8>>> {
+                self.0.fetch(wants)
+            }
+            fn lacks(&self, archive: u8) -> bool {
+                archive == CURVES
+            }
+        }
+        let mut fake = Fake::default();
+        fake.add(FRAMES, &[(4, &[b"frames"]), (5, &[b"old curves"])]);
+        let read = |mut cache: Cache| {
+            cache.wait = later();
+            [(CURVES, 5), (FRAMES, 5), (CURVES, 6)].map(|(a, g)| cache.file(a, g, 0, |d| Ok(d.to_vec())).here())
+        };
+        let old = Some(b"old curves".to_vec());
+        assert_eq!(read(Cache::new(Old(fake.clone()))), [old.clone(), old.clone(), None]);
+        // a newer build's frames are never taken for curves
+        assert_eq!(read(Cache::new(fake.clone())), [None, old.clone(), None]);
+        fake.add(CURVES, &[(5, &[b"curves"])]);
+        assert_eq!(read(Cache::new(fake)), [Some(b"curves".to_vec()), old, None]);
     }
 
     #[test]

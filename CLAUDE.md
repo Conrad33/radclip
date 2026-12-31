@@ -77,6 +77,12 @@ decoded ones.
   copy is never read. `choose` picks the archive's copy for the recording's build and time, and `look_again`
   says when to ask for a newer list. Downloads are checked against the checksums in the game's own tables,
   and kept in `%LOCALAPPDATA%\RadPlayer\game`.
+- An animation is made of frames that move groups of vertices (`FRAMES`) or of curves that move bones (`CURVES`, an
+  archive of its own since build 229; `Cache` looks among the frames for older builds). Bones are listed in any
+  order: `Base::order` has each after its parent.
+- What's needed but can't be read is left out of the picture without a message. `Assets::unread` has it, and
+  `Player::tell` writes it to `%LOCALAPPDATA%\RadPlayer\not-read.txt`, with no name of the recording.
+  `real_recordings_ask_for_nothing_more` fails on it. A new kind of file read from the game goes through `Assets::note`.
 - All of these files are untrusted: keep the limits on sizes and counts, and return `Bad` for what's wrong.
 - Drawing never waits long for a file: what isn't here is left out and drawn once it is. A clip waits for
   everything, or fails and says why.
@@ -84,7 +90,8 @@ decoded ones.
   `Player::prepared` gives no frame until it's here or can't be had. What's drawn in a new way has to be listed
   there too: `drawing_a_recording_asks_for_nothing_it_wasnt_found_to_need` compares the two, and
   `real_recordings_ask_for_nothing_more` does for real recordings. Only the world past what was recorded can come
-  later. `Ready` notes that a recording had everything, and it isn't gone through again for a week.
+  later. `Ready` notes that a recording had everything, and it isn't gone through again for a week:
+  when `needs.rs` starts to list more, count `FINDS` up, so notes from before don't hide what's missing.
 - A scene is only shown whole: `Player::draw` gives no frame until everything in it that was recorded is here. Meanwhile the
   last picture stays, then it's black with a bar (`Player::wait`), and the clock is held. What's needed now
   is fetched before what's asked for ahead of time (`Cache::ahead`). Only with the camera away from the

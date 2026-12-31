@@ -4,7 +4,7 @@
 //! Follows rs-map-viewer and, for when each frame shows, 3D Recorder (see THIRD-PARTY-NOTICES.txt).
 
 use super::bytes::{Bad, Bytes, Res, check};
-use super::cache::{BASES, Cache, FRAMES, Got, here};
+use super::cache::{BASES, CURVES, Cache, FRAMES, Got, here};
 use super::defs::Sequence;
 use super::model::Lit;
 use std::collections::HashMap;
@@ -22,12 +22,14 @@ pub struct Base {
     kinds: Vec<u8>,
     labels: Vec<Vec<u8>>,
     bones: Vec<Bone>,
+    /// the bones' numbers, each after the one it hangs from
+    order: Vec<usize>,
 }
 
 type Mat = [f32; 16];
 
 struct Bone {
-    parent: usize,
+    parent: Option<usize>,
     /// for each pose the bones can start from: where it is from its parent, and undoing where it is
     poses: Vec<Pose>,
 }
@@ -110,7 +112,7 @@ impl Base {
         let kinds = b.take(n)?.iter().map(|k| if *k == 6 { TURN } else { *k }).collect();
         let sizes = b.take(n)?;
         let labels = sizes.iter().map(|s| b.take(usize::from(*s)).map(<[u8]>::to_vec)).collect::<Res<_>>()?;
-        let mut base = Self { kinds, labels, bones: vec![] };
+        let mut base = Self { kinds, labels, bones: vec![], order: vec![] };
         if b.left() > 0 {
             let count = b.u16()? as usize;
             if count > 0 {
@@ -123,9 +125,14 @@ impl Base {
     fn read_bones(&mut self, b: &mut Bytes, count: usize) -> Res<()> {
         let poses = b.u8()? as usize;
         check(count * (2 + poses * 76) <= b.left(), "an animation's bones")?;
-        let mut locals: Vec<(i32, Vec<Mat>)> = vec![];
+        let mut locals: Vec<Vec<Mat>> = vec![];
+        let mut parents = vec![];
         for _ in 0..count {
-            let parent = b.i16()?;
+            let parent = match b.i16()? {
+                -1 => None,
+                p => Some(usize::try_from(p).ok().filter(|p| *p < count).ok_or(Bad("a bone's parent"))?),
+            };
+            parents.push(parent);
             let mut each = vec![];
             for _ in 0..poses {
                 let mut m = SAME;
@@ -135,31 +142,47 @@ impl Base {
                 b.skip(12)?;
                 each.push(m);
             }
-            locals.push((parent, each));
+            locals.push(each);
         }
-        for (i, (parent, each)) in locals.iter().enumerate() {
-            let poses = each.iter().enumerate().map(|(p, local)| {
-                // where the bone is, by going up through its parents; a loop of them ends
-                let (mut whole, mut up) = (*local, *parent);
-                for _ in 0..count {
-                    let Some((next, m)) = usize::try_from(up).ok().and_then(|u| locals.get(u)) else { break };
-                    whole = multiply(&m[p], &whole);
-                    up = *next;
-                }
+        self.order = parents_first(&parents)?;
+        // where each bone is, for each pose
+        let mut wholes: Vec<Vec<Mat>> = vec![vec![]; count];
+        for i in &self.order {
+            let from = parents[*i].map(|p| &wholes[p]);
+            wholes[*i] = locals[*i].iter().enumerate().map(|(p, m)| from.map_or(*m, |f| multiply(&f[p], m))).collect();
+        }
+        for ((parent, each), wholes) in parents.into_iter().zip(&locals).zip(&wholes) {
+            let poses = each.iter().zip(wholes).map(|(local, whole)| {
                 let length = |c: usize| (local[c].powi(2) + local[c + 1].powi(2) + local[c + 2].powi(2)).sqrt();
                 Pose {
                     turn: turned(&invert(local).unwrap_or(SAME)),
                     shift: [local[12], local[13], local[14]],
                     scale: [length(0), length(4), length(8)],
-                    undo: invert(&whole).unwrap_or(SAME),
+                    undo: invert(whole).unwrap_or(SAME),
                 }
             });
-            // parents come before what hangs from them; anything else has none
-            let parent = usize::try_from(*parent).ok().filter(|p| *p < i).unwrap_or(usize::MAX);
             self.bones.push(Bone { parent, poses: poses.collect() });
         }
         Ok(())
     }
+}
+
+/// Bones' numbers with each after the one it hangs from, which the game lists in any order.
+fn parents_first(parents: &[Option<usize>]) -> Res<Vec<usize>> {
+    let mut order = Vec::with_capacity(parents.len());
+    let mut placed = vec![false; parents.len()];
+    for i in 0..parents.len() {
+        // up to one that's placed, or that hangs from none
+        let (from, mut next) = (order.len(), Some(i));
+        while let Some(b) = next.filter(|b| !placed[*b]) {
+            check(order.len() < parents.len(), "bones that hang from each other")?;
+            order.push(b);
+            next = parents[b];
+        }
+        order[from..].reverse();
+        order[from..].iter().for_each(|b| placed[*b] = true);
+    }
+    Ok(order)
 }
 
 /// The turns around x, y and z in a matrix.
@@ -354,19 +377,19 @@ impl Library {
     }
 
     fn load(&mut self, cache: &Cache, s: &Sequence) -> Got<Moves> {
-        let mut file = |id: u32, base_at: usize| {
-            let group = here!(cache.group(FRAMES, id >> 16));
+        let mut file = |archive: u8, id: u32, base_at: usize| {
+            let group = here!(cache.group(archive, id >> 16));
             let Some(data) = group.file(id & 0xffff) else { return Got::Never };
             let base = here!(Got::from(Bytes::from(data, base_at).and_then(|mut b| b.u16())));
             Got::Here((data.to_vec(), here!(self.base(cache, base as u32))))
         };
         if let Some(id) = s.curves {
-            let (data, base) = here!(file(id, 1));
+            let (data, base) = here!(file(CURVES, id, 1));
             return Got::from(Curves::read(&data, base).map(|c| Moves::Curves(Arc::new(c))));
         }
         let mut frames = vec![];
         for id in &s.frames {
-            let (data, base) = here!(file(*id, 0));
+            let (data, base) = here!(file(FRAMES, *id, 0));
             frames.push(here!(Got::from(Frame::read(&data, base).map(Arc::new))));
         }
         Got::Here(Moves::Frames(frames))
@@ -533,16 +556,16 @@ impl Posed {
     /// Moves bones by an animation's curves, or by the other's for the bones that are `left` to it.
     fn curves(&mut self, lit: &Lit, (c, at): (&Curves, At), other: Option<(&Curves, At)>, left: impl Fn(usize) -> bool) {
         let time = |a: At| (a.sequence.start + a.frame as i32) as f32;
-        let mut whole: Vec<Mat> = vec![];
-        let mut moved: Vec<Mat> = vec![];
-        for (i, bone) in c.base.bones.iter().enumerate() {
+        let mut whole = vec![SAME; c.base.bones.len()];
+        let mut moved = whole.clone();
+        for i in c.base.order.iter().copied() {
+            let bone = &c.base.bones[i];
             let local = match other {
                 Some((o, oat)) if left(i) => o.bone(i, bone, time(oat)),
                 _ => c.bone(i, bone, time(at)),
             };
-            let m = whole.get(bone.parent).map_or(local, |p| multiply(p, &local));
-            moved.push(multiply(&m, bone.poses.get(c.pose).map_or(&SAME, |p| &p.undo)));
-            whole.push(m);
+            whole[i] = bone.parent.map_or(local, |p| multiply(&whole[p], &local));
+            moved[i] = multiply(&whole[i], bone.poses.get(c.pose).map_or(&SAME, |p| &p.undo));
         }
         for (v, bones) in self.vertices.iter_mut().zip(&lit.model.bones).filter(|(_, b)| !b.is_empty()) {
             // bones have y up and z the other way
@@ -607,6 +630,58 @@ mod tests {
         let mut p = Posed { vertices: lit.model.vertices.clone(), transparency: vec![0; 2] };
         p.frame(&lit, Some(&Arc::new(frame)), |_| true);
         assert_eq!(p.vertices, [[50, 0, 0], [0, 0, 0], [60, 0, 50], [10, 0, 50]]);
+    }
+
+    /// A base of only bones, each with its parent and where it is from that.
+    fn bones(of: &[(i16, [f32; 3])]) -> Vec<u8> {
+        let mut d = vec![0];
+        d.extend((of.len() as u16).to_be_bytes());
+        d.push(1);
+        for (parent, shift) in of {
+            d.extend(parent.to_be_bytes());
+            let mut m = SAME;
+            m[12..15].copy_from_slice(shift);
+            d.extend(m.iter().flat_map(|v| v.to_be_bytes()));
+            d.extend([0; 12]);
+        }
+        d
+    }
+
+    #[test]
+    fn a_bone_can_come_before_the_one_it_hangs_from() {
+        // a hand on an arm on a body, and the same from the body on
+        let hand_first = [(1, [0., 0., 10.]), (2, [30., 0., 0.]), (-1, [0., 50., 0.])];
+        let body_first = [(-1, [0., 50., 0.]), (0, [30., 0., 0.]), (1, [0., 0., 10.])];
+        let vertices = |of: &[(i16, [f32; 3])], body: u8, hand: u8| {
+            let base = Arc::new(Base::read(&bones(of)).unwrap());
+            // the body goes from 0 to 20 along x
+            let mut d = vec![1, 0, 0, 0, 0, 0, 9, 0, 0, 1, 1, 64 + body, 4, 0, 1, 0, 0, 0, 0, 0, 0];
+            for v in [20f32, 0., 0., 0., 0.] {
+                d.extend(v.to_be_bytes());
+            }
+            let moves = Moves::Curves(Arc::new(Curves::read(&d, base).unwrap()));
+            let mut lit = Model::read(&square()).unwrap().light(64, 768, [-50, -10, -50]);
+            lit.model.bones = vec![vec![(hand, 255)], vec![(1, 255)], vec![(body, 255)], vec![]];
+            let s = Sequence { curves: Some(0), end: 9, ..Sequence::default() };
+            let before = lit.model.vertices.clone();
+            let p = pose(&lit, before.clone(), Some(At { sequence: &s, moves: &moves, frame: 0 }), None);
+            before.iter().zip(&p.vertices).map(|(a, b)| [0, 1, 2].map(|k| b[k] - a[k])).collect::<Vec<_>>()
+        };
+        let all = [[20, 0, 0], [20, 0, 0], [20, 0, 0], [0; 3]];
+        assert_eq!(vertices(&body_first, 0, 2), all);
+        assert_eq!(vertices(&hand_first, 2, 0), all, "the arm and the hand go with the body");
+    }
+
+    #[test]
+    fn bones_have_to_end_somewhere() {
+        let read = |parents: &[i16]| Base::read(&bones(&parents.iter().map(|p| (*p, [0.; 3])).collect::<Vec<_>>())).map(|b| b.order);
+        assert_eq!(read(&[2, 0, -1, -1]), Ok(vec![2, 0, 1, 3]));
+        for bad in [&[1, 2, 0][..], &[0], &[-1, 2, 1], &[-1, 2], &[-1, -2], &[-1, i16::MIN], &[1, i16::MAX]] {
+            assert!(read(bad).is_err(), "{bad:?}");
+        }
+        // the longest there can be, last first
+        let long: Vec<i16> = (1..2000).chain([-1]).collect();
+        assert_eq!(read(&long).unwrap(), (0..2000).rev().collect::<Vec<_>>());
     }
 
     #[test]
