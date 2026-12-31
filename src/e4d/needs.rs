@@ -77,7 +77,7 @@ impl Needs {
     /// for, as a scene makes that itself, and how the interface's windows are placed isn't always needed.
     pub fn first(rec: Arc<Recording>) -> Self {
         let mut n = Self { rec: rec.clone(), map: rec.screen.has_map(), known: HashSet::new(), left: vec![], at: 0, began: 0 };
-        for s in rec.scenes.first() {
+        if let Some(s) = rec.scenes.first() {
             let there = s.objects.iter().filter_map(|all| all.first()).filter(|o| o.present);
             n.extend(there.map(|o| Need::Files(o.id, o.kind, o.animation)));
             n.passing(s);
