@@ -10,6 +10,7 @@ mod cache;
 mod camera;
 mod defs;
 mod draw;
+mod early;
 mod film;
 mod flat;
 mod ground;

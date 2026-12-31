@@ -1,15 +1,12 @@
 //! A recording as frames, for the engine to play and for clips.
 
-use super::assets::Assets;
-use super::bytes::Bad;
-use super::cache::Cache;
 use super::camera::{Camera, Room};
 use super::draw::Painter;
+use super::early;
 use super::film::Film;
 use super::mix::{Mixer, TRACKS};
 use super::needs::{Going, Needs};
-use super::online::{Files, Ready, Shared, Supply};
-use super::read;
+use super::online::{Ready, Shared, Supply};
 use super::scene::{Eye, Picture, Stage};
 use super::screen::Show;
 use crate::audio::RATE;
@@ -105,23 +102,11 @@ impl Player {
     /// Opens a recording. `go_on` is asked now and then while it's read.
     pub fn open(path: &str, supply: Shared, go_on: impl FnMut() -> bool) -> Result<Self, String> {
         let file = std::fs::File::open(path).map_err(|e| format!("The recording couldn't be opened: {e}"))?;
-        let mut cache = None;
-        let rec = read::recording_of(file, go_on, |revision, made| {
-            {
-                let mut s = supply.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                *s = Supply { offline: s.offline, quiet: s.quiet, ..Supply::default() };
-            }
-            // the game's largest files take as long to unpack as the recording does to read
-            let c = Cache::new(Files::new(revision, made, supply.clone()));
-            c.begin();
-            cache = Some(c);
-        });
-        let (rec, cache) =
-            rec.and_then(|r| Ok((r, cache.ok_or(Bad("no cache"))?))).map_err(|e| format!("The recording can't be read: {}.", e.0))?;
+        let stage = early::open(Path::new(path), file, &supply, go_on).map_err(|e| format!("The recording can't be read: {}.", e.0))?;
+        let rec = stage.rec.clone();
         let mixer = Mixer::new(&rec);
-        let (rec, ready) = (Arc::new(rec), Ready::new(path));
-        let needs = (!ready.is()).then(|| Needs::new(rec.clone(), mixer.all()));
-        let stage = Stage::new(rec, Assets::new(cache));
+        let ready = Ready::new(path);
+        let needs = (!ready.is()).then(|| Needs::new(rec, mixer.all()));
         Ok(Self {
             stage,
             painter: None,
@@ -601,6 +586,7 @@ fn tiled(all: &[Vec<u8>], (w, h): (u32, u32), cols: u32) -> Pixels {
 
 #[cfg(test)]
 mod tests {
+    use super::super::{assets::Assets, cache::Cache, read};
     use super::*;
     use crate::clip::{ClipOpts, ClipState, Format};
     use crate::engine::Engine;

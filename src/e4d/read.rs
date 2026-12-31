@@ -40,7 +40,16 @@ pub fn recording(file: impl Read, go_on: impl FnMut() -> bool) -> Res<Recording>
 
 /// Reads a whole recording. `go_on` is asked now and then, and stops it by saying no. `of` is told the game's build
 /// and when it was made as soon as those are known.
-pub fn recording_of(file: impl Read, mut go_on: impl FnMut() -> bool, of: impl FnOnce(i32, Option<i64>)) -> Res<Recording> {
+pub fn recording_of(file: impl Read, go_on: impl FnMut() -> bool, of: impl FnOnce(i32, Option<i64>)) -> Res<Recording> {
+    part_of(file, f64::INFINITY, go_on, of)
+}
+
+/// Reads only the first moments of a recording, up to a time.
+pub fn opening(file: impl Read, until: f64, go_on: impl FnMut() -> bool) -> Res<Recording> {
+    part_of(file, until, go_on, |_, _| ())
+}
+
+fn part_of(file: impl Read, until: f64, mut go_on: impl FnMut() -> bool, of: impl FnOnce(i32, Option<i64>)) -> Res<Recording> {
     let mut rows = rows::open(file)?;
     let first = rows.next()?.ok_or(Bad("an empty recording"))?.json;
     let field = |k| text(&first, k, "");
@@ -58,6 +67,9 @@ pub fn recording_of(file: impl Read, mut go_on: impl FnMut() -> bool, of: impl F
         }
         let Some(row) = rows.next()? else { break };
         r.row(&row)?;
+        if r.out.duration > until && r.positions > 0 {
+            break;
+        }
     }
     check(r.positions > 0, "no one is in the recording")?;
     Ok(r.finish())

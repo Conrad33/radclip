@@ -519,6 +519,23 @@ impl Stage {
         s
     }
 
+    /// The same for all of a recording, when this one is of its first moments. Models stay, and what's in its place
+    /// too if the first scene still has the same ground and the same scenery to begin with.
+    pub fn go_on(self, rec: Arc<Recording>) -> Self {
+        let same = |a: &Scene, b: &Scene| {
+            let begins = |(a, b): (&Vec<Object>, &Vec<Object>)| b.starts_with(a);
+            a.objects.len() <= b.objects.len() && a.objects.iter().zip(&b.objects).all(begins) && a.terrain == b.terrain
+        };
+        let same = self.scene == 0 && self.rec.scenes.first().zip(rec.scenes.first()).is_some_and(|(a, b)| same(a, b));
+        let (meshes, corners, pictures) = (self.meshes, self.corners, self.pictures);
+        let (mut floors, placed) = if same { (self.floors, self.placed) } else { <_>::default() };
+        // what's past what was recorded comes from the maps, which are gone through again
+        let now = Moment::new(&rec, 0, 0., self.past);
+        floors.retain(|(_, x, y), _| now.as_ref().is_some_and(|now| !now.is_past((*x, *y))));
+        drop(now);
+        Self { floors, placed, meshes, corners, pictures, ..Self::new(rec, self.assets) }
+    }
+
     fn enter(&mut self, scene: usize) {
         if scene == self.scene {
             return;
@@ -2289,6 +2306,75 @@ pub mod tests {
         alone.sort_unstable();
         assert_eq!(together.len(), all as usize);
         assert_eq!(together, alone);
+    }
+
+    #[test]
+    fn going_on_from_the_first_moments_shows_the_same() {
+        use super::super::cache::tests::{Fake, later};
+        use super::super::cache::{CONFIG, Cache, MODELS};
+        use super::super::defs::OBJECT;
+        use super::super::{model, read};
+        use serde_json::json;
+        let row = |kind: &str, t: f64, p| json!({"type": kind, "elapsed_s": t, "payload": p});
+        let ground = |up: i32| {
+            json!({"base_x": 3192, "base_y": 3192, "plane": 0, "x": 0, "tiles": vec![vec![json!([23_484, 0, 0, 0]); 104]; 20],
+                "heights": (0..21).map(|x| (0..105).map(|y| -(x * 7 + y * 3) % 50 * up).collect()).collect::<Vec<Vec<i32>>>()})
+        };
+        let object = |i: i32| json!({"x": 3194 + i % 16, "y": 3196 + i / 16, "plane": 0, "id": i % 2, "type": 10, "orientation": 0});
+        let objects = |scope: &str, all: std::ops::Range<i32>| json!({"scope": scope, "objects": all.map(object).collect::<Vec<_>>()});
+        let begins = [
+            row("osrs.region", 0., json!({"base_x": 3192, "base_y": 3192})),
+            row("osrs.ground", 0., ground(8)),
+            row("osrs.object", 0., objects("baseline", 0..50)),
+        ];
+        let file = |more: &[serde_json::Value]| {
+            let mut rows = begins.to_vec();
+            rows.extend(more.iter().cloned());
+            read::tests::file(5, &rows)
+        };
+        let assets = || {
+            let mut fake = Fake::default();
+            fake.add(CONFIG, &[(OBJECT as u16, &[&[1, 1, 0, 0, 10, 0], &[1, 1, 0, 0, 10, 21, 0]])]);
+            fake.add(MODELS, &[(0, &[&model::tests::square()])]);
+            let mut cache = Cache::new(fake);
+            cache.wait = later();
+            Assets::new(cache)
+        };
+        let shown = |s: &mut Stage, t: f64| {
+            let p = s.at(t);
+            let [things, _] = p.scenery();
+            let corners = |m: &Mesh| m.solid.iter().map(|v| (v.at, v.colour)).collect::<Vec<_>>();
+            let mut all: Vec<_> =
+                things.iter().copied().chain(&p.floor).map(|t| format!("{:?} {} {:?}", t.at, t.low, corners(&t.mesh))).collect();
+            all.sort_unstable();
+            all
+        };
+        let quiet = row("osrs.object", 3., objects("spawned", 50..60));
+        let hills = row("osrs.ground", 3., ground(16));
+        let other = row(
+            "osrs.object",
+            0.5,
+            json!({"scope": "baseline", "objects": [
+            {"x": 3210, "y": 3205, "plane": 0, "id": 0, "type": 10, "orientation": 0}]}),
+        );
+        for (more, kept) in [(vec![], true), (vec![quiet.clone()], true), (vec![quiet, hills], false), (vec![other], true)] {
+            let file = file(&more);
+            let mut early = Stage::new(Arc::new(read::opening(&file[..], 1., || true).unwrap()), assets());
+            shown(&mut early, 0.);
+            assert!(!early.placed.is_empty() && !early.floors.is_empty());
+            let all = Arc::new(read::recording(&file[..], || true).unwrap());
+            let mut on = early.go_on(all.clone());
+            assert_eq!(!on.placed.is_empty() && !on.floors.is_empty(), kept);
+            let mut new = Stage::new(all, assets());
+            on.assets.cache.wait = later();
+            // however slow this computer is
+            (on.slice, new.slice) = (Duration::from_secs(60), Duration::from_secs(60));
+            for t in [0., 4.] {
+                let (a, b) = (shown(&mut on, t), shown(&mut new, t));
+                let other = a.iter().zip(&b).find(|(a, b)| a != b).map(|(a, b)| [a, b].map(|s| s.chars().take(200).collect::<String>()));
+                assert!(a == b, "{} and {} at {t}, {other:?}", a.len(), b.len());
+            }
+        }
     }
 
     #[test]

@@ -19,6 +19,7 @@ const UNKNOWN: i32 = i32::MIN;
 /// around, and a texture; or its shape, how it's turned, and for each face three colours and a texture.
 type Entry = Box<[i32]>;
 
+#[derive(PartialEq)]
 struct Block {
     tiles: Vec<Option<Entry>>,
     heights: Vec<i32>,
@@ -35,7 +36,7 @@ pub trait Tiles {
     fn bridge(&mut self, x: i32, y: i32, whole: bool);
 }
 
-#[derive(Default)]
+#[derive(Default, PartialEq)]
 pub struct Terrain {
     pub instance: bool,
     pub base: (i32, i32),
