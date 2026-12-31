@@ -294,6 +294,16 @@ impl Scene {
         self.names.get(name).map(|i| &self.actors[*i])
     }
 
+    /// The effects there are at `t`.
+    pub fn effects_at(&self, t: f64) -> impl Iterator<Item = &Effect> {
+        let mut flying = 0;
+        self.effects.iter().filter(move |e| {
+            let here = t >= e.start && t < e.end;
+            flying += usize::from(here && e.flight.is_some());
+            here && (e.flight.is_none() || flying <= MOST_FLYING)
+        })
+    }
+
     /// Where the game's camera was.
     pub fn seen(&self, t: f64) -> Option<Seen> {
         // one is written when it changes, so it moves only shortly before the next
@@ -453,10 +463,23 @@ pub fn angle(radians: f64) -> i32 {
     (radians * 1024. / PI).round() as i32
 }
 
+/// The most shots shown at once, more than the game has: each one's path is worked out for every picture.
+const MOST_FLYING: usize = 256;
+/// How many times a second the game moves things.
+const CYCLES: f64 = 50.;
+
 impl Effect {
     /// Where it is at `t`, or `None` if it isn't shown on `plane` then. `size` gives a
-    /// creature's.
-    pub fn at(&self, scene: &Scene, plane: i32, t: f64, mut size: impl FnMut(i32) -> i32) -> Option<Place> {
+    /// creature's, and `ground` how high the ground is at a point. What flies goes from the ground where
+    /// it starts to the ground where it lands, whatever is under it in between.
+    pub fn at(
+        &self,
+        scene: &Scene,
+        plane: i32,
+        t: f64,
+        mut size: impl FnMut(i32) -> i32,
+        ground: impl Fn(f64, f64) -> f64,
+    ) -> Option<Place> {
         if !(t >= self.start && t < self.end) {
             return None;
         }
@@ -472,23 +495,41 @@ impl Effect {
             let shown = self.from.plane == plane;
             return shown.then_some(Place { x: self.from.x, y: self.from.y, height: self.height, yaw: 0, pitch: 0 });
         };
-        let ((ax, ay, ap), (bx, by, bp)) = (place(&self.from, self.start), place(&flight.to, t));
+        let ((ax, ay, ap), (_, _, bp)) = (place(&self.from, self.start), place(&flight.to, t));
         if ap != plane || bp != plane {
             return None;
         }
-        let (dx, dy) = (bx - ax, by - ay);
-        let tiles = dx.hypot(dy);
-        let u = (t - self.start) / (self.end - self.start);
-        let skip = if tiles > 0. { (flight.lead / (tiles * 128.)).min(1.) } else { 0. };
-        let f = skip + u * (1. - skip);
-        let run = tiles * (1. - skip) * 128.;
-        // a curve that leaves at the slope and lands at the end's height
-        let rise = run * (flight.slope * PI / 128.).tan();
-        let curve = flight.height - self.height - rise;
-        let height = self.height + u * (rise + u * curve);
-        let pitch = if run > 0. { angle((rise + 2. * u * curve).atan2(run)) } else { 0 };
-        let yaw = (1024 + angle(dx.atan2(dy))) & 2047;
-        (height.abs() <= 1e6).then_some(Place { x: ax + f * dx, y: ay + f * dy, height, yaw, pitch })
+        // As the game does it: each cycle it aims again at where the target is by then, for the cycles that
+        // are left, and keeps its place and how fast it rises. All of it is done again for each picture, so
+        // a seek shows what playing does.
+        let cycles = ((self.end - self.start) * CYCLES).round().max(1.);
+        let (now, mut cycle) = ((t - self.start) * CYCLES, 0.);
+        let (mut x, mut y, mut z) = (ax * 128., ay * 128., ground(ax, ay) + self.height);
+        let mut rises = None;
+        loop {
+            let (bx, by, _) = place(&flight.to, self.start + cycle / CYCLES);
+            let (dx, dy, dz) = (bx * 128. - x, by * 128. - y, ground(bx, by) + flight.height - z);
+            let (mut dx, mut dy) = (dx, dy);
+            if cycle == 0. {
+                let away = dx.hypot(dy);
+                let lead = if away > 0. { flight.lead / away } else { 0. };
+                (x, y, dx, dy) = (x + dx * lead, y + dy * lead, dx * (1. - lead), dy * (1. - lead));
+            }
+            let left = (cycles + 1. - cycle).max(1.);
+            let (east, north) = (dx / left, dy / left);
+            let speed = east.hypot(north);
+            let up = rises.unwrap_or(speed * (flight.slope * PI / 128.).tan());
+            let more = 2. * (dz - up * left) / (left * left);
+            let part = (now - cycle).min(1.);
+            (x, y, z) = (x + east * part, y + north * part, z + up * part + more * part * part / 2.);
+            let up = up + more * part;
+            if part < 1. || cycle > cycles {
+                let turned = |a: f64, b: f64| if a == 0. && b == 0. { 0 } else { angle(a.atan2(b)) };
+                let (yaw, pitch) = ((1024 + turned(east, north)) & 2047, turned(up, speed));
+                return (z.abs() <= 1e6).then_some(Place { x: x / 128., y: y / 128., height: z, yaw, pitch });
+            }
+            (rises, cycle) = (Some(up), cycle + 1.);
+        }
     }
 }
 
@@ -692,18 +733,101 @@ mod tests {
         assert_eq!([0., 1.].map(|t| r.sky_at(t)), [0; 2]);
     }
 
+    fn end(x: f64) -> End {
+        End { actor: None, x, y: 0.5, plane: 0 }
+    }
+
+    fn shot(to: End, slope: f64) -> Effect {
+        let flight = Some(Flight { to, height: 110., slope, lead: 128. });
+        Effect { id: 1, start: 0., end: 1.5, frame: 0, ran: 0., from: end(0.5), height: 430., flight }
+    }
+
+    /// Where a shot is each 1/100 s, over some ground.
+    fn path(shot: &Effect, scene: &Scene, ground: impl Fn(f64, f64) -> f64) -> Vec<Place> {
+        (0..150).map(|i| shot.at(scene, 0, f64::from(i) / 100., |_| 1, &ground).unwrap()).collect()
+    }
+
+    /// The most that one step differs from the one before it, along each axis.
+    fn jump(path: &[Place]) -> f64 {
+        let steps: Vec<[f64; 3]> =
+            path.windows(2).map(|w| [(w[1].x - w[0].x) * 128., (w[1].y - w[0].y) * 128., w[1].height - w[0].height]).collect();
+        let change = |w: &[[f64; 3]]| (0..3).map(|i| (w[1][i] - w[0][i]).abs()).fold(0., f64::max);
+        steps.windows(2).map(change).fold(0., f64::max)
+    }
+
     #[test]
     fn a_shot_flies_from_one_height_to_another() {
-        let end = |x| End { actor: None, x, y: 0.5, plane: 0 };
         let flight = Some(Flight { to: end(4.5), height: 20., slope: 0., lead: 128. });
         let shot = Effect { id: 1, start: 1., end: 2., frame: 0, ran: 0., from: end(0.5), height: 100., flight };
         let scene = Scene::new(0., "");
-        let at = |t| shot.at(&scene, 0, t, |_| 1);
+        let at = |t| shot.at(&scene, 0, t, |_| 1, |_, _| 0.);
         assert_eq!((at(0.9), at(2.)), (None, None));
         let p = at(1.).unwrap();
         assert_eq!((p.x, p.y, p.height, p.yaw), (1.5, 0.5, 100., 1536), "a tile from its start, facing east");
-        let p = at(1.999_999).unwrap();
-        assert!((p.x - 4.5).abs() < 0.01 && (p.height - 20.).abs() < 0.01);
-        assert!(shot.at(&scene, 1, 1.5, |_| 1).is_none());
+        // the game has it arrive a cycle after it's last shown
+        let (p, all) = (at(1.999_999).unwrap(), 50. / 51.);
+        assert!((p.x - (1.5 + 3. * all)).abs() < 1e-3 && (p.height - (100. - 80. * all * all)).abs() < 1e-2, "{p:?}");
+        assert!(shot.at(&scene, 1, 1.5, |_| 1, |_, _| 0.).is_none());
+    }
+
+    #[test]
+    fn a_shot_doesnt_follow_the_ground_under_it() {
+        let scene = Scene::new(0., "");
+        let shot = shot(end(8.5), 20.);
+        let flat = path(&shot, &scene, |_, _| 0.);
+        assert!(jump(&flat) < 1.);
+        // a pit, and a ridge
+        for between in [-500., 700.] {
+            assert_eq!(path(&shot, &scene, |x, _| if (3. ..5.).contains(&x) { between } else { 0. }), flat);
+        }
+        // from a pool onto a rock, and back down
+        for (low, high) in [(88., 248.), (248., 88.)] {
+            let up = path(&shot, &scene, |x, _| if x < 3. { low } else { high });
+            assert!(jump(&up) < 1. && (up[0].height - low - 430.).abs() < 0.01, "{:?}", up[0]);
+            assert!((up[149].height - high - 110.).abs() < 30., "{:?}", up[149]);
+        }
+    }
+
+    #[test]
+    fn only_so_many_shots_fly_at_once() {
+        let mut scene = Scene::new(0., "");
+        let over = |start: f64| Effect { start, end: start + 1., ..shot(end(8.5), 20.) };
+        // those that aren't in the air don't count
+        scene.effects.extend((0..2 * MOST_FLYING).map(|_| over(0.)));
+        scene.effects.extend((0..2 * MOST_FLYING).map(|_| over(5.)));
+        scene.effects.push(Effect { flight: None, ..over(5.) });
+        scene.effects.push(over(7.));
+        assert_eq!([0.5, 5.5, 7.5, 9.].map(|t| scene.effects_at(t).count()), [MOST_FLYING, MOST_FLYING + 1, 1, 0]);
+    }
+
+    #[test]
+    fn a_shot_bends_after_who_its_for() {
+        let mut scene = Scene::new(0., "");
+        // stands for a while, then runs north up a slope
+        let samples = (0..=50).map(|i| Sample { y: (f64::from(i) - 25.).max(0.) * 0.08, ..sample(f64::from(i) * 0.03, 6.) }).collect();
+        scene.names.insert("x".into(), 0);
+        scene.actors.push(Actor { ticks: samples, npc: -1, ..Actor::default() });
+        let shot = shot(End { actor: Some("x".into()), ..end(6.) }, 20.);
+        let all = path(&shot, &scene, |_, y| y * 60.);
+        assert!(jump(&all) < 2., "{}", jump(&all));
+        let (first, last) = (&all[0], &all[149]);
+        assert!(last.y > 1.65 && (last.x - 6.).abs() < 0.2 && (last.height - 230.).abs() < 25., "{last:?}");
+        // until the target moves it goes straight at it, and then it turns
+        assert!((all[70].yaw - first.yaw).abs() <= 1 && (last.yaw - first.yaw).abs() > 100, "{first:?} {last:?}");
+    }
+
+    #[test]
+    fn a_shot_starts_and_ends_on_bridges() {
+        let mut scene = Scene::new(0., "");
+        let row = |plane: i32, up: i32, bridges: serde_json::Value| {
+            // each is how much it changes from the one before
+            let heights = vec![[vec![-up], vec![0; 9]].concat(); 10];
+            serde_json::json!({"plane": plane, "x": 0, "tiles": vec![vec![0; 9]; 9], "heights": heights, "bridges": bridges})
+        };
+        super::super::ground::read(&row(0, 100, serde_json::json!([])), &mut scene.terrain, (0, 0), (9, 9)).unwrap();
+        super::super::ground::read(&row(1, 200, serde_json::json!([6, 0])), &mut scene.terrain, (0, 0), (9, 9)).unwrap();
+        let shot = shot(end(6.5), 0.);
+        let all = path(&shot, &scene, |x, y| f64::from(scene.terrain.height(x, y, 0).unwrap()));
+        assert!((all[0].height - 530.).abs() < 0.01 && (all[149].height - 310.).abs() < 15., "{:?}", all[149]);
     }
 }
