@@ -259,7 +259,7 @@ pub fn run(start: impl FnOnce(&mut App)) -> Result<()> {
             }
         };
         let prepared = first.finish();
-        app.engine.set_gpu(gpu.clone());
+        begin(&app, &gpu, client(hwnd));
         let rend = Renderer::new(gpu, hwnd, client(hwnd))?;
         timing::mark("swap chain");
         let host = Host {
@@ -353,6 +353,19 @@ fn first_size(hwnd: HWND, scale: f32, from: Option<HWND>) {
     }
 }
 
+/// Gives the engine the graphics device, and the window's size first: a recording can be drawn the moment the
+/// device is there, before the window's first frame.
+fn begin(app: &App, gpu: &Gpu, size: (u32, u32)) {
+    app.engine.look(|v| v.size = size);
+    app.engine.set_gpu(gpu.clone());
+}
+
+/// How long the window waits for something to show before it shows without. A recording is loaded a while before
+/// its first frame is drawn.
+fn patience(app: &App) -> Duration {
+    Duration::from_millis(if app.starting.is_some() || app.recording() && !app.error { 400 } else { 0 })
+}
+
 /// Does what's due and draws if something changed. Returns how long to sleep, in ms.
 fn step() -> u32 {
     let wait = with(Host::frame).unwrap_or(10);
@@ -367,8 +380,7 @@ impl Host {
         let ms = |d: Duration| (d.as_secs_f64() * 1000.0).ceil().min(3_600_000.0) as u32;
         if !self.visible {
             // the window shows with the video in it; without one by then, it shows anyway
-            let patience = if self.app.starting.is_some() { 400 } else { 0 };
-            if now.frame.is_none() && self.started.elapsed() < Duration::from_millis(patience) {
+            if now.frame.is_none() && self.started.elapsed() < patience(&self.app) {
                 return 5;
             }
         }
@@ -377,9 +389,8 @@ impl Host {
         if hidden || size.0 == 0 || size.1 == 0 {
             return ms(wait).max(5);
         }
-        if self.app.recording() {
-            self.app.engine.look(|v| v.size = size);
-        }
+        // for a video too: a recording opened next is drawn in this size from its first frame on
+        self.app.engine.look(|v| v.size = size);
         let new = match (&self.shown, &now.frame) {
             (Some(a), Some(b)) => !Arc::ptr_eq(a, b),
             (a, b) => a.is_some() != b.is_some(),
@@ -1374,6 +1385,26 @@ mod tests {
         assert!(app.as_loaded(|a| a.starting.is_none() && a.dur() > 1.0));
         // and still opening after
         assert!(app.starting.is_some() && app.media.is_none());
+    }
+
+    #[test]
+    fn a_recording_starts_in_the_windows_size_and_shows_with_its_picture() {
+        let folder = std::env::temp_dir().join(format!("radplayer-window-e4d-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("recording.e4d");
+        std::fs::write(&file, crate::e4d::read::tests::file(4, &[crate::e4d::read::tests::object()])).unwrap();
+        let mut app = App::new(Engine::new(|| {}), Arc::new(|| {}));
+        app.set_volume(0.0, true);
+        app.start(None, None, Some(file.to_string_lossy().into_owned()));
+        until(&mut app, "the recording", App::ready);
+        // it's loaded, with nothing to show yet
+        assert!(app.tick().0.frame.is_none());
+        assert!(patience(&app) > Duration::ZERO, "the window waits for its picture");
+        // nothing is drawn before there's a graphics device, and by then the size is known
+        begin(&app, &Gpu::new().unwrap(), (1000, 700));
+        assert_eq!(app.engine.view().size, (1000, 700));
+        drop(app);
+        let _ = std::fs::remove_dir_all(folder);
     }
 
     #[test]
