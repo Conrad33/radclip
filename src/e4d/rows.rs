@@ -10,6 +10,7 @@ use super::json::{Json, number, text};
 use flate2::read::MultiGzDecoder;
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, ErrorKind, Read};
+use std::sync::Arc;
 
 /// The most a file may unpack to, and be before it's unpacked.
 pub const MAX_BYTES: u64 = 128 << 20;
@@ -24,7 +25,9 @@ const MAGIC: &[u8] = b"E4D\x01";
 /// Where someone was at a moment, from a batch of positions.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Move {
-    pub actor: String,
+    /// the same number each time in a file, and the name that goes with it
+    pub number: usize,
+    pub actor: Arc<str>,
     pub x: f64,
     pub y: f64,
     pub plane: i32,
@@ -35,7 +38,10 @@ pub struct Move {
 }
 
 pub struct Row {
-    pub json: Json,
+    /// most rows of positions share theirs
+    pub json: Arc<Json>,
+    /// its time, if that's not the one in the JSON
+    pub t: Option<f64>,
     /// the positions that were stored as bytes; those in the JSON are still there
     pub moves: Vec<Move>,
 }
@@ -44,7 +50,7 @@ pub struct Row {
 #[derive(Default)]
 struct Moves {
     /// the changes last applied to x and y, then the other five values; and x and y, in thousandths of a tile
-    actors: Vec<(String, [i32; 7], i32, i32)>,
+    actors: Vec<(Arc<str>, [i32; 7], i32, i32)>,
     names: HashSet<String>,
 }
 
@@ -96,7 +102,8 @@ impl Moves {
             // someone who keeps going the same way has nothing changed, and still moves
             (*x, *y) = (add(*x, v[0])?, add(*y, v[1])?);
             let (x, y) = (f64::from(*x) / 1000., f64::from(*y) / 1000.);
-            out.push(Move { actor: name.clone(), x, y, plane: v[2], orientation: v[3], animation: v[4], frame: v[5], pose: v[6] });
+            let [_, _, plane, orientation, animation, frame, pose] = *v;
+            out.push(Move { number: i, actor: name.clone(), x, y, plane, orientation, animation, frame, pose });
         }
         check(b.left() == 0, "more after the positions")?;
         Ok(out)
@@ -117,7 +124,7 @@ enum Kind {
     Lines(Style),
     Frames {
         /// the last whole row of positions, that the rows after it change
-        template: Json,
+        template: Arc<Json>,
         /// the time, in ten thousandths of a second
         ticks: i32,
     },
@@ -180,7 +187,7 @@ impl<R: Read> Rows<R> {
             let mut magic = [0; 4];
             input.read_exact(&mut magic).map_err(unreadable)?;
             check(magic == MAGIC, "an unknown version")?;
-            Kind::Frames { template: Json::Null, ticks: 0 }
+            Kind::Frames { template: Arc::new(Json::Null), ticks: 0 }
         } else {
             Kind::Lines(Style::Plain)
         };
@@ -236,7 +243,7 @@ impl<R: Read> Rows<R> {
                 _ => {}
             }
         }
-        Ok(Some(Row { json, moves }))
+        Ok(Some(Row { json: Arc::new(json), t: None, moves }))
     }
 
     /// Makes a sample's x and y the place itself.
@@ -283,11 +290,11 @@ impl<R: Read> Rows<R> {
                 let json = json(&body)?;
                 let header = text(&json, "type", "") == "mccr.header";
                 check(first == header && !(first && json.pointer("/osrs/motion_xy").is_some()), "a recording's first row")?;
-                return Ok(Some(Row { json, moves: vec![] }));
+                return Ok(Some(Row { json: Arc::new(json), t: None, moves: vec![] }));
             }
             1 | 5 if !first => {
                 let n = length(&mut b)?;
-                *template = json(b.take(n)?)?;
+                *template = Arc::new(json(b.take(n)?)?);
                 let t = number(template.get("elapsed_s").ok_or(Bad("a row's time"))?)?;
                 check(text(template, "type", "") == "osrs.motion" && (0. ..=10_800.).contains(&t), "a row of positions")?;
                 check(template.get("payload").is_some_and(Json::is_object), "a row of positions")?;
@@ -301,13 +308,13 @@ impl<R: Read> Rows<R> {
             }
             _ => return Err(Bad("a row's kind")),
         }
+        let t = Some(f64::from(*ticks) / 10_000.);
         let mut row = template.clone();
-        row["elapsed_s"] = (f64::from(*ticks) / 10_000.).into();
         if boats {
             let n = length(&mut b)?;
-            row["payload"]["boats"] = json(b.take(n)?)?;
+            Arc::make_mut(&mut row)["payload"]["boats"] = json(b.take(n)?)?;
         }
-        Ok(Some(Row { json: row, moves: self.moves.read(&mut b)? }))
+        Ok(Some(Row { json: row, t, moves: self.moves.read(&mut b)? }))
     }
 }
 
@@ -392,10 +399,10 @@ pub mod tests {
         let rows = all(&file).unwrap();
         assert_eq!(rows.len(), 3);
         let m = &rows[1].moves[0];
-        assert_eq!((m.actor.as_str(), m.x, m.y, m.orientation, m.plane), ("a", 1.5, 2., 512, 0));
+        assert_eq!((&*m.actor, m.x, m.y, m.orientation, m.plane), ("a", 1.5, 2., 512, 0));
         let m = &rows[2].moves[0];
         assert_eq!((m.x, m.y, m.orientation), (3., 4., 512));
-        assert_eq!(rows[2].json["elapsed_s"], json!(1.01));
+        assert_eq!(rows[2].t, Some(1.01));
     }
 
     #[test]

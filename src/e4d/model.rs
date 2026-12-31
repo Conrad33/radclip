@@ -5,7 +5,8 @@
 
 use super::bytes::{Bytes, Res, check};
 use super::defs::Paint;
-use std::collections::HashMap;
+use super::quick::Quick;
+use std::sync::LazyLock;
 
 /// How a face is lit: smoothly over its corners, or flat.
 const FLAT: u8 = 1;
@@ -257,7 +258,7 @@ impl Model {
     pub fn merge(parts: &[Self]) -> Self {
         let mut out = Self::default();
         let bones = parts.iter().any(|p| !p.bones.is_empty());
-        let mut known: HashMap<[i32; 3], u16> = HashMap::new();
+        let mut known: Quick<[i32; 3], u16> = Quick::default();
         for p in parts {
             let mut index = |out: &mut Self, i: u16| {
                 let at = usize::from(i);
@@ -421,6 +422,11 @@ pub fn on_texture(corners: [[f32; 3]; 3], [o, p, q]: [[f32; 3]; 3]) -> [[f32; 2]
 
 /// The game's colours: six bits of hue, three of saturation and seven of lightness.
 pub fn rgb(colour: u16) -> [u8; 3] {
+    static ALL: LazyLock<Vec<[u8; 3]>> = LazyLock::new(|| (0..=u16::MAX).map(mixed).collect());
+    ALL[usize::from(colour)]
+}
+
+fn mixed(colour: u16) -> [u8; 3] {
     let hue = (f32::from(colour >> 10) + 0.5) * 6. / 64.;
     let saturation = (f32::from(colour >> 7 & 7) + 0.5) / 8.;
     let light = f32::from(colour & 127) / 128.;

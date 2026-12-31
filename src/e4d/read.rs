@@ -4,8 +4,9 @@
 use super::bytes::{Bad, Res, check};
 use super::ground;
 use super::json::{Json, array, at, flag, float, int, number, text, time, unsigned};
+use super::quick::Quick;
 use super::recording::*;
-use super::rows::{self, Move};
+use super::rows::{self, Move, Row};
 use super::signs;
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
@@ -31,8 +32,24 @@ const MAX_CAMERAS: usize = 1_000_000;
 const MAX_SIGNS: usize = 200_000;
 const MAX_BOATS: usize = 64;
 
-/// Reads a whole recording. `go_on` is asked now and then, and stops it by saying no.
-pub fn recording(file: impl Read, mut go_on: impl FnMut() -> bool) -> Res<Recording> {
+/// Reads a whole recording, for tests and checks.
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn recording(file: impl Read, go_on: impl FnMut() -> bool) -> Res<Recording> {
+    recording_of(file, go_on, |_, _| ())
+}
+
+/// Reads a whole recording. `go_on` is asked now and then, and stops it by saying no. `of` is told the game's build
+/// and when it was made as soon as those are known.
+pub fn recording_of(file: impl Read, go_on: impl FnMut() -> bool, of: impl FnOnce(i32, Option<i64>)) -> Res<Recording> {
+    part_of(file, f64::INFINITY, go_on, of)
+}
+
+/// Reads only the first moments of a recording, up to a time.
+pub fn opening(file: impl Read, until: f64, go_on: impl FnMut() -> bool) -> Res<Recording> {
+    part_of(file, until, go_on, |_, _| ())
+}
+
+fn part_of(file: impl Read, until: f64, mut go_on: impl FnMut() -> bool, of: impl FnOnce(i32, Option<i64>)) -> Res<Recording> {
     let mut rows = rows::open(file)?;
     let first = rows.next()?.ok_or(Bad("an empty recording"))?.json;
     let field = |k| text(&first, k, "");
@@ -42,13 +59,17 @@ pub fn recording(file: impl Read, mut go_on: impl FnMut() -> bool) -> Res<Record
     scene.terrain.instance |= first.get("osrs").is_some_and(|o| flag(o, "instance"));
     let revision = first.get("osrs").map_or(Ok(0), |o| int(o, "cache_revision", 0))?;
     let made = time(&first, "started_at");
+    of(revision, made);
     let mut r = Reader { out: Recording { scenes: vec![scene], revision, made, ..Recording::default() }, ..Reader::default() };
     for n in 0usize.. {
         if n.is_multiple_of(64) {
             check(go_on(), "stopped")?;
         }
         let Some(row) = rows.next()? else { break };
-        r.row(&row.json, &row.moves)?;
+        r.row(&row)?;
+        if r.out.duration > until && r.positions > 0 {
+            break;
+        }
     }
     check(r.positions > 0, "no one is in the recording")?;
     Ok(r.finish())
@@ -71,14 +92,16 @@ struct Reader {
     cameras: usize,
     /// for the scene now: pieces of scenery by what tells them apart, drops that are still there, effects
     /// that haven't ended by their numbers, boats by name, and who was in the last batch
-    placed: HashMap<[i32; 7], usize>,
+    placed: Quick<[i32; 7], usize>,
     scene_objects: usize,
     open_drops: Vec<usize>,
     open_spots: HashMap<i32, usize>,
     boats: HashMap<String, usize>,
     crowd: HashSet<usize>,
     /// each actor's last place, to tell whether an animation goes on
-    last: HashMap<usize, Sample>,
+    last: Vec<Option<Sample>>,
+    /// which actor each `Move::number` is in the scene now
+    movers: Vec<Option<usize>>,
 }
 
 fn plane(p: i32) -> Res<i32> {
@@ -90,8 +113,9 @@ impl Reader {
         self.out.scenes.last_mut().expect("there's always a scene")
     }
 
-    fn row(&mut self, row: &Json, moves: &[Move]) -> Res<()> {
-        let t = float(row, "elapsed_s", self.out.duration)?;
+    fn row(&mut self, row: &Row) -> Res<()> {
+        let (t, moves, row) = (row.t, &row.moves, &*row.json);
+        let t = t.map_or_else(|| float(row, "elapsed_s", self.out.duration), Ok)?;
         check(t >= self.out.duration && t <= MAX_TIME, "a row's time")?;
         self.out.duration = t;
         let who = text(row, "user_id", "player");
@@ -108,6 +132,7 @@ impl Reader {
                 self.boats.clear();
                 self.crowd.clear();
                 self.last.clear();
+                self.movers.clear();
             }
             "osrs.motion" => self.motion(t, p, moves)?,
             "osrs.environment" => {
@@ -212,7 +237,7 @@ impl Reader {
         self.positions += 1;
         check(self.positions <= MAX_POSITIONS, "too many positions")?;
         check(s.x.abs() <= 100_000. && s.y.abs() <= 100_000., "a position")?;
-        if let Some(was) = self.last.get(&actor).copied()
+        if let Some(was) = self.last.get(actor).copied().flatten()
             && self.goes_on(actor, &was, &s)
         {
             if was.pose == s.pose {
@@ -222,7 +247,10 @@ impl Reader {
                 s.frame_start = was.frame_start;
             }
         }
-        self.last.insert(actor, s);
+        if actor >= self.last.len() {
+            self.last.resize(actor + 1, None);
+        }
+        self.last[actor] = Some(s);
         let a = &mut self.scene().actors[actor];
         if tick {
             a.ticks.push(s);
@@ -234,7 +262,14 @@ impl Reader {
 
     fn motion(&mut self, t: f64, p: &Json, moves: &[Move]) -> Res<()> {
         for m in moves {
-            let a = self.actor(&m.actor)?;
+            let a = if let Some(Some(a)) = self.movers.get(m.number) {
+                *a
+            } else {
+                let a = self.actor(&m.actor)?;
+                self.movers.resize(self.movers.len().max(m.number + 1), None);
+                self.movers[m.number] = Some(a);
+                a
+            };
             self.add(a, sample(t, [m.x, m.y], plane(m.plane)?, [m.orientation, m.animation, m.frame, m.pose, -1]), false)?;
         }
         for s in array(p, "samples") {

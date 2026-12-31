@@ -88,6 +88,12 @@ decoded ones.
 - All of these files are untrusted: keep the limits on sizes and counts, and return `Bad` for what's wrong.
 - Drawing never waits long for a file: what isn't here is left out and drawn once it is. A clip waits for
   everything, or fails and says why.
+- The first picture should come within 100 ms with the game's files on disk. `early.rs` finds what it
+  needs from the first second of the recording and makes it while the rest is read (`Stage::go_on` keeps what still
+  holds; what it had no time for, `needs.rs` finds without drawing), and nothing is drawn before all of it is. A picture asks for all it needs before waiting for any of it, and what takes
+  long is done on several threads (`hands::each`): unpacking (`cache.rs`, `bzip2.rs`) and a new scene's scenery
+  (`Stage::prepare`). The large definitions are kept unpacked beside the others (`unpacked-…`, with a checksum), a few
+  seconds after they were first used. `the_first_picture_is_measured` says how long each part takes on real recordings.
 - Nothing the recording needs is downloaded while it plays: `needs.rs` lists all of it from the `Recording`, and
   `Player::prepared` gives no frame until it's here or can't be had. What's drawn in a new way has to be listed
   there too: `drawing_a_recording_asks_for_nothing_it_wasnt_found_to_need` compares the two, and

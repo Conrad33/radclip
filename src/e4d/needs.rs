@@ -23,6 +23,8 @@ enum Need {
     Player(Look, i32),
     /// a piece of scenery, and an animation of its own or -1
     Object(Key, i32, i32),
+    /// only the files of a piece of scenery: what it is, its kind, and an animation of its own or -1
+    Files(i32, i32, i32),
     Moves(i32),
     Texture(i32),
     Sprite(i32),
@@ -71,6 +73,22 @@ impl Needs {
         n
     }
 
+    /// What the first picture needs of the recording's first moments. The files of all its scenery are only asked
+    /// for, as a scene makes that itself, and how the interface's windows are placed isn't always needed.
+    pub fn first(rec: Arc<Recording>) -> Self {
+        let mut n = Self { rec: rec.clone(), map: rec.screen.has_map(), known: HashSet::new(), left: vec![], at: 0, began: 0 };
+        if let Some(s) = rec.scenes.first() {
+            let mut there: Vec<_> = s.objects.iter().filter_map(|all| all.first()).filter(|o| o.present).collect();
+            // the last are looked at first: floors above the player's aren't always drawn
+            there.sort_by_key(|o| std::cmp::Reverse(o.plane));
+            n.passing(s);
+            n.extend(there.into_iter().map(|o| Need::Files(o.id, o.kind, o.animation)));
+        }
+        n.screen();
+        n.left.retain(|n| !matches!(n, Need::Rules(_)));
+        n
+    }
+
     fn extend(&mut self, all: impl IntoIterator<Item = Need>) {
         for n in all {
             if self.known.insert(n.clone()) {
@@ -94,6 +112,10 @@ impl Needs {
             self.extend(ground::textures(b.deck.tiles.iter().map(|t| &t.3[..])).into_iter().map(Need::Texture));
             self.extend(b.looks.iter().flat_map(|l| &l.1).map(|o| scenery(o, Some(THICK))));
         }
+        self.passing(s);
+    }
+
+    fn passing(&mut self, s: &Scene) {
         self.extend(s.drops.iter().map(|d| Need::Thing(Key::Item(d.id, d.quantity))));
         self.extend(s.effects.iter().map(|e| Need::Thing(Key::Spot(e.id))));
         for a in &s.actors {
@@ -213,6 +235,12 @@ impl Needs {
                     self.extend(sign.map(Need::Sprite));
                 }
             }
+            Need::Files(id, kind, animation) => {
+                let def = here!(assets.object(*id));
+                assets.ask(&def, *kind);
+                let animation = if *animation >= 0 { *animation } else { def.animation };
+                self.extend((animation >= 0).then_some(Need::Moves(animation)));
+            }
             Need::Moves(id) => {
                 let s = here!(assets.sequence(*id));
                 // all of its frames at once
@@ -323,6 +351,8 @@ mod tests {
         needs.at = 1;
         assets.cache.wait = later();
         while !matches!(assets.cache.group(SOUNDS, 2), Got::Here(_)) {}
+        // each can be here a little before it's counted
+        assert!(assets.cache.more(0, later()));
         assert_eq!(needs.get(&mut assets, Instant::now() + Duration::from_secs(9)), Going::More);
         assert_eq!(needs.get(&mut assets, Instant::now() + Duration::from_secs(9)), Going::Done);
     }

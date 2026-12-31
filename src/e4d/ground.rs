@@ -2,7 +2,8 @@
 
 use super::bytes::{Bad, Res, check};
 use super::json::{Json, array, number};
-use std::collections::{HashMap, HashSet};
+use super::quick::Quick;
+use std::collections::HashSet;
 
 /// Tiles along a side of what the game has loaded.
 pub const SCENE: usize = 104;
@@ -18,6 +19,7 @@ const UNKNOWN: i32 = i32::MIN;
 /// around, and a texture; or its shape, how it's turned, and for each face three colours and a texture.
 type Entry = Box<[i32]>;
 
+#[derive(PartialEq)]
 struct Block {
     tiles: Vec<Option<Entry>>,
     heights: Vec<i32>,
@@ -34,13 +36,13 @@ pub trait Tiles {
     fn bridge(&mut self, x: i32, y: i32, whole: bool);
 }
 
-#[derive(Default)]
+#[derive(Default, PartialEq)]
 pub struct Terrain {
     pub instance: bool,
     pub base: (i32, i32),
     /// heights of an instance's corners, by plane, for tiles that give none
     pub instance_heights: [Vec<Vec<i32>>; 4],
-    blocks: HashMap<(i32, i32, i32), Block>,
+    blocks: Quick<(i32, i32, i32), Block>,
     count: usize,
 }
 
@@ -126,7 +128,13 @@ impl Terrain {
     /// How high the ground is at a point, on the plane it's stored on.
     pub fn stored_height(&self, x: f64, y: f64, plane: i32) -> Option<f32> {
         let (tx, ty) = (x.floor() as i32, y.floor() as i32);
-        let h = |dx, dy| self.corner_height(tx + dx, ty + dy, plane);
+        // nearly always all in one block
+        let inside = |v: i32| v & (BLOCK - 1) < BLOCK - 1;
+        let block = self.block(plane, tx, ty).filter(|_| inside(tx) && inside(ty));
+        let h = |dx, dy| {
+            let known = block.map(|b| b.heights[within(tx + dx, ty + dy)]).filter(|h| *h != UNKNOWN);
+            known.map(|h| -h as f32).or_else(|| self.corner_height(tx + dx, ty + dy, plane))
+        };
         Some(blend((x - f64::from(tx)) as f32, (y - f64::from(ty)) as f32, &[h(0, 0)?, h(1, 0)?, h(1, 1)?, h(0, 1)?]))
     }
 
