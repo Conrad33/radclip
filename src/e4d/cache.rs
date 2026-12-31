@@ -288,7 +288,7 @@ pub(super) use here;
 type Key = (u8, u32);
 /// How many groups to ask a source for together: many if they're needed now, as nothing is on its way while
 /// each lot is looked at, and fewer ahead of time, so that what's needed next doesn't wait long.
-const AT_ONCE: usize = 512;
+const AT_ONCE: usize = 1024;
 const AHEAD_AT_ONCE: usize = 64;
 /// How much one thread unpacks, in packed bytes, before it's worth starting another.
 const HANDFUL: usize = 16 << 10;
