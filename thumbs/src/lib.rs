@@ -74,7 +74,7 @@ fn picture(s: &IStream, folder: &Path, most: u32, make: impl FnOnce(&Asked, &ISt
     }
     let failed = std::fs::metadata(pictures.join(format!("{}.none", a.key))).and_then(|m| m.modified()).ok();
     let rests = failed.is_some_and(|t| t.elapsed().is_ok_and(|t| t < REST));
-    if !rests && a.size <= MAX_BYTES && folder.join("game").is_dir() {
+    if !rests && (1..=MAX_BYTES).contains(&a.size) && folder.join("game").is_dir() {
         let _ = make(&a, s);
     }
     Err(WTS_E_FAILEDEXTRACTION.into())
@@ -262,6 +262,10 @@ mod tests {
             copy(s, &mut got)
         });
         assert!(made.is_err() && got == vec![7; 300_000]);
+
+        let empty = folder.join("empty.e4d");
+        std::fs::write(&empty, "").unwrap();
+        assert!(picture(&stream(&empty), &folder, 96, |_, _| panic!("there's nothing in it")).is_err());
 
         let key = asked(&s).unwrap().key;
         std::fs::write(pictures.join(format!("{key}.none")), "").unwrap();

@@ -23,8 +23,8 @@ use windows::core::{HSTRING, Interface, PCWSTR, PWSTR};
 
 /// As large as Explorer shows them on most screens: it makes them smaller itself.
 const SIZE: (u32, u32) = (512, 288);
-/// How many are made at once. Each reads its own copy of what it needs of the game.
-const AT_ONCE: u32 = 2;
+/// How many are made at once. Each reads its own copy of what it needs of the game, about 110 MB.
+const AT_ONCE: u32 = 4;
 /// The largest recording that's read, and the most memory making a picture can take.
 const MAX_BYTES: u64 = 128 << 20;
 const MEMORY: usize = 3 << 30;
