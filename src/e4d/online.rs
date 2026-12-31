@@ -355,6 +355,8 @@ impl Online {
         let choice = |l: &List| choose(&l.copies, of.0, of.1).map(|c| (c.id, look_again(c, of, l.looked, now)));
         let known = kept.as_ref().and_then(choice);
         if let Some((id, false)) = known {
+            // it was looked at a moment ago, but the recording can be of a build that came after
+            self.stale = !self.offline && kept.is_some_and(|l| of.1.is_some_and(|m| l.looked < m.min(now)));
             return Ok(id);
         }
         // without a newer list, the one from before will do
@@ -885,18 +887,21 @@ pub mod tests {
     fn a_picture_waits_for_a_newer_list() {
         let (folder, _, make) = site("stale", pages().0);
         assert!(make().fetch(&[TABLE])[0].is_ok());
-        // the recording is from after the list was looked at
-        let of = (243, Some(make().now + DAY));
-        let failed = |quiet, offline| {
+        let looked = make().now;
+        // for a recording made some time after the list was looked at, and opened later still
+        let failed = |quiet, offline, made: i64, now: i64| {
             let supply = Arc::new(Mutex::new(Supply { offline, quiet, ..Supply::default() }));
             let none: Download = Box::new(|_, _| ());
-            let online = Online { offline, quiet, ..Online::new(folder.clone(), of, none) };
+            let of = (243, Some(looked + made));
+            let online = Online { offline, quiet, now: looked + now, ..Online::new(folder.clone(), of, none) };
             assert!(Files { online, supply: supply.clone() }.fetch(&[TABLE])[0].is_ok());
             let s = supply.lock().unwrap();
             s.failed
         };
-        assert!(failed(true, false), "it could be of the wrong copy");
-        assert!(!failed(false, false) && !failed(true, true), "it plays, and Up next has a picture");
+        assert!(failed(true, false, DAY, 2 * DAY), "there's no newer list, so it could be of the wrong copy");
+        assert!(failed(true, false, 60, 120), "it isn't asked for again this soon");
+        assert!(!failed(true, false, -60, 120), "the list is from after the recording");
+        assert!(!failed(false, false, DAY, 2 * DAY) && !failed(true, true, DAY, 2 * DAY), "it plays, and Up next has a picture");
         std::fs::remove_dir_all(folder).unwrap();
     }
 
