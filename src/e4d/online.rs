@@ -7,6 +7,7 @@
 use super::bytes::{Bad, Bytes, Res, check};
 use super::cache::*;
 use super::defs;
+use super::hands;
 use super::json::{Json, array, text, time};
 use super::web::Web;
 use std::cell::OnceCell;
@@ -19,8 +20,8 @@ use std::time::{Duration, Instant, SystemTime};
 const SITE: &str = "archive.openrs2.org";
 /// How much to keep on disk.
 const KEEP: u64 = 256 << 20;
-/// How many threads look at downloaded files.
-const HANDS: usize = 8;
+/// How many files one thread reads before it's worth starting another.
+const FEW: usize = 16;
 /// How long to leave the site alone after it couldn't be reached.
 const REST: Duration = Duration::from_secs(20);
 /// The archive's list of copies of the game's data, as kept on disk.
@@ -241,7 +242,9 @@ impl Online {
             }
             data.ok_or(Bad("couldn't be downloaded")).and_then(|d| good(i, d))
         };
-        let mut out: Vec<Res<Vec<u8>>> = all.iter().enumerate().map(|(i, (_, name))| read(i, &path(name))).collect();
+        let whole: Vec<usize> = (0..all.len()).collect();
+        // a virus scanner looks at each file that's opened, so several at once are much faster
+        let mut out = hands::each(&whole, all.len() / FEW, |i| read(*i, &path(&all[*i].1)));
         let rest: Vec<usize> = (0..all.len()).filter(|i| out[*i].is_err()).collect();
         let resting = self.failed.0 > 1 && self.failed.1.is_some_and(|t| t.elapsed() < REST);
         if rest.is_empty() || resting || self.offline || std::fs::create_dir_all(&self.folder).is_err() {
@@ -271,14 +274,9 @@ impl Online {
             let _ = if got.is_ok() { std::fs::rename(&from, path(&all[i].1)) } else { std::fs::remove_file(&from) };
             (i, got)
         };
-        // a virus scanner looks at each, so several at once are much faster
-        let some = rest.len().div_ceil(HANDS);
-        std::thread::scope(|s| {
-            let hands: Vec<_> = rest.chunks(some).map(|c| s.spawn(|| c.iter().map(|i| keep(*i)).collect::<Vec<_>>())).collect();
-            for (i, got) in hands.into_iter().filter_map(|h| h.join().ok()).flatten() {
-                out[i] = got;
-            }
-        });
+        for (i, got) in hands::each(&rest, rest.len(), |i| keep(*i)) {
+            out[i] = got;
+        }
         let any = rest.iter().any(|i| out[*i].is_ok());
         self.failed = if any { (0, None) } else { (self.failed.0 + 1, Some(Instant::now())) };
         out

@@ -1,6 +1,7 @@
 //! A recording as frames, for the engine to play and for clips.
 
 use super::assets::Assets;
+use super::bytes::Bad;
 use super::cache::Cache;
 use super::camera::{Camera, Room};
 use super::draw::Painter;
@@ -104,12 +105,19 @@ impl Player {
     /// Opens a recording. `go_on` is asked now and then while it's read.
     pub fn open(path: &str, supply: Shared, go_on: impl FnMut() -> bool) -> Result<Self, String> {
         let file = std::fs::File::open(path).map_err(|e| format!("The recording couldn't be opened: {e}"))?;
-        let rec = read::recording(file, go_on).map_err(|e| format!("The recording can't be read: {}.", e.0))?;
-        {
-            let mut s = supply.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            *s = Supply { offline: s.offline, quiet: s.quiet, ..Supply::default() };
-        }
-        let cache = Cache::new(Files::new(rec.revision, rec.made, supply.clone()));
+        let mut cache = None;
+        let rec = read::recording_of(file, go_on, |revision, made| {
+            {
+                let mut s = supply.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                *s = Supply { offline: s.offline, quiet: s.quiet, ..Supply::default() };
+            }
+            // the game's largest files take as long to unpack as the recording does to read
+            let c = Cache::new(Files::new(revision, made, supply.clone()));
+            c.begin();
+            cache = Some(c);
+        });
+        let (rec, cache) =
+            rec.and_then(|r| Ok((r, cache.ok_or(Bad("no cache"))?))).map_err(|e| format!("The recording can't be read: {}.", e.0))?;
         let mixer = Mixer::new(&rec);
         let (rec, ready) = (Arc::new(rec), Ready::new(path));
         let needs = (!ready.is()).then(|| Needs::new(rec.clone(), mixer.all()));
@@ -308,11 +316,21 @@ impl Player {
         if !self.prepared() {
             return Ok(None);
         }
-        let arrived = self.stage.assets.cache.arrived();
-        (self.stage.assets.cache.wait, self.stage.assets.cache.ahead) = (Instant::now() + wait, false);
-        self.mixer.ask(&mut self.stage.assets, self.heard);
+        let until = Instant::now() + wait;
         let loose = self.view.loose.is_some();
-        let (frame, whole) = self.frame(up, t, 1. / FPS, self.view.size, loose)?;
+        let (arrived, (frame, whole)) = loop {
+            let arrived = self.stage.assets.cache.arrived();
+            // everything is asked for before any of it is waited for, so it's all fetched and unpacked together
+            (self.stage.assets.cache.wait, self.stage.assets.cache.ahead) = (Instant::now(), false);
+            let drawn = self.frame(up, t, 1. / FPS, self.view.size, loose)?;
+            if drawn.1 || !self.stage.assets.cache.more(arrived, until) {
+                break (arrived, drawn);
+            }
+        };
+        // sound can come a little later than the picture
+        self.stage.assets.cache.ahead = true;
+        self.mixer.ask(&mut self.stage.assets, self.heard);
+        self.stage.assets.cache.ahead = false;
         // what there was no time for doesn't wait for anything
         let since = if self.stage.unfinished { u64::MAX } else { arrived };
         self.lacking = ((loose && !whole) || self.more).then_some(since);
@@ -699,6 +717,53 @@ mod tests {
             last = s;
         }
         println!("everything after {:?}, playing at {:.2}", start.elapsed(), e.now().t);
+    }
+
+    /// How long the first picture of each of `RADCLIP_E4D`'s recordings takes, a few times over, as the first
+    /// time also puts the game's files in Windows' cache: reading the recording, then the picture once
+    /// everything is ready, and all of it through the engine.
+    #[test]
+    #[ignore = "needs recordings, and downloads from the archive"]
+    fn the_first_picture_is_measured() {
+        let gpu = Gpu::new().unwrap();
+        let up = Uploader::new(gpu.clone());
+        for (n, path) in std::env::var("RADCLIP_E4D").unwrap().split(';').enumerate() {
+            let size = std::fs::metadata(path).unwrap().len() as f64 / 1e6;
+            for _ in 0..5 {
+                let start = Instant::now();
+                let mut p = Player::open(path, Shared::default(), || true).unwrap();
+                let read = start.elapsed();
+                while !p.prepared() {
+                    assert!(start.elapsed() < Duration::from_secs(120));
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                let known = start.elapsed();
+                let f = loop {
+                    if let Some(f) = p.draw(&up, 0., Duration::from_millis(250)).unwrap() {
+                        break f;
+                    }
+                };
+                let drawn = start.elapsed();
+                // the card is done with it too
+                gpu.read(f.texture().unwrap(), p.view.size.0, p.view.size.1).unwrap();
+                let (long, done) = (p.duration(), start.elapsed());
+                drop(p);
+
+                let e = Engine::new(|| {});
+                e.set_gpu(gpu.clone());
+                let start = Instant::now();
+                e.open(path, 0.);
+                while e.now().frame.is_none() {
+                    assert!(start.elapsed() < Duration::from_secs(120), "{:?}", e.supply());
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                println!(
+                    "{n}: {long:.0} s, {size:.1} MB: read after {read:.0?}, known to have everything {known:.0?}, drawn {drawn:.0?}, \
+                     done on the card {done:.0?}; in the engine {:.0?}",
+                    start.elapsed()
+                );
+            }
+        }
     }
 
     /// How many pictures a GIF has, going from block to block.

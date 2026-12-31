@@ -27,6 +27,7 @@ pub struct Recording {
     /// which build of the game it's of
     pub revision: i32,
     /// when it was made, in seconds since 1970
+    #[cfg_attr(not(test), allow(dead_code))]
     pub made: Option<i64>,
     pub sky: Vec<(f64, i32)>,
     /// the models around the camera in places that have one, or none

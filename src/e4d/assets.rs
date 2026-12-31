@@ -5,6 +5,7 @@ use super::bytes::{Bad, Bytes, Res, check};
 use super::cache::{CONFIG, Cache, FONTS, Got, INTERFACES, MAPS, MODELS, SOUNDS, SPRITES, TEXTURES, here};
 use super::defs::{self, BarDef, FigureDef, Floor, HitDef, ItemDef, KitDef, ObjectDef, Sequence};
 use super::flat::{self, Font, Sprite};
+use super::hands;
 use super::icons::{self, Style};
 use super::layout::{self, Rule};
 use super::maps::{self, Map};
@@ -12,10 +13,9 @@ use super::model::{Lit, Model};
 use super::recording::{Look, Object};
 use super::{synth, vorbis};
 use crate::audio::RATE;
-use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
 use std::hash::Hash;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 /// What a player wears is numbered from these: parts of the body, then items.
 const PARTS: i32 = 256;
@@ -126,6 +126,9 @@ pub struct Texture {
 
 pub const SIDE: usize = 128;
 
+/// How many things one thread makes before it's worth starting another.
+pub const FEW: usize = 16;
+
 pub struct Assets {
     pub cache: Cache,
     objects: Kept<i32, ObjectDef>,
@@ -153,7 +156,7 @@ pub struct Assets {
     sounds: Kept<i32, Vec<f32>>,
     setups: HashMap<Vec<u8>, Arc<vorbis::Setup>>,
     /// what was needed and isn't there or can't be read, for whoever works on this
-    unread: RefCell<BTreeSet<(&'static str, i32)>>,
+    unread: Mutex<BTreeSet<(&'static str, i32)>>,
 }
 
 macro_rules! definition {
@@ -195,7 +198,7 @@ impl Assets {
             library: Library::default(),
             sounds: Kept::default(),
             setups: HashMap::new(),
-            unread: RefCell::default(),
+            unread: Mutex::default(),
         }
     }
 
@@ -221,13 +224,13 @@ impl Assets {
     /// Everything that's drawn without is left out quietly, so it's kept here that it was.
     fn note<T>(&self, what: &'static str, id: i32, got: &Got<T>) {
         if id >= 0 && matches!(got, Got::Never) {
-            self.unread.borrow_mut().insert((what, id));
+            self.unread.lock().unwrap_or_else(PoisonError::into_inner).insert((what, id));
         }
     }
 
     /// What was needed and isn't there or can't be read, each with its number.
     pub fn unread(&self) -> Vec<String> {
-        self.unread.borrow().iter().map(|(what, id)| format!("{what} {id}")).collect()
+        self.unread.lock().unwrap_or_else(PoisonError::into_inner).iter().map(|(what, id)| format!("{what} {id}")).collect()
     }
 
     pub fn thing(&mut self, key: &Key) -> Got<Arc<Thing>> {
@@ -235,14 +238,32 @@ impl Assets {
             return t;
         }
         let got = match key {
-            Key::Object { id, kind, orientation, thick } => self.build_object(*id, *kind, *orientation, *thick),
+            Key::Object { id, kind, orientation, thick } => self.object(*id).then(|d| self.build_object(&d, *kind, *orientation, *thick)),
             Key::Npc(id) => self.npc(*id).then(|d| self.figure(&d)),
             Key::Spot(id) => self.spot(*id).then(|d| self.figure(&d)),
             Key::Item(id, quantity) => self.build_item(*id, *quantity),
             Key::Player(look, weapon, shield) => self.build_player(look, *weapon, *shield),
         };
-        let empty = |t: &Thing| t.lit.model.faces.is_empty();
-        self.things.keep(key.clone(), got.then(|t| if empty(&t) { Got::Never } else { Got::Here(t) }))
+        self.things.keep(key.clone(), got.then(whole))
+    }
+
+    /// Makes those things whose files are here, all at once: `thing` then has them.
+    pub fn build(&mut self, all: Vec<Key>) {
+        let mut found = vec![];
+        for key in all {
+            if self.things.get(&key).is_none()
+                && let Key::Object { id, kind, orientation, thick } = key
+                && let Got::Here(d) = self.object(id)
+            {
+                found.push((key, d, [kind, orientation, thick]));
+            }
+        }
+        let made = hands::each(&found, found.len() / FEW, |(_, d, [kind, orientation, thick])| {
+            self.build_object(d, *kind, *orientation, *thick).then(whole)
+        });
+        for ((key, ..), got) in found.into_iter().zip(made) {
+            self.things.keep(key, got);
+        }
     }
 
     /// Models put together as one, once all of them are here.
@@ -406,8 +427,7 @@ impl Assets {
         Got::Here(Some(m))
     }
 
-    fn build_object(&mut self, id: i32, kind: i32, orientation: i32, thick: i32) -> Got<Thing> {
-        let d = here!(self.object(id));
+    fn build_object(&self, d: &ObjectDef, kind: i32, orientation: i32, thick: i32) -> Got<Thing> {
         // things on the ground turned an eighth, and decorations on walls, share models with others
         let shape = match kind {
             11 => 10,
@@ -431,7 +451,7 @@ impl Assets {
             7 => &[((o + 2) & 3) + 4],
             _ => &[o],
         };
-        let mut parts: Vec<Model> = parts.iter().map(|o| part_of(&whole, &d, shape, *o)).collect();
+        let mut parts: Vec<Model> = parts.iter().map(|o| part_of(&whole, d, shape, *o)).collect();
         parts[0].shift(on_wall(kind, o, thick));
         let m = if parts.len() == 1 { parts.remove(0) } else { Model::merge(&parts) };
         let lit = m.light(64 + d.ambient, 768 + d.contrast, [-50, -10, -50]);
@@ -564,6 +584,11 @@ fn resample(rate: u32, s: &[f32]) -> Vec<f32> {
         a + (b - a) * x.fract() as f32
     };
     (0..n).map(at).collect()
+}
+
+/// A thing, unless there's nothing of it to see.
+fn whole(t: Thing) -> Got<Thing> {
+    if t.lit.model.faces.is_empty() { Got::Never } else { Got::Here(t) }
 }
 
 fn thing(lit: Lit) -> Thing {

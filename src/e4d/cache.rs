@@ -5,8 +5,10 @@
 //! it until it is. They come from a public archive (`online`).
 
 use super::bytes::{Bad, Bytes, Res, check};
-use super::bzip2;
+use super::quick::Quick;
+use super::{bzip2, defs, hands};
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::hash::BuildHasherDefault;
 use std::io::Read;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
@@ -120,7 +122,22 @@ pub fn unpack(raw: &[u8]) -> Res<Vec<u8>> {
 }
 
 /// An archive's table: each group's check, and the numbers of the files it holds.
-type Table = HashMap<u32, (Check, Arc<[u32]>)>;
+#[derive(Default)]
+struct Table {
+    groups: Quick<u32, (Check, std::ops::Range<usize>)>,
+    /// the numbers of all files, group after group
+    files: Vec<u32>,
+}
+
+impl Table {
+    fn check(&self, group: u32) -> Option<Check> {
+        self.groups.get(&group).map(|g| g.0)
+    }
+
+    fn files(&self, group: u32) -> Option<&[u32]> {
+        self.groups.get(&group).map(|g| &self.files[g.1.clone()])
+    }
+}
 
 fn table(data: &[u8]) -> Res<Table> {
     let mut b = Bytes::new(data);
@@ -133,15 +150,16 @@ fn table(data: &[u8]) -> Res<Table> {
     let number = |b: &mut Bytes| if protocol == 7 { b.big_smart() } else { b.u16() };
     let count = number(&mut b)? as usize;
     check(count <= b.left(), "table length")?;
-    let running = |b: &mut Bytes, n: usize| {
+    let running = |b: &mut Bytes, n: usize, out: &mut Vec<u32>| {
         let mut last = 0u32;
-        let next = |_| {
+        for _ in 0..n {
             last = last.wrapping_add(number(b)? as u32);
-            Ok(last)
-        };
-        (0..n).map(next).collect::<Res<Vec<u32>>>()
+            out.push(last);
+        }
+        Ok(())
     };
-    let groups = running(&mut b, count)?;
+    let mut groups = Vec::with_capacity(count);
+    running(&mut b, count, &mut groups)?;
     let numbers = |b: &mut Bytes| (0..count).map(|_| b.i32().map(|n| n as u32)).collect::<Res<Vec<u32>>>();
     b.skip(count * 4 * usize::from(flags & 1 != 0))?; // names
     let crcs = numbers(&mut b)?;
@@ -149,10 +167,12 @@ fn table(data: &[u8]) -> Res<Table> {
     b.skip(count * (4 * usize::from(flags & 8 != 0) + 64 * usize::from(flags & 2 != 0) + 8 * usize::from(flags & 4 != 0)))?;
     let versions = numbers(&mut b)?;
     let counts = (0..count).map(|_| number(&mut b)).collect::<Res<Vec<i32>>>()?;
-    let mut out = Table::with_capacity(count);
+    let mut out = Table { groups: Quick::with_capacity_and_hasher(count, BuildHasherDefault::default()), files: vec![] };
     for (i, (g, n)) in groups.into_iter().zip(counts).enumerate() {
         check(n as usize <= b.left(), "table length")?;
-        out.insert(g, (Check { version: versions[i], crc: crcs[i] }, running(&mut b, n as usize)?.into()));
+        let from = out.files.len();
+        running(&mut b, n as usize, &mut out.files)?;
+        out.groups.insert(g, (Check { version: versions[i], crc: crcs[i] }, from..out.files.len()));
     }
     Ok(out)
 }
@@ -161,20 +181,32 @@ fn table(data: &[u8]) -> Res<Table> {
 pub struct Group {
     data: Vec<u8>,
     /// each file's number, and where it is in `data`
-    files: HashMap<u32, std::ops::Range<usize>>,
+    files: Quick<u32, std::ops::Range<usize>>,
 }
 
 impl Group {
     /// Splits an unpacked group into its files, which are stored in turns of a part of each.
     fn split(data: Vec<u8>, numbers: &[u32]) -> Res<Self> {
         if let [one] = numbers {
-            let files = HashMap::from([(*one, 0..data.len())]);
+            let files = std::iter::once((*one, 0..data.len())).collect();
             return Ok(Self { data, files });
         }
         let n = numbers.len();
         let turns = usize::from(*data.last().ok_or(Bad("empty group"))?);
         let sizes = (data.len() - 1).checked_sub(turns * n * 4).ok_or(Bad("group length"))?;
         let mut b = Bytes::from(&data, sizes)?;
+        let mut files = Quick::with_capacity_and_hasher(n, BuildHasherDefault::default());
+        if turns == 1 {
+            // they're whole already
+            let (mut from, mut size) = (0usize, 0i32);
+            for number in numbers {
+                size = size.wrapping_add(b.i32()?);
+                let to = from.checked_add(size as usize).filter(|to| size >= 0 && *to <= sizes).ok_or(Bad("group length"))?;
+                files.insert(*number, from..to);
+                from = to;
+            }
+            return Ok(Self { data, files });
+        }
         let mut parts = vec![vec![]; n];
         let mut from = 0usize;
         for _ in 0..turns {
@@ -187,7 +219,6 @@ impl Group {
             }
         }
         let mut out = Vec::with_capacity(sizes);
-        let mut files = HashMap::with_capacity(n);
         for (number, parts) in numbers.iter().zip(parts) {
             let start = out.len();
             for p in parts {
@@ -255,6 +286,8 @@ type Key = (u8, u32);
 /// each lot is looked at, and fewer ahead of time, so that what's needed next doesn't wait long.
 const AT_ONCE: usize = 1024;
 const AHEAD_AT_ONCE: usize = 64;
+/// How much one thread unpacks, in packed bytes, before it's worth starting another.
+const HANDFUL: usize = 16 << 10;
 /// The archives whose tables are always needed, after `CONFIG`'s.
 const ALWAYS: [u8; 6] = [FRAMES, BASES, MODELS, SPRITES, TEXTURES, CURVES];
 
@@ -312,27 +345,55 @@ impl Shared {
                     new.push(Want { archive: INDEX, group: u32::from(*archive), check: None });
                 }
             }
+            let mut packed: Vec<(Key, Vec<u8>)> = vec![];
             if !new.is_empty() {
+                let mut raws = vec![];
                 for (w, raw) in new.iter().zip(source.fetch(&new)) {
-                    tables.insert(w.group as u8, raw.and_then(|raw| table(&unpack(&raw)?)).ok());
+                    let archive = w.group as u8;
+                    let now = keys.iter().any(|k| k.0 == archive) || both == Some(&archive);
+                    match raw {
+                        Ok(raw) if now => raws.push((archive, raw)),
+                        // that can be unpacked together with what's needed now
+                        Ok(raw) => packed.push(((INDEX, w.group), raw)),
+                        Err(_) => _ = tables.insert(archive, None),
+                    }
                 }
+                let read = hands::each(&raws, raws.len(), |(archive, raw)| (*archive, unpack(raw).and_then(|raw| table(&raw)).ok()));
+                tables.extend(read);
             }
             let old = source.lacks(CURVES);
             let place = |k: &Key| if old && k.0 == CURVES { (FRAMES, k.1) } else { *k };
-            let entry = |k: &Key| tables.get(&k.0).and_then(|t| t.as_ref()?.get(&k.1));
+            let table_of = |k: &Key| tables.get(&k.0)?.as_ref();
+            let files = |k: &Key| table_of(k)?.files(k.1);
             let (mut wants, mut wanted) = (vec![], HashSet::new());
             for k in keys.iter().map(place).filter(|k| wanted.insert(*k)) {
-                wants.extend(entry(&k).map(|e| Want { archive: k.0, group: k.1, check: Some(e.0) }));
+                wants.extend(table_of(&k).and_then(|t| t.check(k.1)).map(|c| Want { archive: k.0, group: k.1, check: Some(c) }));
             }
-            let mut got: HashMap<Key, Arc<Group>> = HashMap::new();
-            for (w, raw) in wants.iter().zip(source.fetch(&wants)) {
-                let key = (w.archive, w.group);
-                let group = raw.and_then(|raw| unpack(&raw)).ok().zip(entry(&key)).and_then(|(data, e)| Group::split(data, &e.1).ok());
-                got.extend(group.map(|g| (key, Arc::new(g))));
-            }
+            packed.extend(wants.iter().zip(source.fetch(&wants)).filter_map(|(w, r)| Some(((w.archive, w.group), r.ok()?))));
+            // the largest first, so no thread is left with one of those at the end
+            packed.sort_by_key(|r| std::cmp::Reverse(r.1.len()));
+            let asked: HashSet<Key> = keys.iter().copied().collect();
+            let size: usize = packed.iter().map(|r| r.1.len()).sum();
+            let others = hands::each(&packed, size / HANDFUL + 1, |(key, raw)| {
+                let data = unpack(raw).ok();
+                if key.0 == INDEX {
+                    return Some((key.1 as u8, data.and_then(|d| table(&d).ok())));
+                }
+                let group = data.zip(files(key)).and_then(|(data, numbers)| Group::split(data, numbers).ok());
+                let group = Arc::new(group?);
+                // those waited for don't have to wait for the others too
+                let mut st = self.lock();
+                let other = (old && key.0 == FRAMES).then_some((CURVES, key.1));
+                for k in std::iter::once(*key).chain(other).filter(|k| asked.contains(k)) {
+                    st.groups.insert(k, Some(group.clone()));
+                }
+                self.cv.notify_all();
+                None
+            });
+            tables.extend(others.into_iter().flatten());
             st = self.lock();
             for k in keys {
-                st.groups.insert(k, got.get(&place(&k)).cloned());
+                st.groups.entry(k).or_insert(None);
             }
             (st.arrived, st.urgent) = (st.arrived + 1, false);
             self.cv.notify_all();
@@ -356,6 +417,19 @@ impl Cache {
         let sh = shared.clone();
         std::thread::spawn(move || sh.fetch(&mut source));
         Self { shared, wait: Instant::now(), ahead: false, traffic }
+    }
+
+    /// Asks for what everything else is found by, while it isn't known yet what a recording needs.
+    pub fn begin(&self) {
+        let all = [defs::OBJECT, defs::NPC, defs::ITEM, defs::KIT, defs::SEQUENCE, defs::SPOT];
+        let mut st = self.shared.lock();
+        for key in all.map(|g| (CONFIG, g)) {
+            if st.asked.insert(key) {
+                st.needed.insert(key);
+                st.queue.push_back(key);
+            }
+        }
+        self.shared.cv.notify_all();
     }
 
     pub fn group(&self, archive: u8, group: u32) -> Got<Arc<Group>> {
@@ -397,6 +471,14 @@ impl Cache {
     /// How much has arrived so far: something asked for earlier may be here once this changes.
     pub fn arrived(&self) -> u64 {
         self.shared.lock().arrived
+    }
+
+    /// Waits until more has arrived than `since`, or until a moment. False if nothing came.
+    pub fn more(&self, since: u64, until: Instant) -> bool {
+        let left = until.saturating_duration_since(Instant::now());
+        let st = self.shared.lock();
+        let st = self.shared.cv.wait_timeout_while(st, left, |st| st.arrived == since);
+        st.unwrap_or_else(std::sync::PoisonError::into_inner).0.arrived != since
     }
 
     /// What was ever asked for.
