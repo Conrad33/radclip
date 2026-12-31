@@ -13,6 +13,9 @@ use std::time::{Duration, Instant};
 const UNINSTALL: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall";
 const EXTS: [&str; 18] =
     ["mp4", "m4v", "mkv", "webm", "mov", "ogv", "avi", "ts", "m2ts", "mts", "flv", "3gp", "mpg", "mpeg", "vob", "wmv", "asf", "e4d"];
+/// The DLL Explorer asks for thumbnails of recordings, and where .e4d names it.
+const THUMBS: &str = r"Software\Classes\CLSID\{7C1F6A52-3D0E-4B7B-9A55-E2C48B16D9F3}";
+const THUMBNAILS: &str = r"Software\Classes\.e4d\ShellEx\{E357FCCD-A995-4576-B01F-234630154E96}";
 const AUDIO_EXTS: [&str; 15] = ["mp3", "m4a", "aac", "flac", "wav", "ogg", "oga", "opus", "wma", "mka", "aiff", "aif", "wv", "ape", "dts"];
 /// Each file type RadPlayer registers, and its ProgID.
 fn types() -> impl Iterator<Item = (&'static str, &'static str)> {
@@ -113,9 +116,16 @@ pub fn run(a: &Args) -> Result<(), String> {
         c.check("RadClip's settings are in the RadPlayer folder", wait_until(20, moved));
         c.check("the RadClip folder is gone", !old_data.exists());
     }
-    for f in
-        ["RadPlayer.exe", "radclip-av.dll", "ffmpeg.exe", "LICENSE.txt", "THIRD-PARTY-NOTICES.txt", "COPYING.GPLv3.txt", "unins000.exe"]
-    {
+    for f in [
+        "RadPlayer.exe",
+        "radclip-av.dll",
+        "radplayer_thumbs.dll",
+        "ffmpeg.exe",
+        "LICENSE.txt",
+        "THIRD-PARTY-NOTICES.txt",
+        "COPYING.GPLv3.txt",
+        "unins000.exe",
+    ] {
         c.check(&format!("installed {f}"), app.join(f).exists());
     }
     c.check("Start menu shortcut", shortcut.exists());
@@ -143,6 +153,9 @@ pub fn run(a: &Args) -> Result<(), String> {
             reg_text(r"Software\RadPlayer\Capabilities\FileAssociations", Some(&format!(".{e}"))).as_deref() == Some(prog),
         );
     }
+    let dll = reg_text(&format!(r"{THUMBS}\InprocServer32"), None);
+    c.check("Windows knows the thumbnails' DLL", dll.is_some_and(|d| Path::new(&d) == app.join("radplayer_thumbs.dll")));
+    c.check("recordings' thumbnails come from it", reg_text(THUMBNAILS, None).is_some_and(|id| THUMBS.ends_with(&id)));
     let ffmpeg = Command::new(app.join("ffmpeg.exe")).args(["-hide_banner", "-version"]).output();
     c.check("the installed ffmpeg runs", ffmpeg.is_ok_and(|o| o.status.success()));
 
@@ -184,6 +197,7 @@ pub fn run(a: &Args) -> Result<(), String> {
     for (e, prog) in types() {
         c.check(&format!("out of .{e}'s Open with list"), !reg_has(&format!(r"Software\Classes\.{e}\OpenWithProgids"), prog));
     }
+    c.check("the thumbnails' DLL is out of the registry", !reg_key(THUMBS) && !reg_key(THUMBNAILS));
     c.check("settings deleted", !data.join("settings.json").exists());
     c.check("thumbnails deleted", !data.join("thumbs").exists());
     c.check("game files deleted", !data.join("game").exists());

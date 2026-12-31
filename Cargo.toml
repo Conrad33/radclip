@@ -5,9 +5,10 @@ edition = "2024"
 license = "MIT"
 publish = false
 
-# xtask: the development tasks (`cargo xtask`), in their own crate so the app doesn't build them
+# thumbs: the DLL Explorer asks for thumbnails of recordings. xtask: the development tasks (`cargo xtask`), in their own
+# crate so the app doesn't build them
 [workspace]
-members = ["xtask"]
+members = ["thumbs", "xtask"]
 
 [dependencies]
 egui = { version = "0.38", default-features = false, features = ["bytemuck"] }
