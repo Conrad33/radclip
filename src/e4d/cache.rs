@@ -84,13 +84,17 @@ fn container(raw: &[u8]) -> Res<&[u8]> {
     size.checked_add(head).and_then(|n| raw.get(..n)).ok_or(Bad("a group ends early"))
 }
 
+pub fn sum(data: &[u8]) -> u32 {
+    let mut crc = flate2::Crc::new();
+    crc.update(data);
+    crc.sum()
+}
+
 /// Takes a group only if it's the one that was wanted.
 pub fn checked(mut raw: Vec<u8>, check: Option<Check>) -> Res<Vec<u8>> {
     let whole = container(&raw)?;
-    let mut crc = flate2::Crc::new();
-    crc.update(whole);
     let size = whole.len();
-    if check.is_some_and(|c| c.crc != crc.sum()) {
+    if check.is_some_and(|c| c.crc != sum(whole)) {
         return Err(Bad("a group's checksum"));
     }
     raw.truncate(size);

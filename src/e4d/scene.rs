@@ -1421,15 +1421,20 @@ impl Stage {
     fn scenery(&mut self, now: &Moment, planes: RangeInclusive<i32>, out: &mut Picture) {
         self.read_maps(now, out);
         let [near, _] = now.squares(planes.clone());
-        self.prepare(now, &near);
+        if self.prepare(now, &near) && self.loose.is_none() {
+            // it's all been asked for, and there's no picture without it
+            out.partial = true;
+            return;
+        }
         self.each(now, planes, out, |s, key, far, out| s.scenery_of(now, key, far, out));
     }
 
     /// Makes the scenery of some squares that stands still, on several threads: a scene has thousands of pieces
-    /// when it's first shown. What can't be made yet, and what moves, is left to `object`.
-    fn prepare(&mut self, now: &Moment, squares: &[Square]) {
+    /// when it's first shown. What moves is left to `object`, and so are a few that are new. True if some of it
+    /// isn't here yet.
+    fn prepare(&mut self, now: &Moment, squares: &[Square]) -> bool {
         if self.bare {
-            return;
+            return false;
         }
         let made = |s: &Self, k: &Square| s.sets.get(&(now.centre.plane, *k)).is_some_and(|s| s.time[0] <= now.t && now.t < s.time[1]);
         let mut new = vec![];
@@ -1441,23 +1446,26 @@ impl Stage {
             }
         }
         if new.len() < 2 * FEW {
-            return;
+            return false;
         }
         if matches!(self.assets.object(new[0].1.id), Got::Later) {
             // no definitions are here yet
-            return;
+            return true;
         }
-        let mut found = vec![];
+        let (mut found, mut waits) = (vec![], false);
         for (at, o) in new {
             let Got::Here(def) = self.assets.object(o.id) else { continue };
             let Got::Here(thick) = self.thick(now, o) else { continue };
-            if let Got::Here((key, None)) = self.scenery_frame(o, now.t, thick) {
-                found.push((at, o, def, key));
+            match self.scenery_frame(o, now.t, thick) {
+                Got::Here((key, None)) => found.push((at, o, def, key)),
+                Got::Later => waits = true,
+                _ => {}
             }
         }
         let keys: HashSet<&Key> = found.iter().map(|f| &f.3).collect();
         let keys: Vec<Key> = keys.into_iter().cloned().collect();
-        self.assets.build(keys.clone());
+        let later = self.assets.build(keys.clone());
+        found.retain(|f| !later.contains(&f.3));
 
         // those that look the same wherever they are
         let pose = |key: Key| Pose { key, action: None, movement: None };
@@ -1490,6 +1498,7 @@ impl Stage {
                 self.placed.insert(at, Some(Placed { mesh, at: middle, yaw: 0, pitch: 0, low: false }));
             }
         }
+        waits || !later.is_empty()
     }
 
     /// Where the middle of a piece of scenery is, and the plane its ground is stored on.

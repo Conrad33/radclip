@@ -22,6 +22,10 @@ const SITE: &str = "archive.openrs2.org";
 const KEEP: u64 = 256 << 20;
 /// How many files one thread reads before it's worth starting another.
 const FEW: usize = 16;
+/// Definitions at least this large are kept unpacked too, once nothing should be waiting for them any more: every
+/// recording needs them first, and unpacking them takes longer than all else before its first picture.
+const LARGE: usize = 64 << 10;
+const LATER: Duration = Duration::from_secs(3);
 /// How long to leave the site alone after it couldn't be reached.
 const REST: Duration = Duration::from_secs(20);
 /// The archive's list of copies of the game's data, as kept on disk.
@@ -233,15 +237,7 @@ impl Online {
     fn get(&mut self, all: &[(String, String)], good: impl Fn(usize, Vec<u8>) -> Res<Vec<u8>> + Sync) -> Vec<Res<Vec<u8>>> {
         let folder = self.folder.clone();
         let path = |name: &str| folder.join(name);
-        let read = |i: usize, p: &Path| {
-            let meta = std::fs::metadata(p).ok().filter(|m| m.len() <= MAX_GROUP as u64);
-            let data = meta.as_ref().and_then(|_| std::fs::read(p).ok());
-            // what's used is kept longest
-            if meta.and_then(|m| m.modified().ok()?.elapsed().ok()).is_some_and(|t| t > Duration::from_hours(24)) {
-                let _ = std::fs::File::options().write(true).open(p).and_then(|f| f.set_modified(SystemTime::now()));
-            }
-            data.ok_or(Bad("couldn't be downloaded")).and_then(|d| good(i, d))
-        };
+        let read = |i: usize, p: &Path| used(p).ok_or(Bad("couldn't be downloaded")).and_then(|d| good(i, d));
         let whole: Vec<usize> = (0..all.len()).collect();
         // a virus scanner looks at each file that's opened, so several at once are much faster
         let mut out = hands::each(&whole, all.len() / FEW, |i| read(*i, &path(&all[*i].1)));
@@ -301,6 +297,44 @@ impl Online {
         self.game = Some((id, tables));
         Ok(())
     }
+}
+
+/// Reads a file, if there is one of a size it can have.
+fn used(p: &Path) -> Option<Vec<u8>> {
+    let meta = std::fs::metadata(p).ok().filter(|m| m.len() <= MAX_GROUP as u64)?;
+    let data = std::fs::read(p).ok();
+    // what's used is kept longest
+    if meta.modified().ok().and_then(|m| m.elapsed().ok()).is_some_and(|t| t > Duration::from_hours(24)) {
+        let _ = std::fs::File::options().write(true).open(p).and_then(|f| f.set_modified(SystemTime::now()));
+    }
+    data
+}
+
+/// Where a group is kept unpacked too.
+fn unpacked(folder: &Path, name: &str) -> PathBuf {
+    folder.join(format!("unpacked-{name}"))
+}
+
+/// A group that was kept unpacked, if it's as it was written.
+fn opened(p: &Path) -> Option<Vec<u8>> {
+    let mut data = used(p)?;
+    let crc = data.split_off(data.len().checked_sub(4)?);
+    (sum(&data).to_be_bytes()[..] == crc && data.first() == Some(&0)).then_some(data)
+}
+
+/// Keeps a group unpacked at `p`, with a checksum of its own.
+fn keep_open(p: &Path, raw: &[u8]) -> Res<()> {
+    static COUNT: AtomicUsize = AtomicUsize::new(0);
+    let data = unpack(raw)?;
+    let mut out = [&[0], &(data.len() as u32).to_be_bytes()[..], &data].concat();
+    out.extend(sum(&out).to_be_bytes());
+    // another RadPlayer can be writing the same
+    let part = p.with_extension(format!("{}-{}.part", std::process::id(), COUNT.fetch_add(1, Ordering::Relaxed)));
+    let done = std::fs::write(&part, out).and_then(|()| std::fs::rename(&part, p));
+    done.map_err(|_| {
+        let _ = std::fs::remove_file(&part);
+        Bad("couldn't be written")
+    })
 }
 
 /// Where a group of a copy is in the archive.
@@ -390,7 +424,33 @@ impl Groups for Online {
             checks.push(check);
             all.push((url, name));
         }
-        let mut got = if all.is_empty() { vec![] } else { self.get(&all, |i, raw| checked(raw, checks[i])) }.into_iter();
+        let definitions = |name: &str| name.starts_with(&format!("{CONFIG}-"));
+        let folder = &self.folder;
+        let mut got: Vec<Option<Res<Vec<u8>>>> =
+            hands::each(&all, all.iter().filter(|a| definitions(&a.1)).count(), |(_, name): &(String, String)| {
+                definitions(name).then(|| opened(&unpacked(folder, name))).flatten().map(Ok)
+            });
+        let rest: Vec<usize> = (0..all.len()).filter(|i| got[*i].is_none()).collect();
+        let names: Vec<_> = rest.iter().map(|i| all[*i].clone()).collect();
+        let packed = if rest.is_empty() { vec![] } else { self.get(&names, |i, raw| checked(raw, checks[rest[i]])) };
+        let large = |(name, raw): (&str, &Res<Vec<u8>>)| {
+            let raw = raw.as_ref().ok().filter(|r| definitions(name) && r.len() >= LARGE && r[0] == 1)?;
+            Some((unpacked(&self.folder, name), raw.clone()))
+        };
+        let large: Vec<_> = names.iter().map(|n| &n.1[..]).zip(&packed).filter_map(large).collect();
+        if !large.is_empty() {
+            std::thread::spawn(move || {
+                std::thread::sleep(LATER);
+                // one that can't be kept is unpacked again next time
+                for (p, raw) in &large {
+                    _ = keep_open(p, raw);
+                }
+            });
+        }
+        for (i, raw) in rest.into_iter().zip(packed) {
+            got[i] = Some(raw);
+        }
+        let mut got = got.into_iter().flatten();
         known.into_iter().map(|k| if k { got.next() } else { None }.unwrap_or(Err(Bad("couldn't be downloaded")))).collect()
     }
 
@@ -740,6 +800,29 @@ pub mod tests {
             (format!("/caches/runescape/archives/7/groups/5/versions/3/checksums/{}.dat", check.crc as i32), groups[0].1.clone()),
         ]);
         (pages, check)
+    }
+
+    #[test]
+    fn definitions_are_kept_unpacked() {
+        let (folder, asked, make) = site("unpacked", HashMap::new());
+        std::fs::create_dir_all(&folder).unwrap();
+        let want = Want { archive: CONFIG, group: 6, check: Some(Check { version: 1, crc: 2 }) };
+        let p = unpacked(&folder, "2-6-1-00000002.dat");
+        let raw = plain(b"definitions");
+        keep_open(&p, &raw).unwrap();
+        assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 1, "nothing half-written stays");
+        assert_eq!(make().fetch(&[want])[0].as_ref().map(|raw| unpack(raw).unwrap()), Ok(b"definitions".to_vec()));
+        assert!(asked.lock().unwrap().is_empty(), "there's nothing to download");
+        // a damaged one, one cut short, and none of it count as not being there
+        let whole = std::fs::read(&p).unwrap();
+        let mut other = whole.clone();
+        other[7] ^= 1;
+        for bad in [&other[..], &whole[..whole.len() - 1], &[]] {
+            std::fs::write(&p, bad).unwrap();
+            assert!(make().fetch(&[want])[0].is_err());
+        }
+        assert_eq!(asked.lock().unwrap().len(), 3);
+        std::fs::remove_dir_all(folder).unwrap();
     }
 
     const TABLE: Want = Want { archive: INDEX, group: 7, check: None };

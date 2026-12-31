@@ -90,7 +90,8 @@ decoded ones.
   needs from the first second of the recording and makes it while the rest is read (`Stage::go_on` keeps what still
   holds), and nothing is drawn before all of it is. A picture asks for all it needs before waiting for any of it, and what takes
   long is done on several threads (`hands::each`): unpacking (`cache.rs`, `bzip2.rs`) and a new scene's scenery
-  (`Stage::prepare`). `the_first_picture_is_measured` says how long each part takes on real recordings.
+  (`Stage::prepare`). The large definitions are kept unpacked beside the others (`unpacked-…`, with a checksum), a few
+  seconds after they were first used. `the_first_picture_is_measured` says how long each part takes on real recordings.
 - Nothing the recording needs is downloaded while it plays: `needs.rs` lists all of it from the `Recording`, and
   `Player::prepared` gives no frame until it's here or can't be had. What's drawn in a new way has to be listed
   there too: `drawing_a_recording_asks_for_nothing_it_wasnt_found_to_need` compares the two, and

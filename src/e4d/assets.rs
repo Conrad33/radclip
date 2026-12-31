@@ -13,7 +13,7 @@ use super::model::{Lit, Model};
 use super::recording::{Look, Object};
 use super::{synth, vorbis};
 use crate::audio::RATE;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::hash::Hash;
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -247,9 +247,10 @@ impl Assets {
         self.things.keep(key.clone(), got.then(whole))
     }
 
-    /// Makes those things whose files are here, all at once: `thing` then has them.
-    pub fn build(&mut self, all: Vec<Key>) {
-        let mut found = vec![];
+    /// Makes those things whose files are here, all at once: `thing` then has them. The others are asked for, and
+    /// given back.
+    pub fn build(&mut self, all: Vec<Key>) -> HashSet<Key> {
+        let (mut found, mut later) = (vec![], HashSet::new());
         for key in all {
             if self.things.get(&key).is_none()
                 && let Key::Object { id, kind, orientation, thick } = key
@@ -262,8 +263,12 @@ impl Assets {
             self.build_object(d, *kind, *orientation, *thick).then(whole)
         });
         for ((key, ..), got) in found.into_iter().zip(made) {
+            if matches!(got, Got::Later) {
+                later.insert(key.clone());
+            }
             self.things.keep(key, got);
         }
+        later
     }
 
     /// Models put together as one, once all of them are here.
