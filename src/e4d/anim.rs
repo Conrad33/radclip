@@ -387,9 +387,11 @@ impl Library {
             let (data, base) = here!(file(CURVES, id, 1));
             return Got::from(Curves::read(&data, base).map(|c| Moves::Curves(Arc::new(c))));
         }
+        // all of them are asked for, so they come together, and what they move too
+        let all: Vec<_> = s.frames.iter().map(|id| file(FRAMES, *id, 0)).collect();
         let mut frames = vec![];
-        for id in &s.frames {
-            let (data, base) = here!(file(FRAMES, *id, 0));
+        for got in all {
+            let (data, base) = here!(got);
             frames.push(here!(Got::from(Frame::read(&data, base).map(Arc::new))));
         }
         Got::Here(Moves::Frames(frames))

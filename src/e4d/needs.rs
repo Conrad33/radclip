@@ -71,6 +71,16 @@ impl Needs {
         n
     }
 
+    /// Only what people, what passes and the interface need: a scene asks for all of its scenery together by itself.
+    pub fn without_scenery(rec: Arc<Recording>) -> Self {
+        let mut n = Self { rec: rec.clone(), map: rec.screen.has_map(), known: HashSet::new(), left: vec![], at: 0, began: 0 };
+        for s in &rec.scenes {
+            n.passing(s);
+        }
+        n.screen();
+        n
+    }
+
     fn extend(&mut self, all: impl IntoIterator<Item = Need>) {
         for n in all {
             if self.known.insert(n.clone()) {
@@ -94,6 +104,10 @@ impl Needs {
             self.extend(ground::textures(b.deck.tiles.iter().map(|t| &t.3[..])).into_iter().map(Need::Texture));
             self.extend(b.looks.iter().flat_map(|l| &l.1).map(|o| scenery(o, Some(THICK))));
         }
+        self.passing(s);
+    }
+
+    fn passing(&mut self, s: &Scene) {
         self.extend(s.drops.iter().map(|d| Need::Thing(Key::Item(d.id, d.quantity))));
         self.extend(s.effects.iter().map(|e| Need::Thing(Key::Spot(e.id))));
         for a in &s.actors {

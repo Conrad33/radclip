@@ -90,7 +90,7 @@ decoded ones.
   everything, or fails and says why.
 - The first picture should come within 100 ms with the game's files on disk. `early.rs` finds what it
   needs from the first second of the recording and makes it while the rest is read (`Stage::go_on` keeps what still
-  holds), and nothing is drawn before all of it is. A picture asks for all it needs before waiting for any of it, and what takes
+  holds; `needs.rs` finds what people and the interface need, without drawing), and nothing is drawn before all of it is. A picture asks for all it needs before waiting for any of it, and what takes
   long is done on several threads (`hands::each`): unpacking (`cache.rs`, `bzip2.rs`) and a new scene's scenery
   (`Stage::prepare`). The large definitions are kept unpacked beside the others (`unpacked-…`, with a checksum), a few
   seconds after they were first used. `the_first_picture_is_measured` says how long each part takes on real recordings.

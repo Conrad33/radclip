@@ -4,6 +4,8 @@
 use super::assets::Assets;
 use super::bytes::Res;
 use super::cache::{Cache, Got};
+use super::camera::Camera;
+use super::needs::{Going, Needs};
 use super::online::{Files, Shared, Supply};
 use super::read;
 use super::scene::Stage;
@@ -19,6 +21,9 @@ use std::time::{Duration, Instant};
 const START: f64 = 1.;
 /// How long to wait for more to arrive before looking whether to stop.
 const LOOK: Duration = Duration::from_millis(2);
+/// How long to look for what else is needed at a time, and in all once the recording is read.
+const LONG: Duration = Duration::from_millis(5);
+const REST: Duration = Duration::from_millis(30);
 
 /// Reads a recording, which is open as `file`. `go_on` is asked now and then, and stops it by saying no.
 pub fn open(path: &Path, file: File, supply: &Shared, go_on: impl FnMut() -> bool) -> Res<Stage> {
@@ -38,28 +43,50 @@ pub fn open(path: &Path, file: File, supply: &Shared, go_on: impl FnMut() -> boo
         read.store(true, Relaxed);
         let first = first.map(|f| f.join().unwrap_or_else(|e| resume_unwind(e)));
         let rec = Arc::new(rec?);
-        Ok(first.expect("it starts once the first row is read").go_on(rec))
+        let (stage, needs) = first.expect("it starts once the first row is read");
+        let mut stage = stage.go_on(rec.clone());
+        // one that's shorter than that was all read before it was looked at
+        let needs = needs.unwrap_or_else(|| Needs::without_scenery(rec));
+        let end = Instant::now() + REST;
+        find(&mut stage, needs, || Instant::now() < end);
+        Ok(stage)
     })
 }
 
-/// Makes what's in the first picture, until all of the recording is read.
-fn start(path: &Path, assets: Assets, read: &AtomicBool) -> Stage {
+/// Makes what's in the first picture, until all of the recording is read. Gives back what it was still looking for
+/// too, if it knew what the recording begins with by then.
+fn start(path: &Path, assets: Assets, read: &AtomicBool) -> (Stage, Option<Needs>) {
     let go_on = || !read.load(Relaxed);
-    let rec = File::open(path).ok().and_then(|f| read::opening(f, START, go_on).ok());
-    let known = rec.is_some();
-    let mut stage = Stage::new(Arc::new(rec.unwrap_or_default()), assets);
-    while known && go_on() {
+    let rec = File::open(path).ok().and_then(|f| read::opening(f, START, go_on).ok()).map(Arc::new);
+    let needs = rec.clone().map(Needs::without_scenery);
+    let mut stage = Stage::new(rec.unwrap_or_default(), assets);
+    let needs = needs.map(|needs| find(&mut stage, needs, go_on));
+    (stage, needs)
+}
+
+/// Finds and makes what's in the first picture, while `go_on` says to. Much of it is only known from other files: one
+/// thing leads to the next, and drawing a picture each time would take much longer.
+fn find(stage: &mut Stage, mut needs: Needs, go_on: impl Fn() -> bool) -> Needs {
+    let (mut lacks, mut going) = (true, Going::More);
+    while go_on() && (lacks || going != Going::Done) {
         let arrived = stage.assets.cache.arrived();
         (stage.assets.cache.wait, stage.assets.cache.ahead) = (Instant::now(), false);
-        let picture = stage.at(0.);
-        let mut lacks = picture.partial;
-        for t in picture.textures() {
-            lacks |= matches!(stage.assets.texture(t as i32 - 1), Got::Later);
+        if lacks {
+            let mut picture = stage.at(0.);
+            if !picture.partial {
+                // the interface is laid out last
+                stage.eye(&mut picture, 0., &Camera::default(), true);
+            }
+            lacks = picture.partial;
+            for t in picture.textures() {
+                lacks |= matches!(stage.assets.texture(t as i32 - 1), Got::Later);
+            }
         }
-        if !lacks {
-            break;
+        if going != Going::Done {
+            going = needs.get(&mut stage.assets, Instant::now() + LONG);
         }
-        while go_on() && !stage.assets.cache.more(arrived, Instant::now() + LOOK) {}
+        let waits = lacks || going == Going::Waits;
+        while waits && going != Going::More && go_on() && !stage.assets.cache.more(arrived, Instant::now() + LOOK) {}
     }
-    stage
+    needs
 }

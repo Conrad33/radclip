@@ -965,7 +965,8 @@ impl Stage {
             *used = self.pictures;
             return Got::Here(m.clone());
         }
-        let thing = here!(self.assets.thing(key));
+        // all of it is asked for before any of it is waited for
+        let thing = self.assets.thing(key);
         let mut load = |a: Option<(i32, usize)>| {
             let Some((id, frame)) = a else { return Got::Here(None) };
             let sequence = here!(self.assets.sequence(id));
@@ -976,7 +977,8 @@ impl Stage {
                 Got::Never => Got::Here(None),
             }
         };
-        let (a, m) = (here!(load(action)), here!(load(movement)));
+        let (a, m) = (load(action), load(movement));
+        let (thing, a, m) = (here!(thing), here!(a), here!(m));
         type Loaded = Option<(Arc<Sequence>, Moves, usize)>;
         fn at(a: &Loaded) -> Option<At<'_>> {
             a.as_ref().map(|(sequence, moves, frame)| At { sequence, moves, frame: *frame })
