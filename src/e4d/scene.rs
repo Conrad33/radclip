@@ -1179,8 +1179,8 @@ impl Stage {
         }
         let (partial, wait, ahead) = (out.partial, self.assets.cache.wait, self.assets.cache.ahead);
         (self.assets.cache.wait, self.assets.cache.ahead) = (Instant::now(), true);
-        // while something needed isn't here, that comes first
-        let slice = if out.partial { Duration::ZERO } else { self.slice };
+        // a picture that lacks something isn't shown, unless the camera is loose: what it lacks comes first
+        let slice = if out.partial && self.loose.is_none() { Duration::ZERO } else { self.slice };
         self.until.get_or_insert(self.assets.cache.wait + slice);
         out.partial = false;
         for key in far {
@@ -2510,6 +2510,8 @@ pub mod tests {
     #[test]
     fn a_loose_camera_sees_all_thats_loaded() {
         let mut s = floored();
+        // what's far away comes once what's needed is here
+        s.assets.cache.wait = super::super::cache::tests::later();
         let west = |s: &mut Stage| s.at(0.5).floor.iter().map(|p| (p.at[0] / TILE) as i32).min();
         let near = west(&mut s).unwrap();
         s.loose = Some([3264. * TILE, 3200. * TILE, 0.]);

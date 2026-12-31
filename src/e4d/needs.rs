@@ -323,6 +323,8 @@ mod tests {
         needs.at = 1;
         assets.cache.wait = later();
         while !matches!(assets.cache.group(SOUNDS, 2), Got::Here(_)) {}
+        // each can be here a little before it's counted
+        assert!(assets.cache.more(0, later()));
         assert_eq!(needs.get(&mut assets, Instant::now() + Duration::from_secs(9)), Going::More);
         assert_eq!(needs.get(&mut assets, Instant::now() + Duration::from_secs(9)), Going::Done);
     }
