@@ -294,6 +294,16 @@ impl Scene {
         self.names.get(name).map(|i| &self.actors[*i])
     }
 
+    /// The effects there are at `t`.
+    pub fn effects_at(&self, t: f64) -> impl Iterator<Item = &Effect> {
+        let mut flying = 0;
+        self.effects.iter().filter(move |e| {
+            let here = t >= e.start && t < e.end;
+            flying += usize::from(here && e.flight.is_some());
+            here && (e.flight.is_none() || flying <= MOST_FLYING)
+        })
+    }
+
     /// Where the game's camera was.
     pub fn seen(&self, t: f64) -> Option<Seen> {
         // one is written when it changes, so it moves only shortly before the next
@@ -453,6 +463,8 @@ pub fn angle(radians: f64) -> i32 {
     (radians * 1024. / PI).round() as i32
 }
 
+/// The most shots shown at once, more than the game has: each one's path is worked out for every picture.
+const MOST_FLYING: usize = 256;
 /// How many times a second the game moves things.
 const CYCLES: f64 = 50.;
 
@@ -774,6 +786,18 @@ mod tests {
             assert!(jump(&up) < 1. && (up[0].height - low - 430.).abs() < 0.01, "{:?}", up[0]);
             assert!((up[149].height - high - 110.).abs() < 30., "{:?}", up[149]);
         }
+    }
+
+    #[test]
+    fn only_so_many_shots_fly_at_once() {
+        let mut scene = Scene::new(0., "");
+        let over = |start: f64| Effect { start, end: start + 1., ..shot(end(8.5), 20.) };
+        // those that aren't in the air don't count
+        scene.effects.extend((0..2 * MOST_FLYING).map(|_| over(0.)));
+        scene.effects.extend((0..2 * MOST_FLYING).map(|_| over(5.)));
+        scene.effects.push(Effect { flight: None, ..over(5.) });
+        scene.effects.push(over(7.));
+        assert_eq!([0.5, 5.5, 7.5, 9.].map(|t| scene.effects_at(t).count()), [MOST_FLYING, MOST_FLYING + 1, 1, 0]);
     }
 
     #[test]

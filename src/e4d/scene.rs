@@ -1130,7 +1130,7 @@ impl Stage {
 
     fn effects(&mut self, now: &Moment, out: &mut Picture) {
         let mut left = MOST;
-        for e in &now.scene.effects {
+        for e in now.scene.effects_at(now.t) {
             let Some(p) = e.at(now.scene, now.centre.plane, now.t, |npc| self.size(npc), |x, y| now.height(x, y)) else { continue };
             if !now.shows(p.x, p.y) || left == 0 {
                 continue;
