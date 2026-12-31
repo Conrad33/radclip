@@ -468,7 +468,8 @@ impl Cache {
         self.group(archive, group).then(|g| g.file(file).map_or(Got::Never, |data| Got::from(f(data))))
     }
 
-    /// How much has arrived so far: something asked for earlier may be here once this changes.
+    /// How many lots have arrived so far: something asked for earlier may be here once this changes. Each thing in a
+    /// lot is here as soon as it's unpacked, before the lot is counted.
     pub fn arrived(&self) -> u64 {
         self.shared.lock().arrived
     }
@@ -648,6 +649,8 @@ pub mod tests {
         drop(go);
         cache.wait = later();
         assert!(cache.group(7, 1).here().is_some());
+        // it's here a little before all that was fetched with it is counted
+        assert!(cache.more(0, later()));
         assert_eq!(cache.arrived(), 1);
     }
 
