@@ -3,7 +3,7 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// How many threads work together at most.
-const MOST: usize = 8;
+const MOST: usize = 16;
 
 /// Does `f` for each of `all`, on `hands` threads at most, and gives what came of each, in their order. The
 /// first ones are started on first.

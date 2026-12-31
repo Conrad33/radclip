@@ -78,9 +78,11 @@ impl Needs {
     pub fn first(rec: Arc<Recording>) -> Self {
         let mut n = Self { rec: rec.clone(), map: rec.screen.has_map(), known: HashSet::new(), left: vec![], at: 0, began: 0 };
         if let Some(s) = rec.scenes.first() {
-            let there = s.objects.iter().filter_map(|all| all.first()).filter(|o| o.present);
-            n.extend(there.map(|o| Need::Files(o.id, o.kind, o.animation)));
+            let mut there: Vec<_> = s.objects.iter().filter_map(|all| all.first()).filter(|o| o.present).collect();
+            // the last are looked at first: floors above the player's aren't always drawn
+            there.sort_by_key(|o| std::cmp::Reverse(o.plane));
             n.passing(s);
+            n.extend(there.into_iter().map(|o| Need::Files(o.id, o.kind, o.animation)));
         }
         n.screen();
         n.left.retain(|n| !matches!(n, Need::Rules(_)));
