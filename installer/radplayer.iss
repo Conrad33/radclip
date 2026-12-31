@@ -104,10 +104,11 @@ Root: HKCU; Subkey: "Software\RadPlayer"; Flags: uninsdeletekeyifempty
 Root: HKCU; Subkey: "Software\RadPlayer\Capabilities"; ValueType: string; ValueName: "ApplicationName"; ValueData: "{#APP}"; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\RadPlayer\Capabilities"; ValueType: string; ValueName: "ApplicationDescription"; ValueData: "Video and audio player"
 Root: HKCU; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueName: "{#APP}"; ValueData: "Software\RadPlayer\Capabilities"; Flags: uninsdeletevalue
-; thumbnails of recordings in Explorer
-Root: HKCU; Subkey: "Software\Classes\CLSID\{#THUMBS_ID}"; ValueType: string; ValueData: "RadPlayer thumbnails"; Flags: uninsdeletekey
-Root: HKCU; Subkey: "Software\Classes\CLSID\{#THUMBS_ID}\InprocServer32"; ValueType: string; ValueData: "{app}\{#THUMBS}"
-Root: HKCU; Subkey: "Software\Classes\CLSID\{#THUMBS_ID}\InprocServer32"; ValueType: string; ValueName: "ThreadingModel"; ValueData: "Apartment"
+; thumbnails of recordings in Explorer. CLSID is one of the keys 32-bit programs, like this installer, have their own
+; copy of: HKCU64 is the one Explorer reads
+Root: HKCU64; Subkey: "Software\Classes\CLSID\{#THUMBS_ID}"; ValueType: string; ValueData: "RadPlayer thumbnails"; Flags: uninsdeletekey
+Root: HKCU64; Subkey: "Software\Classes\CLSID\{#THUMBS_ID}\InprocServer32"; ValueType: string; ValueData: "{app}\{#THUMBS}"
+Root: HKCU64; Subkey: "Software\Classes\CLSID\{#THUMBS_ID}\InprocServer32"; ValueType: string; ValueName: "ThreadingModel"; ValueData: "Apartment"
 Root: HKCU; Subkey: "Software\Classes\.e4d\ShellEx"; Flags: uninsdeletekeyifempty
 Root: HKCU; Subkey: "Software\Classes\.e4d\ShellEx\{#THUMBNAILS}"; ValueType: string; ValueData: "{#THUMBS_ID}"; Flags: uninsdeletekey
 ; each video and audio type (src/folder.rs): RadPlayer in its "Open with" list, and in Default apps
