@@ -1131,15 +1131,14 @@ impl Stage {
     fn effects(&mut self, now: &Moment, out: &mut Picture) {
         let mut left = MOST;
         for e in &now.scene.effects {
-            let Some(p) = e.at(now.scene, now.centre.plane, now.t, |npc| self.size(npc)) else { continue };
+            let Some(p) = e.at(now.scene, now.centre.plane, now.t, |npc| self.size(npc), |x, y| now.height(x, y)) else { continue };
             if !now.shows(p.x, p.y) || left == 0 {
                 continue;
             }
             left -= 1;
-            let from = if e.flight.is_some() { now.height(p.x, p.y) } else { 0. };
             match self.spell(e.id, e.frame, now.t - e.start + e.ran, true) {
                 Got::Here((mesh, turned)) => {
-                    out.pass(Got::Here(mesh), [p.x * TILE, p.y * TILE, from + p.height], p.yaw + turned, p.pitch);
+                    out.pass(Got::Here(mesh), [p.x * TILE, p.y * TILE, p.height], p.yaw + turned, p.pitch);
                 }
                 Got::Later => out.partial = true,
                 Got::Never => {}
