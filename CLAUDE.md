@@ -31,6 +31,7 @@ Each module starts with a `//!` comment saying what it does.
 | `timing.rs` | startup times (`%LOCALAPPDATA%\RadPlayer\startup.txt`; Build checks it) |
 | `logic/` | rules with no window or files; unit tested |
 | `clip.rs`, `encoders.rs`, `thumbs.rs` | ffmpeg.exe work |
+| `explorer.rs`, `thumbs/` | thumbnails of recordings in Explorer: RadPlayer without a window, and the DLL Windows asks (below) |
 | `subs.rs` | subtitle files beside the video; the ones inside come from `engine.rs`, read by `logic/subs.rs` |
 | `e4d/` | recordings from RuneLite's 3D Recorder: reading them, the game's files they need, drawing them, frames for clips (below) |
 | `probe.rs`, `frames.rs` | file details and frame times, read with FFmpeg's libraries |
@@ -73,7 +74,8 @@ decoded ones.
   corners. That is most of the memory a recording takes.
 - The game's files come through `cache.rs`, on its own thread, from archive.openrs2.org (`online.rs`), with
   Windows' own HTTP client (`web.rs`: one session while a recording is open, HTTPS only, nothing about the user),
-  without asking, but only while a recording is open: never at startup or for other videos. RuneLite's own
+  without asking, but only while a recording is open or for Explorer's thumbnails of recordings, once one was opened:
+  never at startup or for other videos. RuneLite's own
   copy is never read. `choose` picks the archive's copy for the recording's build and time, and `look_again`
   says when to ask for a newer list. Downloads are checked against the checksums in the game's own tables,
   and kept in `%LOCALAPPDATA%\RadPlayer\game`.
@@ -120,8 +122,14 @@ decoded ones.
   recordings and never use this PC's files or the network. To try real ones, set `RADCLIP_E4D` to
   recordings (`;` between them) and run `cargo test -- --ignored e4d::`; those download from the
   archive.
+- Explorer's thumbnails: Windows loads `radplayer_thumbs.dll` in a process of its own and waits for it, one file at a
+  time, and other files' thumbnails wait too. So the DLL draws nothing: it gives the picture made before
+  (`%LOCALAPPDATA%\RadPlayer\thumbs\explorer`), or says there's none and starts `RadPlayer.exe --thumbnail`, which makes it
+  and tells Explorer to ask again. Windows doesn't give the DLL the file's path, only its contents, name, size and time:
+  `explorer.rs` finds the path in Explorer's open folders. Nothing is done before a recording was first opened in RadPlayer
+  (there's no `game` folder), and one that failed is left alone for 10 minutes.
 - Files for other recordings (`App::run_ahead`, `e4d::fetch`) are only downloaded while a recording is open,
-  and once the open one has what it needs.
+  and once the open one has what it needs; a thumbnail's are too, by `explorer.rs`.
 
 ## Rules
 

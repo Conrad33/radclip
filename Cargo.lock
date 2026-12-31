@@ -1212,6 +1212,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "radplayer-thumbs"
+version = "0.0.0"
+dependencies = [
+ "windows",
+ "windows-core",
+]
+
+[[package]]
 name = "rand"
 version = "0.10.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"

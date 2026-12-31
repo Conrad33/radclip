@@ -62,10 +62,12 @@ jobs:
         run: |
           if ($env:GITHUB_EVENT_NAME -eq 'pull_request') {
             cargo build --profile pr --locked
+            cargo build --profile pr --locked --package radplayer-thumbs
             New-Item -ItemType Directory -Force target/release | Out-Null
-            Copy-Item target/pr/radplayer.exe target/release/
+            Copy-Item target/pr/radplayer.exe, target/pr/radplayer_thumbs.dll target/release/
           } else {
             cargo build --release --locked
+            cargo build --release --locked --package radplayer-thumbs
           }
       # crash reports from this build show function names: Sentry gets radplayer.pdb (and the exe it
       # belongs to), with the source files it points at
@@ -83,7 +85,9 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: app
-          path: target/release/radplayer.exe
+          path: |
+            target/release/radplayer.exe
+            target/release/radplayer_thumbs.dll
           retention-days: ${{ github.event_name == 'pull_request' && 7 || 30 }}
       # for the install job, which would take a minute to build it without this job's cache
       - run: cargo build --locked --package xtask
@@ -337,6 +341,7 @@ jobs:
           if [ -n "$PR" ]; then label=(/DSUFFIX="-pr$PR-build$GITHUB_RUN_NUMBER" /DLABEL="PR #$PR, build $GITHUB_RUN_NUMBER" /DFAST)
           elif [ "$GITHUB_REF_TYPE" != tag ]; then label=(/DSUFFIX="-main-build$GITHUB_RUN_NUMBER" /DLABEL="main, build $GITHUB_RUN_NUMBER"); fi
           cp artifacts/app/radplayer.exe installer/RadPlayer.exe
+          cp artifacts/app/radplayer_thumbs.dll installer/
           cp artifacts/av/radclip-av.dll artifacts/av/ffmpeg.exe installer/
           cp LICENSE installer/LICENSE.txt
           cp THIRD-PARTY-NOTICES.txt COPYING.GPLv3.txt installer/
