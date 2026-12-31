@@ -432,18 +432,15 @@ impl Assets {
         Got::Here(Some(m))
     }
 
+    /// Asks for the files a piece of scenery is made from.
+    pub fn ask(&self, d: &ObjectDef, kind: i32) {
+        for id in models(d, kind).into_iter().filter(|_| !d.varies) {
+            let _ = self.cache.group(MODELS, id);
+        }
+    }
+
     fn build_object(&self, d: &ObjectDef, kind: i32, orientation: i32, thick: i32) -> Got<Thing> {
-        // things on the ground turned an eighth, and decorations on walls, share models with others
-        let shape = match kind {
-            11 => 10,
-            5..=8 => 4,
-            k => k,
-        };
-        let ids: Vec<u32> = if d.kinds.is_empty() {
-            d.models.iter().copied().filter(|_| shape == 10).collect()
-        } else {
-            d.models.iter().zip(&d.kinds).filter(|(_, k)| **k == shape).map(|(m, _)| *m).collect()
-        };
+        let ids = models(d, kind);
         if d.varies || ids.is_empty() {
             return Got::Never;
         }
@@ -456,7 +453,7 @@ impl Assets {
             7 => &[((o + 2) & 3) + 4],
             _ => &[o],
         };
-        let mut parts: Vec<Model> = parts.iter().map(|o| part_of(&whole, d, shape, *o)).collect();
+        let mut parts: Vec<Model> = parts.iter().map(|o| part_of(&whole, d, shape(kind), *o)).collect();
         parts[0].shift(on_wall(kind, o, thick));
         let m = if parts.len() == 1 { parts.remove(0) } else { Model::merge(&parts) };
         let lit = m.light(64 + d.ambient, 768 + d.contrast, [-50, -10, -50]);
@@ -617,6 +614,25 @@ pub fn eighth([x, y, z]: [i32; 3]) -> [i32; 3] {
 }
 
 /// A piece of scenery's model as it's put in its place.
+/// Things on the ground turned an eighth, and decorations on walls, share models with others.
+fn shape(kind: i32) -> i32 {
+    match kind {
+        11 => 10,
+        5..=8 => 4,
+        k => k,
+    }
+}
+
+/// The models a piece of scenery of a kind is put together from.
+fn models(d: &ObjectDef, kind: i32) -> Vec<u32> {
+    let shape = shape(kind);
+    if d.kinds.is_empty() {
+        d.models.iter().copied().filter(|_| shape == 10).collect()
+    } else {
+        d.models.iter().zip(&d.kinds).filter(|(_, k)| **k == shape).map(|(m, _)| *m).collect()
+    }
+}
+
 fn part_of(whole: &Model, d: &ObjectDef, shape: i32, orientation: i32) -> Model {
     let mut m = whole.clone();
     if d.mirrored != (orientation > 3) {

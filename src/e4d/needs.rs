@@ -23,6 +23,8 @@ enum Need {
     Player(Look, i32),
     /// a piece of scenery, and an animation of its own or -1
     Object(Key, i32, i32),
+    /// only the files of a piece of scenery: what it is, its kind, and an animation of its own or -1
+    Files(i32, i32, i32),
     Moves(i32),
     Texture(i32),
     Sprite(i32),
@@ -71,13 +73,17 @@ impl Needs {
         n
     }
 
-    /// Only what people, what passes and the interface need: a scene asks for all of its scenery together by itself.
-    pub fn without_scenery(rec: Arc<Recording>) -> Self {
+    /// What the first picture needs of the recording's first moments. The files of all its scenery are only asked
+    /// for, as a scene makes that itself, and how the interface's windows are placed isn't always needed.
+    pub fn first(rec: Arc<Recording>) -> Self {
         let mut n = Self { rec: rec.clone(), map: rec.screen.has_map(), known: HashSet::new(), left: vec![], at: 0, began: 0 };
-        for s in &rec.scenes {
+        for s in rec.scenes.first() {
+            let there = s.objects.iter().filter_map(|all| all.first()).filter(|o| o.present);
+            n.extend(there.map(|o| Need::Files(o.id, o.kind, o.animation)));
             n.passing(s);
         }
         n.screen();
+        n.left.retain(|n| !matches!(n, Need::Rules(_)));
         n
     }
 
@@ -226,6 +232,12 @@ impl Needs {
                     let sign = here!(assets.sign(def.sign));
                     self.extend(sign.map(Need::Sprite));
                 }
+            }
+            Need::Files(id, kind, animation) => {
+                let def = here!(assets.object(*id));
+                assets.ask(&def, *kind);
+                let animation = if *animation >= 0 { *animation } else { def.animation };
+                self.extend((animation >= 0).then_some(Need::Moves(animation)));
             }
             Need::Moves(id) => {
                 let s = here!(assets.sequence(*id));

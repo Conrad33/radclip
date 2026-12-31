@@ -46,7 +46,7 @@ pub fn open(path: &Path, file: File, supply: &Shared, go_on: impl FnMut() -> boo
         let (stage, needs) = first.expect("it starts once the first row is read");
         let mut stage = stage.go_on(rec.clone());
         // one that's shorter than that was all read before it was looked at
-        let needs = needs.unwrap_or_else(|| Needs::without_scenery(rec));
+        let needs = needs.unwrap_or_else(|| Needs::first(rec));
         let end = Instant::now() + REST;
         find(&mut stage, needs, || Instant::now() < end);
         Ok(stage)
@@ -58,7 +58,7 @@ pub fn open(path: &Path, file: File, supply: &Shared, go_on: impl FnMut() -> boo
 fn start(path: &Path, assets: Assets, read: &AtomicBool) -> (Stage, Option<Needs>) {
     let go_on = || !read.load(Relaxed);
     let rec = File::open(path).ok().and_then(|f| read::opening(f, START, go_on).ok()).map(Arc::new);
-    let needs = rec.clone().map(Needs::without_scenery);
+    let needs = rec.clone().map(Needs::first);
     let mut stage = Stage::new(rec.unwrap_or_default(), assets);
     let needs = needs.map(|needs| find(&mut stage, needs, go_on));
     (stage, needs)
@@ -67,11 +67,15 @@ fn start(path: &Path, assets: Assets, read: &AtomicBool) -> (Stage, Option<Needs
 /// Finds and makes what's in the first picture, while `go_on` says to. Much of it is only known from other files: one
 /// thing leads to the next, and drawing a picture each time would take much longer.
 fn find(stage: &mut Stage, mut needs: Needs, go_on: impl Fn() -> bool) -> Needs {
-    let (mut lacks, mut going) = (true, Going::More);
+    let (mut lacks, mut going, mut made) = (true, Going::More, None);
     while go_on() && (lacks || going != Going::Done) {
         let arrived = stage.assets.cache.arrived();
         (stage.assets.cache.wait, stage.assets.cache.ahead) = (Instant::now(), false);
-        if lacks {
+        if going != Going::Done {
+            going = needs.get(&mut stage.assets, Instant::now() + LONG);
+        }
+        // there's no more to make of it until more is here
+        if lacks && made.replace(arrived) != Some(arrived) {
             let mut picture = stage.at(0.);
             if !picture.partial {
                 // the interface is laid out last
@@ -82,11 +86,8 @@ fn find(stage: &mut Stage, mut needs: Needs, go_on: impl Fn() -> bool) -> Needs 
                 lacks |= matches!(stage.assets.texture(t as i32 - 1), Got::Later);
             }
         }
-        if going != Going::Done {
-            going = needs.get(&mut stage.assets, Instant::now() + LONG);
-        }
-        let waits = lacks || going == Going::Waits;
-        while waits && going != Going::More && go_on() && !stage.assets.cache.more(arrived, Instant::now() + LOOK) {}
+        let waits = going == Going::Waits || lacks && going == Going::Done;
+        while waits && go_on() && !stage.assets.cache.more(arrived, Instant::now() + LOOK) {}
     }
     needs
 }
