@@ -69,7 +69,9 @@ impl Model {
         check(end >= 18, "a short model")?;
         let format = if data[end - 2] == 255 { data[end - 1] } else { 0 };
         let p = match format {
-            253..=255 if end >= 26 => Self::parts(data, format)?,
+            253 if end >= 26 => Self::parts(data, format)?,
+            // the game has some of these with nothing in them, among the parts of others
+            254 | 255 if end >= 23 => Self::parts(data, format)?,
             _ => Self::old_parts(data)?,
         };
         Self::build(data, &p, matches!(format, 253 | 255))

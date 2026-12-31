@@ -280,8 +280,21 @@ impl Player {
         self.needs = None;
         if !self.supply().failed {
             self.ready.note();
+            self.tell();
         }
         true
+    }
+
+    /// Writes down what the recording needs that isn't in the game's files or can't be read, for whoever
+    /// works on this: it's drawn without, and nothing else says so.
+    fn tell(&self) {
+        let unread = self.stage.assets.unread();
+        if unread.is_empty() || cfg!(test) {
+            return;
+        }
+        let line =
+            format!("{}, build {} of the game: {}", crate::about::BuildInfo::current().label(), self.stage.rec.revision, unread.join(", "));
+        std::thread::spawn(move || add(&crate::settings::dir().join("not-read.txt"), &line));
     }
 
     /// Draws the picture at a time, waiting up to `wait` for things that aren't here yet. None if some still aren't: a
@@ -387,6 +400,17 @@ pub struct Shot {
     pub show: Show,
 }
 
+/// Puts a line at the top of a log, unless it's there already, and keeps the last 50.
+fn add(path: &Path, line: &str) {
+    let old = std::fs::read_to_string(path).unwrap_or_default();
+    if old.lines().any(|l| l == line) {
+        return;
+    }
+    let _ = path.parent().map(std::fs::create_dir_all);
+    let all: Vec<&str> = std::iter::once(line).chain(old.lines()).take(50).collect();
+    let _ = std::fs::write(path, all.join("\n") + "\n");
+}
+
 /// Gets everything a recording needs onto this computer, for when it's opened, until `go_on` says to stop.
 /// It works half the time, so what's playing isn't slowed down, and not at all if it's known to be there.
 pub fn fetch(path: &str, go_on: &dyn Fn() -> bool) -> Result<(), String> {
@@ -433,6 +457,7 @@ pub fn fetch(path: &str, go_on: &dyn Fn() -> bool) -> Result<(), String> {
                 return Err("Download failed".into());
             }
             p.ready.note();
+            p.tell();
             return Ok(());
         }
         std::thread::sleep(Duration::from_millis(50));
@@ -561,6 +586,20 @@ mod tests {
     use super::*;
     use crate::clip::{ClipOpts, ClipState, Format};
     use crate::engine::Engine;
+
+    #[test]
+    fn whats_not_read_is_logged_once() {
+        let folder = std::env::temp_dir().join(format!("radplayer-play-log-{}", std::process::id()));
+        let file = folder.join("not-read.txt");
+        for line in ["model 1", "model 2", "model 1"] {
+            add(&file, line);
+        }
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "model 2\nmodel 1\n");
+        (0..60).for_each(|i| add(&file, &format!("sound {i}")));
+        let all = std::fs::read_to_string(&file).unwrap();
+        assert!(all.starts_with("sound 59\n") && all.lines().count() == 50);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
 
     /// The game's files, one at a time, each when it's let through.
     struct Slow(super::super::cache::tests::Fake, std::sync::mpsc::Receiver<()>);

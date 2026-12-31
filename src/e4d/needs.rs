@@ -3,7 +3,7 @@
 //! `Stage::look_ahead`.
 
 use super::assets::{Assets, Key};
-use super::cache::{CONFIG, FRAMES, Got, SOUNDS, here};
+use super::cache::{CONFIG, CURVES, FRAMES, Got, SOUNDS, here};
 use super::defs::{FLOOR, THICK};
 use super::recording::{Actor, Hit, Look, Object, Recording, Sample, Scene, last_by};
 use super::scene::{COMPASS, DOTS, LOADED, SCENES, holding, loaded};
@@ -216,8 +216,9 @@ impl Needs {
             Need::Moves(id) => {
                 let s = here!(assets.sequence(*id));
                 // all of its frames at once
-                let groups: HashSet<u32> = s.curves.iter().chain(&s.frames).map(|f| f >> 16).collect();
-                let later = groups.into_iter().filter(|g| matches!(assets.cache.group(FRAMES, *g), Got::Later)).count();
+                let (curves, frames) = (s.curves.iter().map(|f| (CURVES, f >> 16)), s.frames.iter().map(|f| (FRAMES, f >> 16)));
+                let groups: HashSet<(u8, u32)> = curves.chain(frames).collect();
+                let later = groups.into_iter().filter(|(a, g)| matches!(assets.cache.group(*a, *g), Got::Later)).count();
                 if later > 0 {
                     return Got::Later;
                 }
@@ -270,18 +271,18 @@ mod tests {
     type Keys = HashSet<(u8, u32)>;
 
     /// What a recording is found to need.
-    fn needed(rec: &Arc<Recording>, source: impl Groups + 'static) -> Keys {
+    fn needed(rec: &Arc<Recording>, source: impl Groups + 'static) -> (Keys, Vec<String>) {
         let mut assets = Assets::new(Cache::new(source));
         let mut needs = Needs::new(rec.clone(), Mixer::new(rec).all());
         while needs.get(&mut assets, Instant::now() + Duration::from_millis(50)) != Going::Done {
             assets.cache.wait = Instant::now();
             std::thread::sleep(Duration::from_millis(1));
         }
-        assets.cache.asked()
+        (assets.cache.asked(), assets.unread())
     }
 
     /// What drawing all of its frames asks for, without the world past it.
-    fn drawn(rec: &Arc<Recording>, source: impl Groups + 'static, fps: f64) -> Keys {
+    fn drawn(rec: &Arc<Recording>, source: impl Groups + 'static, fps: f64) -> (Keys, Vec<String>) {
         let mut stage = Stage::new(rec.clone(), Assets::new(Cache::new(source)));
         (stage.past, stage.bare) = (0, true);
         let mixer = Mixer::new(rec);
@@ -303,7 +304,7 @@ mod tests {
             stage.size = if i % 2 == 0 { (1280, 720) } else { (700, 900) };
         }
         mixer.mix(&mut stage.assets, 0, (rec.duration * f64::from(crate::audio::RATE)) as usize);
-        stage.assets.cache.asked()
+        (stage.assets.cache.asked(), stage.assets.unread())
     }
 
     /// The last of it can come when only a part has been gone through.
@@ -337,7 +338,9 @@ mod tests {
         // a frame of its own for each animation, and the last puts item 2 in a hand
         let animation = |g: u8| vec![1, 0, 1, 0, 4, 0, 0, 0, g, 0];
         let holds = vec![1, 0, 1, 0, 4, 0, 0, 0, 5, 6, 2, 2, 0];
-        let animations = [animation(0), animation(1), animation(2), animation(3), animation(4), holds];
+        // and one is made of curves
+        let curves = vec![13, 0, 7, 0, 0, 15, 0, 0, 0, 9, 0];
+        let animations = [animation(0), animation(1), animation(2), curves, animation(4), holds];
         let animations: Vec<&[u8]> = animations.iter().map(|a| &a[..]).collect();
         fake.add(
             CONFIG,
@@ -351,8 +354,9 @@ mod tests {
             ],
         );
         let frame: &[&[u8]] = &[&[0, 0, 0]];
-        fake.add(FRAMES, &[0, 1, 2, 3, 4, 5].map(|g| (g, frame)));
-        fake.add(BASES, &[(0, &[&[0]])]);
+        fake.add(FRAMES, &[0, 1, 2, 4, 5].map(|g| (g, frame)));
+        fake.add(CURVES, &[(7, &[&[1, 0, 9, 0, 0, 0, 9, 0, 0, 0]])]);
+        fake.add(BASES, &[(0, &[&[0]]), (9, &[&[0]])]);
         let picture = sprite(3, 4, 4, [9; 3]);
         let one: &[&[u8]] = &[&picture];
         fake.add(SPRITES, &[20, 21, 440].map(|g| (g, one)));
@@ -399,12 +403,14 @@ mod tests {
             row("osrs.sound", 1.8, json!({"sound": 3})),
         ];
         let rec = Arc::new(read::recording(&read::tests::file(2, &rows)[..], || true).unwrap());
-        let (needed, drawn) = (needed(&rec, fake.clone()), drawn(&rec, fake, 60.));
+        let ((needed, _), (drawn, _)) = (needed(&rec, fake.clone()), drawn(&rec, fake, 60.));
         let missed: Vec<_> = drawn.difference(&needed).collect();
         assert!(missed.is_empty(), "{missed:?}");
         for (archive, all) in [
             (MODELS, &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13][..]),
-            (FRAMES, &[0, 1, 2, 3, 4, 5]),
+            (FRAMES, &[0, 1, 2, 4, 5]),
+            (CURVES, &[7]),
+            (BASES, &[0, 9]),
             (SPRITES, &[20, 21, 440]),
             (SOUNDS, &[3]),
         ] {
@@ -416,19 +422,19 @@ mod tests {
     #[test]
     #[ignore = "needs recordings, and downloads from the archive"]
     fn real_recordings_ask_for_nothing_more() {
-        let mut missed_any = false;
+        let mut wrong = false;
         for (i, path) in std::env::var("RADCLIP_E4D").unwrap().split(';').enumerate() {
             let rec = Arc::new(read::recording(std::fs::File::open(path).unwrap(), || true).unwrap());
             let start = Instant::now();
             let made = Needs::new(rec.clone(), Mixer::new(&rec).all()).left.len();
             println!("{i}: {:.1} s, {made} needs at first, worked out in {:?}", rec.duration, start.elapsed());
             let source = || real(rec.revision, rec.made);
-            let needed = needed(&rec, source());
+            let (needed, unread) = needed(&rec, source());
             println!("  {} groups, here after {:?}", needed.len(), start.elapsed());
             let again = Instant::now();
             self::needed(&rec, source());
             println!("  from the disk in {:?}", again.elapsed());
-            let drawn = drawn(&rec, source(), 60.);
+            let (drawn, undrawn) = drawn(&rec, source(), 60.);
             let kinds = |of: &Keys, not: &Keys| {
                 let mut all: Vec<_> = of.difference(not).copied().collect();
                 all.sort_unstable();
@@ -437,8 +443,9 @@ mod tests {
             let (missed, extra) = (kinds(&drawn, &needed), kinds(&needed, &drawn));
             println!("  drawn {}, missed {missed:?}", drawn.len());
             println!("  {} not drawn: {extra:?}", extra.len());
-            missed_any |= !missed.is_empty();
+            println!("  not read: {unread:?}, and while drawing: {undrawn:?}");
+            wrong |= !missed.is_empty() || !unread.is_empty() || !undrawn.is_empty();
         }
-        assert!(!missed_any);
+        assert!(!wrong);
     }
 }
