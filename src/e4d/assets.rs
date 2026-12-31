@@ -12,6 +12,7 @@ use super::model::{Lit, Model};
 use super::recording::{Look, Object};
 use super::{synth, vorbis};
 use crate::audio::RATE;
+use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
 use std::hash::Hash;
 use std::sync::Arc;
@@ -151,6 +152,8 @@ pub struct Assets {
     /// sound effects, ready to be mixed
     sounds: Kept<i32, Vec<f32>>,
     setups: HashMap<Vec<u8>, Arc<vorbis::Setup>>,
+    /// what was needed and isn't there or can't be read, for whoever works on this
+    unread: RefCell<BTreeSet<(&'static str, i32)>>,
 }
 
 macro_rules! definition {
@@ -160,6 +163,7 @@ macro_rules! definition {
                 return d;
             }
             let got = u32::try_from(id).map_or(Got::Never, |file| self.cache.file(CONFIG, $group, file, $read));
+            self.note(stringify!($name), id, &got);
             self.$kept.keep(id, got)
         }
     };
@@ -191,6 +195,7 @@ impl Assets {
             library: Library::default(),
             sounds: Kept::default(),
             setups: HashMap::new(),
+            unread: RefCell::default(),
         }
     }
 
@@ -208,7 +213,21 @@ impl Assets {
     definition!(under, unders, defs::UNDER, defs::under, i32);
 
     pub fn moves(&mut self, id: i32, s: &Sequence) -> Got<Moves> {
-        self.library.moves(&self.cache, id as u32, s)
+        let got = self.library.moves(&self.cache, id as u32, s);
+        self.note("animation", id, &got);
+        got
+    }
+
+    /// Everything that's drawn without is left out quietly, so it's kept here that it was.
+    fn note<T>(&self, what: &'static str, id: i32, got: &Got<T>) {
+        if id >= 0 && matches!(got, Got::Never) {
+            self.unread.borrow_mut().insert((what, id));
+        }
+    }
+
+    /// What was needed and isn't there or can't be read, each with its number.
+    pub fn unread(&self) -> Vec<String> {
+        self.unread.borrow().iter().map(|(what, id)| format!("{what} {id}")).collect()
     }
 
     pub fn thing(&mut self, key: &Key) -> Got<Arc<Thing>> {
@@ -232,10 +251,10 @@ impl Assets {
         let ids: Vec<u32> = ids.into_iter().collect();
         let all: Vec<_> = ids.iter().map(|id| self.cache.group(MODELS, *id)).collect();
         let mut parts = vec![];
-        for g in all {
-            let g = here!(g);
-            let first = g.numbers().min().and_then(|n| g.file(n));
-            parts.push(here!(Got::from(first.ok_or(Bad("no model")).and_then(Model::read))));
+        for (id, g) in ids.iter().zip(all) {
+            let model = g.then(|g| Got::from(g.numbers().min().and_then(|n| g.file(n)).ok_or(Bad("no model")).and_then(Model::read)));
+            self.note("model", *id as i32, &model);
+            parts.push(here!(model));
         }
         match parts.len() {
             0 => Got::Never,
@@ -429,6 +448,7 @@ impl Assets {
             let first = g.numbers().min().and_then(|n| g.file(n));
             Got::from(first.ok_or(Bad("no picture")).and_then(picture).map(|pixels| Texture { pixels, flow }))
         });
+        self.note("texture", id, &got);
         self.textures.keep(id, got)
     }
 
@@ -470,6 +490,7 @@ impl Assets {
             let first = g.numbers().min().and_then(|n| g.file(n));
             Got::from(first.ok_or(Bad("no picture")).and_then(flat::sprites))
         });
+        self.note("sprite", id, &got);
         self.sprites.keep(id, got)
     }
 
@@ -504,6 +525,7 @@ impl Assets {
                 _ => Err(Bad("no sound")),
             })
         });
+        self.note("sound", id, &got);
         self.sounds.keep(id, got)
     }
 

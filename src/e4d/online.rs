@@ -26,7 +26,7 @@ const REST: Duration = Duration::from_secs(20);
 /// The archive's list of copies of the game's data, as kept on disk.
 const LIST: &str = "copies.json";
 /// What nearly every recording needs, asked for together with the list of tables: other tables, and definitions.
-const FIRST: [(u8, u32); 20] = [
+const FIRST: [(u8, u32); 21] = [
     (INDEX, CONFIG as u32),
     (INDEX, FRAMES as u32),
     (INDEX, BASES as u32),
@@ -37,6 +37,7 @@ const FIRST: [(u8, u32); 20] = [
     (INDEX, INTERFACES as u32),
     (INDEX, FONTS as u32),
     (INDEX, SOUNDS as u32),
+    (INDEX, CURVES as u32),
     (CONFIG, defs::OBJECT),
     (CONFIG, defs::NPC),
     (CONFIG, defs::ITEM),
@@ -134,21 +135,24 @@ fn place(many: usize) -> (PathBuf, Download) {
 /// and a better copy of the game's data can have come.
 const READY: Duration = Duration::from_hours(7 * 24);
 
+/// Counts up when recordings are found to need more than before: those noted as having it all are gone through again.
+const FINDS: u32 = 1;
+
 /// Notes that everything a recording needs is here, so that isn't gone through each time the app starts.
 /// Only a number made from its name, size and time is kept.
 pub struct Ready(pub(super) Option<PathBuf>);
 
 impl Ready {
     pub fn new(path: &str) -> Self {
-        Self::within(&place(1).0, path)
+        Self::within(&place(1).0, path, FINDS)
     }
 
-    fn within(folder: &Path, path: &str) -> Self {
+    fn within(folder: &Path, path: &str, finds: u32) -> Self {
         let of = std::fs::metadata(path).ok().and_then(|m| Some((m.len(), m.modified().ok()?)));
         let name = of.map(|of| {
             let mut h = std::hash::DefaultHasher::new();
             // another version can need more
-            (path, of, env!("CARGO_PKG_VERSION")).hash(&mut h);
+            (path, of, env!("CARGO_PKG_VERSION"), finds).hash(&mut h);
             format!("{:016x}", h.finish())
         });
         Self(name.map(|n| folder.join("ready").join(n)))
@@ -177,10 +181,16 @@ impl Groups for Files {
             // it can be about another recording by now
             return out;
         }
-        s.failed |= out.iter().any(Res::is_err);
+        // what this build of the game never had isn't missing
+        let none = |w: &Want| w.archive == INDEX && self.online.lacks(w.group as u8);
+        s.failed |= wants.iter().zip(&out).any(|(w, o)| o.is_err() && !none(w));
         s.found |= out.iter().any(Res::is_ok);
         drop(s);
         out
+    }
+
+    fn lacks(&self, archive: u8) -> bool {
+        self.online.lacks(archive)
     }
 
     fn traffic(&self) -> Arc<Traffic> {
@@ -353,8 +363,7 @@ impl Online {
 
 impl Groups for Online {
     fn fetch(&mut self, wants: &[Want]) -> Vec<Res<Vec<u8>>> {
-        let mut checks = vec![];
-        let mut all = vec![];
+        let (mut checks, mut all, mut known) = (vec![], vec![], vec![]);
         for w in wants {
             let check = match w.check {
                 Some(c) => Some(c),
@@ -368,8 +377,12 @@ impl Groups for Online {
                     let (version, crc) = (c.version as i32, c.crc as i32);
                     format!("/caches/runescape/archives/{a}/groups/{g}/versions/{version}/checksums/{crc}.dat")
                 }
-                (None, _) => return wants.iter().map(|_| Err(Bad("couldn't be downloaded"))).collect(),
+                (None, _) => {
+                    known.push(false);
+                    continue;
+                }
             };
+            known.push(true);
             let c = check.unwrap_or(Check { version: 0, crc: 0 });
             let name = format!("{a}-{g}-{:x}-{:08x}.dat", c.version, c.crc);
             if let Some((id, _)) = self.game.as_ref().filter(|_| FIRST.contains(&(a, g)) && !self.folder.join(&name).exists()) {
@@ -379,7 +392,12 @@ impl Groups for Online {
             checks.push(check);
             all.push((url, name));
         }
-        self.get(&all, |i, raw| checked(raw, checks[i]))
+        let mut got = if all.is_empty() { vec![] } else { self.get(&all, |i, raw| checked(raw, checks[i])) }.into_iter();
+        known.into_iter().map(|k| if k { got.next() } else { None }.unwrap_or(Err(Bad("couldn't be downloaded")))).collect()
+    }
+
+    fn lacks(&self, archive: u8) -> bool {
+        self.game.as_ref().is_some_and(|(_, tables)| tables.get(usize::from(archive)).is_none_or(|c| c.crc == 0 && c.version == 0))
     }
 }
 
@@ -746,6 +764,12 @@ pub mod tests {
         std::fs::remove_file(folder.join("77-tables.dat")).unwrap();
         assert!(make().fetch(&[TABLE])[0].is_ok());
         assert!(!asked.lock().unwrap().iter().any(|a| a.ends_with("/255/groups/7.dat")), "there's one already");
+        // this one's list of tables ends before the archive for curves
+        let supply = Shared::default();
+        let mut f = Files { online: make(), supply: supply.clone() };
+        let got = f.fetch(&[Want { archive: INDEX, group: CURVES.into(), check: None }, TABLE]);
+        assert!(got[0].is_err() && got[1].is_ok() && f.lacks(CURVES) && !f.lacks(7));
+        assert!(!supply.lock().unwrap().failed, "that isn't a failed download");
         std::fs::remove_dir_all(folder).unwrap();
     }
 
@@ -864,14 +888,20 @@ pub mod tests {
         let folder = std::env::temp_dir().join(format!("radplayer-online-ready-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
         let file = folder.join("a.e4d").to_string_lossy().into_owned();
-        assert!(!Ready::within(&folder, &file).is(), "there's no such file");
+        assert!(!Ready::within(&folder, &file, FINDS).is(), "there's no such file");
         std::fs::write(&file, "one").unwrap();
-        let ready = Ready::within(&folder, &file);
+        let ready = Ready::within(&folder, &file, FINDS);
         assert!(!ready.is());
         ready.note();
-        assert!(Ready::within(&folder, &file).is());
+        assert!(Ready::within(&folder, &file, FINDS).is());
+        // one from when less was looked for doesn't count, and neither does one from before that was counted
+        assert!(!Ready::within(&folder, &file, FINDS + 1).is());
+        let of = std::fs::metadata(&file).map(|m| (m.len(), m.modified().unwrap())).unwrap();
+        let mut h = std::hash::DefaultHasher::new();
+        (file.as_str(), of, env!("CARGO_PKG_VERSION")).hash(&mut h);
+        assert!(!folder.join("ready").join(format!("{:016x}", h.finish())).exists());
         std::fs::write(&file, "another").unwrap();
-        assert!(!Ready::within(&folder, &file).is());
+        assert!(!Ready::within(&folder, &file, FINDS).is());
         // and until files are removed
         std::fs::write(folder.join("b.dat"), "long").unwrap();
         tidy(&folder, 10);
