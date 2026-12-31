@@ -24,6 +24,11 @@
 #define AUDIO_PROGID "RadPlayer.Audio"
 ; RadClip's, before 1.3.0: Windows' default for a type can still name it
 #define OLD_PROGID "RadClip.Video"
+; the DLL Explorer asks for thumbnails of recordings: its id (thumbs/src/lib.rs), and Windows' for a thumbnail
+; provider. A { in the script's own values is written twice
+#define THUMBS "radplayer_thumbs.dll"
+#define THUMBS_ID "{{7C1F6A52-3D0E-4B7B-9A55-E2C48B16D9F3}"
+#define THUMBNAILS "{{E357FCCD-A995-4576-B01F-234630154E96}"
 
 [Setup]
 ; from when it was called RadClip: the same id, so an update replaces that install, in its folder
@@ -70,6 +75,7 @@ Type: files; Name: "{app}\COPYING.LGPLv2.1.txt"
 Source: "{#EXE}"; DestDir: "{app}"
 ; keeps its old name: replacing it is how the update closes a RadClip that's still running
 Source: "radclip-av.dll"; DestDir: "{app}"
+Source: "{#THUMBS}"; DestDir: "{app}"
 Source: "ffmpeg.exe"; DestDir: "{app}"
 Source: "LICENSE.txt"; DestDir: "{app}"
 Source: "THIRD-PARTY-NOTICES.txt"; DestDir: "{app}"
@@ -98,6 +104,12 @@ Root: HKCU; Subkey: "Software\RadPlayer"; Flags: uninsdeletekeyifempty
 Root: HKCU; Subkey: "Software\RadPlayer\Capabilities"; ValueType: string; ValueName: "ApplicationName"; ValueData: "{#APP}"; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\RadPlayer\Capabilities"; ValueType: string; ValueName: "ApplicationDescription"; ValueData: "Video and audio player"
 Root: HKCU; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueName: "{#APP}"; ValueData: "Software\RadPlayer\Capabilities"; Flags: uninsdeletevalue
+; thumbnails of recordings in Explorer
+Root: HKCU; Subkey: "Software\Classes\CLSID\{#THUMBS_ID}"; ValueType: string; ValueData: "RadPlayer thumbnails"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\CLSID\{#THUMBS_ID}\InprocServer32"; ValueType: string; ValueData: "{app}\{#THUMBS}"
+Root: HKCU; Subkey: "Software\Classes\CLSID\{#THUMBS_ID}\InprocServer32"; ValueType: string; ValueName: "ThreadingModel"; ValueData: "Apartment"
+Root: HKCU; Subkey: "Software\Classes\.e4d\ShellEx"; Flags: uninsdeletekeyifempty
+Root: HKCU; Subkey: "Software\Classes\.e4d\ShellEx\{#THUMBNAILS}"; ValueType: string; ValueData: "{#THUMBS_ID}"; Flags: uninsdeletekey
 ; each video and audio type (src/folder.rs): RadPlayer in its "Open with" list, and in Default apps
 #define Assoc(str Ext, str Prog) \
   'Root: HKCU; Subkey: "Software\Classes\.' + Ext + '\OpenWithProgids"; ValueType: string; ValueName: "' + Prog + '"; ValueData: ""; Flags: uninsdeletevalue' + NewLine + \

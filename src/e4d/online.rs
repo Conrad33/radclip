@@ -18,7 +18,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 const SITE: &str = "archive.openrs2.org";
 /// How much to keep on disk.
-const KEEP: u64 = 256 << 20;
+const KEEP: u64 = 2 << 30;
 /// How many threads look at downloaded files.
 const HANDS: usize = 8;
 /// How long to leave the site alone after it couldn't be reached.
@@ -184,6 +184,8 @@ impl Groups for Files {
         // what this build of the game never had isn't missing
         let none = |w: &Want| w.archive == INDEX && self.online.lacks(w.group as u8);
         s.failed |= wants.iter().zip(&out).any(|(w, o)| o.is_err() && !none(w));
+        // a picture that's kept isn't made from a copy that may be wrong
+        s.failed |= s.quiet && self.online.stale;
         s.found |= out.iter().any(Res::is_ok);
         drop(s);
         out
@@ -210,6 +212,8 @@ pub struct Online {
     failed: (u32, Option<Instant>),
     offline: bool,
     quiet: bool,
+    /// the copy used may not be the best there is: a newer list of them couldn't be downloaded
+    stale: bool,
     /// how much to keep on disk, and whether that was seen to
     keep: u64,
     tidied: bool,
@@ -225,7 +229,21 @@ impl Online {
         let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
         let number = COUNT.fetch_add(1, Ordering::Relaxed);
         let (traffic, failed) = (Arc::default(), (0, None));
-        Self { folder, of, download, traffic, game: None, failed, offline: false, quiet: false, keep: KEEP, tidied: false, number, now }
+        Self {
+            folder,
+            of,
+            download,
+            traffic,
+            game: None,
+            failed,
+            offline: false,
+            quiet: false,
+            stale: false,
+            keep: KEEP,
+            tidied: false,
+            number,
+            now,
+        }
     }
 
     /// Gets files that are on disk already, or downloads them. `good` says whether one is right.
@@ -340,7 +358,9 @@ impl Online {
             return Ok(id);
         }
         // without a newer list, the one from before will do
-        self.list().ok().as_ref().and_then(choice).or(known).map(|c| c.0).ok_or(Bad("no game data for the recording"))
+        let list = self.list();
+        self.stale = list.is_err() && !self.offline;
+        list.ok().as_ref().and_then(choice).or(known).map(|c| c.0).ok_or(Bad("no game data for the recording"))
     }
 
     /// Downloads the list, and keeps what's used of it.
@@ -858,6 +878,25 @@ pub mod tests {
         assert_eq!(*supply.lock().unwrap(), Supply { missing: true, found: true, ..Supply::default() });
         let none = Want { archive: 7, group: 6, check: Some(Check { version: 1, crc: 1 }) };
         assert!(f.fetch(&[none])[0].is_err() && supply.lock().unwrap().failed);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_picture_waits_for_a_newer_list() {
+        let (folder, _, make) = site("stale", pages().0);
+        assert!(make().fetch(&[TABLE])[0].is_ok());
+        // the recording is from after the list was looked at
+        let of = (243, Some(make().now + DAY));
+        let failed = |quiet, offline| {
+            let supply = Arc::new(Mutex::new(Supply { offline, quiet, ..Supply::default() }));
+            let none: Download = Box::new(|_, _| ());
+            let online = Online { offline, quiet, ..Online::new(folder.clone(), of, none) };
+            assert!(Files { online, supply: supply.clone() }.fetch(&[TABLE])[0].is_ok());
+            let s = supply.lock().unwrap();
+            s.failed
+        };
+        assert!(failed(true, false), "it could be of the wrong copy");
+        assert!(!failed(false, false) && !failed(true, true), "it plays, and Up next has a picture");
         std::fs::remove_dir_all(folder).unwrap();
     }
 

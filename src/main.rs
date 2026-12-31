@@ -13,6 +13,7 @@ mod e4d;
 mod encoders;
 mod engine;
 mod exchange;
+mod explorer;
 mod first;
 mod folder;
 mod frames;
@@ -52,6 +53,10 @@ fn main() {
     overlays::block();
     settings::move_from_radclip();
     let args: Vec<String> = std::env::args_os().map(|a| a.to_string_lossy().into_owned()).collect();
+    // for Explorer, without a window
+    if args.get(1).is_some_and(|a| a == "--thumbnail") {
+        return explorer::run(&args[2..]);
+    }
     let mut relaunch = recover::Relaunch::parse(&args);
     let mut path = path_arg(&args).map(|p| std::path::absolute(&p).map_or(p, |a| a.to_string_lossy().into_owned()));
     // started by the installer after an update: pick up where the old version was
