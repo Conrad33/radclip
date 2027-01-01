@@ -279,9 +279,11 @@ impl Engine {
         self.go(t, Cmd::Seek(t));
     }
 
-    /// Shows a recording at a time it's only passing: the sound stays where it was, and no frames are made ready
+    /// Shows a recording at a time it's only passing, while paused: the sound stays where it was, and no frames are made ready
     /// to play from there, which would be as much work again several times over. A seek has to follow.
     pub fn pass(&self, t: f64) {
+        // until the picture is there, this is the time
+        self.sh.audio.pass(t);
         self.go(t, Cmd::Pass(t));
     }
 
