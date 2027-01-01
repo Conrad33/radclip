@@ -80,11 +80,13 @@ pub struct Show {
     pub clicks: bool,
     /// shown where the game shows them
     pub roofs: bool,
+    /// the tile the player is on for the game's server, as RuneLite's Tile Indicators plugin marks it
+    pub tile: bool,
 }
 
 impl Default for Show {
     fn default() -> Self {
-        Self { screen: true, clicks: true, roofs: true }
+        Self { screen: true, clicks: true, roofs: true, tile: false }
     }
 }
 

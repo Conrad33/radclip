@@ -20,6 +20,11 @@ const SEEN: f64 = 2.;
 const NEAR: f64 = 0.001;
 /// Rows farther apart than this have cycles between them that nothing was recorded in.
 const HOLE: f64 = 0.035;
+/// How long a game tick is, how close together rows are of the same one, and how far apart they are when none
+/// was recorded in between: a tick can come late.
+const TICK: f64 = 0.6;
+const SAME_TICK: f64 = 0.05;
+const NO_TICKS: f64 = 1.5;
 
 #[derive(Default)]
 pub struct Recording {
@@ -240,16 +245,30 @@ impl Recording {
             all.extend(s.boats.iter().flat_map(|b| b.poses.iter().map(|p| p.0)));
             all.extend(s.cameras.iter().map(|c| c.t));
         }
+        self.spaced(all, NEAR, HOLE, CYCLE)
+    }
+
+    /// When the game's ticks were, with the start and the end: the rows of where everyone is are written on them.
+    /// Where there's none, as while a place loads, it's every 0.6 s.
+    pub fn ticks(&self) -> Vec<f64> {
+        let mut all = vec![self.duration];
+        all.extend(self.scenes.iter().flat_map(|s| &s.actors).flat_map(|a| a.ticks.iter().map(|s| s.t)));
+        self.spaced(all, SAME_TICK, NO_TICKS, TICK)
+    }
+
+    /// Times in order from the start on, with those closer than `near` as one, and where they're more than `hole`
+    /// apart, one every `every` in between.
+    fn spaced(&self, mut all: Vec<f64>, near: f64, hole: f64, every: f64) -> Vec<f64> {
         // the start shows how it was at the opening
         let opening = self.scenes.first().map_or(0., Scene::opening);
         all.retain(|t| *t > opening);
         all.sort_by(f64::total_cmp);
         let (mut out, mut last) = (vec![0.], 0.);
         for t in all {
-            if t - last >= NEAR {
-                if t - last > HOLE {
+            if t - last >= near {
+                if t - last > hole {
                     let from = last;
-                    out.extend((1..).map(|i| from + f64::from(i) * CYCLE).take_while(|x| *x < t - CYCLE / 2.));
+                    out.extend((1..).map(|i| from + f64::from(i) * every).take_while(|x| *x < t - every / 2.));
                 }
                 out.push(t);
             } else if let [_, .., end] = &mut out[..] {
@@ -710,6 +729,19 @@ mod tests {
         r.duration = 0.069;
         near(&r.stops(), &[0., 0.02, 0.04, 0.069]);
         near(&Recording::default().stops(), &[0.]);
+    }
+
+    #[test]
+    fn ticks_are_when_everyones_places_were_recorded() {
+        let mut scene = Scene::new(0., "");
+        scene.names.insert("player".into(), 0);
+        let actor = |ticks: &[f64]| Actor { ticks: ticks.iter().map(|t| sample(*t, 1.)).collect(), npc: -1, ..Actor::default() };
+        // the others' come just after the player's, and one tick came late
+        scene.actors = vec![actor(&[0.1, 0.7, 1.9, 2.3]), actor(&[0.101, 0.702, 1.901]), actor(&[5.3])];
+        let r = Recording { duration: 5.32, scenes: vec![scene], ..Recording::default() };
+        let (got, right) = (r.ticks(), [0., 0.101, 0.702, 1.901, 2.3, 2.9, 3.5, 4.1, 4.7, 5.32]);
+        assert!(got.len() == right.len() && got.iter().zip(right).all(|(a, b)| (a - b).abs() < 1e-9), "{got:?}");
+        assert_eq!(Recording::default().ticks(), [0.]);
     }
 
     #[test]

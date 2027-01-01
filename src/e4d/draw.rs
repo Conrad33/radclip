@@ -2,7 +2,7 @@
 
 use super::assets::{Assets, SIDE};
 use super::cache::Got;
-use super::flat::{Anchor, Piece, Sign, Sprite};
+use super::flat::{Anchor, DOT, Piece, Sign, Sprite};
 use super::scene::{Eye, LAYER, Mesh, PASSING, Picture, Placed, UNDER, Vertex, painter};
 use super::sky::BRIGHTNESS;
 use crate::gpu::{Gpu, shader};
@@ -29,6 +29,14 @@ const MARKS: [(u32, f32); 2] = [(1, UNDER), (0, LAYER)];
 const DEPTH: DXGI_FORMAT = DXGI_FORMAT_D32_FLOAT_S8X24_UINT;
 /// The side of the texture with all flat pictures.
 const SHEET: u32 = 2048;
+
+/// How RuneLite's Tile Indicators plugin marks the true tile unless it's set otherwise: the border, how wide that
+/// is in the game's dots, and what's over the tile.
+const TILE_BORDER: [u8; 4] = [0, 255, 255, 255];
+const TILE_WIDTH: f32 = 2.;
+const TILE_FILL: [u8; 4] = [0, 0, 0, 50];
+/// Borders meet in a point unless it would be longer than this many times their width, as Java draws them.
+const MITRE: f32 = 10.;
 
 const HLSL: &[u8] = include_bytes!("scene.hlsl");
 
@@ -548,16 +556,25 @@ impl Painter {
         if let Some(s) = &p.screen {
             all.extend(s.pieces().into_iter().map(|p| (p, s.fit.at, s.fit.scale)));
         }
-        if all.is_empty() {
+        let tile = p.tile.map_or(vec![], |t| marked(t, p.focus, eye, size));
+        if all.is_empty() && tile.is_empty() {
             return Ok(());
         }
         if self.flat.is_none() {
             self.flat = Some(Flat::new(&self.gpu)?);
         }
         let Some(f) = &mut self.flat else { return Ok(()) };
-        let sprites: Vec<&Sprite> = all.iter().map(|p| &*p.0.sprite).collect();
+        let mut sprites: Vec<&Sprite> = all.iter().map(|p| &*p.0.sprite).collect();
+        if !tile.is_empty() {
+            sprites.push(&DOT);
+        }
         let placed = f.sheet.fit(&self.gpu.ctx, &sprites);
         let mut corners = vec![];
+        // on the world, and under what's over people
+        if let Some(dot) = placed(&DOT).filter(|_| !tile.is_empty()) {
+            let dot = dot.map(|v| v + 0.5);
+            corners.extend(tile.iter().flat_map(|(t, colour)| t.map(|at| Corner { at, dot, colour: *colour })));
+        }
         for (p, at, scale) in all {
             if let Some([shown, dots]) = p.shown() {
                 let Some(place) = placed(&p.sprite) else { continue };
@@ -802,19 +819,73 @@ impl Sheet {
     }
 }
 
-/// Where on the picture each sign goes, in pixels, those farthest away first.
-fn in_order<'a>(signs: &'a [Sign], focus: [f64; 3], eye: &Eye, (w, h): (u32, u32)) -> Vec<([f32; 2], &'a Sign)> {
+/// Where a point, from the focus, is on the picture, in pixels. None if it's behind the camera or too near.
+fn on_picture(at: [f32; 3], eye: &Eye, (w, h): (u32, u32)) -> Option<[f32; 2]> {
     let (w, h) = (w as f32, h as f32);
     let mid = [w / 2. * (1. + eye.shift[0]), h / 2. * (1. - eye.shift[1])];
+    let [x, y, far] = eye.see(at);
+    let to = eye.focal * h / 2. / far;
+    (far > NEAR).then(|| [mid[0] + x * to, mid[1] - y * to])
+}
+
+/// The triangles that mark a tile, in pixels, each with its colour. There are none if a corner can't be seen from there.
+fn marked(tile: [[f64; 3]; 4], focus: [f64; 3], eye: &Eye, size: (u32, u32)) -> Vec<([[f32; 2]; 3], [u8; 4])> {
+    let corners = tile.map(|at| on_picture(std::array::from_fn(|i| (at[i] - focus[i]) as f32), eye, size));
+    let [Some(a), Some(b), Some(c), Some(d)] = corners else { return vec![] };
+    let border = border([a, b, c, d], TILE_WIDTH * size.1 as f32 * eye.dot).into_iter().map(|t| (t, TILE_BORDER));
+    // cut where both halves are inside it
+    let halves = if (cross(a, c, b) < 0.) == (cross(a, c, d) < 0.) { [[b, c, d], [b, d, a]] } else { [[a, b, c], [a, c, d]] };
+    border.chain(halves.map(|t| (t, TILE_FILL))).map(|(t, colour)| (facing(t), colour)).collect()
+}
+
+/// Twice the area of a triangle, below 0 if it goes around the way that's drawn.
+fn cross(a: [f32; 2], b: [f32; 2], c: [f32; 2]) -> f32 {
+    (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+}
+
+fn facing([a, b, c]: [[f32; 2]; 3]) -> [[f32; 2]; 3] {
+    if cross(a, b, c) > 0. { [a, c, b] } else { [a, b, c] }
+}
+
+/// A line along the sides of a shape, half of it on each side of them, with pointed corners.
+fn border(shape: [[f32; 2]; 4], width: f32) -> Vec<[[f32; 2]; 3]> {
+    let half = width / 2.;
+    // to the side of each side
+    let out: [Option<[f32; 2]>; 4] = std::array::from_fn(|i| {
+        let (a, b) = (shape[i], shape[(i + 1) % 4]);
+        let long = (b[0] - a[0]).hypot(b[1] - a[1]);
+        (long > 1e-3).then(|| [(b[1] - a[1]) / long * half, (a[0] - b[0]) / long * half])
+    });
+    let by = |p: [f32; 2], n: [f32; 2], k: f32| [p[0] + n[0] * k, p[1] + n[1] * k];
+    let mut all = vec![];
+    for i in 0..4 {
+        let (before, a, b) = (shape[(i + 3) % 4], shape[i], shape[(i + 1) % 4]);
+        let Some(n) = out[i] else { continue };
+        let side = [by(a, n, 1.), by(a, n, -1.), by(b, n, -1.), by(b, n, 1.)];
+        all.extend([[side[0], side[1], side[2]], [side[0], side[2], side[3]]]);
+        let Some(m) = out[(i + 3) % 4] else { continue };
+        // the corner's outside is where it doesn't turn to
+        let way = if cross(before, a, b) > 0. { 1. } else { -1. };
+        let (from, to) = (by(a, m, way), by(a, n, way));
+        all.push([a, from, to]);
+        // how much longer than half the width the point is, squared, is 2 / (1 + cos)
+        let cos = (m[0] * n[0] + m[1] * n[1]) / (half * half);
+        if 2. <= MITRE * MITRE * (1. + cos) {
+            all.push([from, by(a, [m[0] + n[0], m[1] + n[1]], way / (1. + cos)), to]);
+        }
+    }
+    all
+}
+
+/// Where on the picture each sign goes, in pixels, those farthest away first.
+fn in_order<'a>(signs: &'a [Sign], focus: [f64; 3], eye: &Eye, size: (u32, u32)) -> Vec<([f32; 2], &'a Sign)> {
     let mut all = vec![];
     for s in signs {
         match s.anchor {
             Anchor::Over(at, up) => {
                 let foot: [f32; 3] = std::array::from_fn(|i| (at[i] - focus[i]) as f32);
-                let [x, y, far] = eye.see([foot[0], foot[1], foot[2] + up as f32]);
-                if far > NEAR {
-                    let to = eye.focal * h / 2. / far;
-                    all.push((eye.see(foot)[2], [(mid[0] + x * to).round(), (mid[1] - y * to).round()], s));
+                if let Some(at) = on_picture([foot[0], foot[1], foot[2] + up as f32], eye, size) {
+                    all.push((eye.see(foot)[2], at.map(f32::round), s));
                 }
             }
         }
@@ -963,6 +1034,47 @@ mod tests {
         let (black, orange, blue) = ([0; 3], [0, 0x80, 0xff], [0xff, 0, 0]);
         assert_eq!([at(32, 1), at(28, 2), at(35, 5), at(36, 5), at(32, 6)], [black, orange, orange, black, black]);
         assert_eq!([at(32, 539), at(28, 540), at(35, 543), at(32, 544)], [black, blue, blue, black]);
+    }
+
+    #[test]
+    fn a_tile_is_marked_as_runelite_does() {
+        use super::super::cache::tests::Fake;
+        let gpu = Gpu::new().unwrap();
+        let mut painter = Painter::new(gpu.clone()).unwrap();
+        let mut assets = Assets::new(Cache::new(Fake::default()));
+        let size = (1080, 1080);
+        let tile = [[0., 0., 0.], [128., 0., 0.], [128., 128., 0.], [0., 128., 0.]];
+        let p = Picture { focus: [64., 64., 0.], sky: [100; 3], tile: Some(tile), ..Picture::default() };
+        // straight down, with a dot for each of the game's units
+        let eye = Eye::new(0., 512., 1080., 1.);
+        let mut dots = vec![];
+        Uploader::new(gpu.clone())
+            .drawn(size, 0., 0., |to| {
+                painter.draw(&p, &eye, &mut assets, to, size)?;
+                dots = gpu.read(to, size.0, size.1)?;
+                Ok(())
+            })
+            .unwrap();
+        let check = |x: usize, y: usize, right: [u8; 3]| {
+            let got = &dots[(y * 1080 + x) * 4..][..3];
+            assert!(got.iter().zip(right).all(|(a, b)| a.abs_diff(b) <= 1), "{got:?} at {x}, {y}");
+        };
+        // the border is four wide at twice the game's size, half of it under what's over the tile
+        for (x, y) in [(540, 475), (540, 604), (475, 540), (604, 540), (475, 475), (604, 604)] {
+            check(x, y, [255, 255, 0]);
+        }
+        for (x, y) in [(540, 477), (540, 602), (477, 540), (602, 540)] {
+            check(x, y, [205, 205, 0]);
+        }
+        check(540, 540, [80; 3]);
+        check(540, 472, [100; 3]);
+        check(472, 472, [100; 3]);
+        // not with a corner behind the camera, and nothing odd from the side
+        assert!(marked(tile, p.focus, &Eye::new(0., 0., 10., 1.), size).is_empty());
+        for shape in [[[5., 5.]; 4], [[0., 0.], [9., 0.], [5., 0.], [2., 0.]], [[0., 0.], [900., 0.01], [1800., 0.], [900., -0.01]]] {
+            let all = border(shape, 4.);
+            assert!(all.iter().flatten().flatten().all(|v| v.is_finite() && v.abs() < 1900.), "{all:?}");
+        }
     }
 
     #[test]

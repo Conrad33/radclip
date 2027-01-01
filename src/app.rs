@@ -220,8 +220,22 @@ pub enum Drag {
 /// A frame key or button held down.
 struct Hold {
     dir: i32,
+    /// it steps by the game's ticks, each once the one before is there, instead of at `next`
+    tick: bool,
     next: Instant,
 }
+
+/// A step to another of the game's ticks, with what happens in between shown on the way.
+struct Glide {
+    dir: i32,
+    at: f64,
+    to: f64,
+    /// when it last moved
+    moved: Instant,
+}
+
+/// The least time between two pictures on the way.
+const GLIDE_PACE: Duration = Duration::from_millis(8);
 
 /// Up next: the folder's videos, their order, the search and the thumbnails.
 #[derive(Default)]
@@ -340,6 +354,7 @@ pub struct App {
     stepped: bool,
     step_q: i32,
     hold: Option<Hold>,
+    glide: Option<Glide>,
     resume: Option<Resume>,
     loaded: bool,
     pub error: bool,
@@ -408,6 +423,7 @@ impl App {
             stepped: false,
             step_q: 0,
             hold: None,
+            glide: None,
             resume: None,
             loaded: false,
             error: false,
@@ -467,6 +483,7 @@ impl App {
             screen: a.set.get("gameInterface", true),
             clicks: a.set.get("gameClicks", true),
             roofs: a.set.get("gameRoofs", true),
+            tile: a.set.get("gameTile", false),
         };
         a.engine.look(|v| v.show = show);
         let found: Option<UpdateInfo> = a.set.get("updFound", None);
@@ -695,6 +712,7 @@ impl App {
         self.keep("gameInterface", show.screen);
         self.keep("gameClicks", show.clicks);
         self.keep("gameRoofs", show.roofs);
+        self.keep("gameTile", show.tile);
     }
 
     /// What a clip of the open recording needs to know.
@@ -733,6 +751,7 @@ impl App {
         self.engine.open(&f.path, at);
         self.engine.play(self.playing, None);
         (self.media, self.loaded, self.error, self.stepped, self.step_q) = (None, false, false, false, 0);
+        self.glide = None;
         (self.scrub, self.scrub_next, self.pos, self.t) = (None, None, Some(at), at);
         (self.info.probe, self.info.probe_err, self.info.probing) = (None, false, false);
         (self.info.times, self.info.counting) = (None, true);
@@ -825,6 +844,7 @@ impl App {
     }
 
     pub fn set_playing(&mut self, on: bool) {
+        self.glide = None;
         if on {
             let from = if self.clip_range().is_some_and(|(_, e)| self.t >= e - self.fd()) {
                 Some(self.clip.s)
@@ -865,6 +885,7 @@ impl App {
         self.pos = Some(t);
         self.stepped = false;
         self.step_q = 0;
+        self.glide = None;
         self.engine.seek(t);
         self.dirty = true;
     }
@@ -898,8 +919,54 @@ impl App {
             self.set_playing(false);
             self.win.flash = None;
         }
+        self.glide = None;
         self.step_q = (self.step_q + n).clamp(-3, 3);
         self.run_steps();
+    }
+
+    /// Whether steps can go to a time: with the clip panel open, they stay in the clip.
+    fn kept(&self, t: f64) -> bool {
+        self.clip_range().is_none_or(|(s, e)| t >= s - 0.0005 && t <= e + 0.0005)
+    }
+
+    /// Goes to the game's next tick in a recording, or the one before, and shows what happens in between at the
+    /// playback speed. While it's still on the way, another step goes on from where that one goes.
+    pub fn step_tick(&mut self, dir: i32) {
+        if !self.ready() || !self.recording() {
+            return;
+        }
+        if self.playing {
+            self.set_playing(false);
+            self.win.flash = None;
+        }
+        let from = self.glide.as_ref().filter(|g| g.dir == dir).map_or_else(|| self.shown_t(), |g| g.to);
+        if let Some(to) = self.engine.game_tick(from, dir).filter(|t| self.kept(*t)) {
+            self.step_q = 0;
+            self.glide = Some(Glide { dir, at: from, to, moved: Instant::now() });
+            self.dirty = true;
+        }
+    }
+
+    /// Moves a step between ticks along.
+    fn run_glide(&mut self, now: Instant) {
+        if self.engine.seeking() {
+            return;
+        }
+        let Some(g) = self.glide.as_mut().filter(|g| now.saturating_duration_since(g.moved) >= GLIDE_PACE) else { return };
+        // it waits for a picture that takes long, instead of leaving out what came after it
+        let by = now.saturating_duration_since(g.moved).as_secs_f64().min(0.1) * self.prefs.rate;
+        g.moved = now;
+        g.at = if g.dir > 0 { (g.at + by).min(g.to) } else { (g.at - by).max(g.to) };
+        let (t, there, dir) = (g.at, g.at == g.to, g.dir);
+        self.pos = Some(t);
+        self.engine.seek(t);
+        self.dirty = true;
+        if there {
+            self.glide = None;
+            if self.hold.as_ref().is_some_and(|h| h.tick && h.dir == dir) {
+                self.step_tick(dir);
+            }
+        }
     }
 
     /// Steps go to the next frame, or in a recording to the game's next cycle, every 20 ms.
@@ -907,8 +974,7 @@ impl App {
         while self.step_q != 0 && !self.engine.seeking() {
             let dir = self.step_q.signum();
             if self.recording() {
-                let kept = |t: &f64| self.clip_range().is_none_or(|(s, e)| *t >= s - 0.0005 && *t <= e + 0.0005);
-                let Some(t) = self.engine.stop(dir).filter(kept) else {
+                let Some(t) = self.engine.stop(dir).filter(|t| self.kept(*t)) else {
                     self.step_q = 0;
                     return;
                 };
@@ -940,10 +1006,11 @@ impl App {
         }
     }
 
-    pub fn hold_start(&mut self, dir: i32) {
-        if self.hold.as_ref().is_none_or(|h| h.dir != dir) {
-            self.hold = Some(Hold { dir, next: Instant::now() + Duration::from_millis(300) });
-            self.step(dir);
+    /// Steps, and goes on until `hold_end`: by frames, or by the game's ticks.
+    pub fn hold_start(&mut self, dir: i32, tick: bool) {
+        if self.hold.as_ref().is_none_or(|h| (h.dir, h.tick) != (dir, tick)) {
+            self.hold = Some(Hold { dir, tick, next: Instant::now() + Duration::from_millis(300) });
+            if tick { self.step_tick(dir) } else { self.step(dir) }
         }
     }
     pub fn hold_end(&mut self) {
@@ -1554,6 +1621,7 @@ impl App {
         self.engine.play(false, None);
         (self.error, self.loaded, self.media, self.playing) = (true, false, None, false);
         (self.pos, self.scrub, self.scrub_next, self.step_q, self.starting) = (None, None, None, 0, None);
+        self.glide = None;
         self.dirty = true;
     }
 
@@ -1596,13 +1664,14 @@ impl App {
                 }
             }
             self.run_steps();
+            self.run_glide(now);
             n = self.engine.now();
         }
         if self.loaded && self.t != n.t {
             self.t = n.t;
         }
         self.tick_subs();
-        if let Some(h) = &mut self.hold {
+        if let Some(h) = self.hold.as_mut().filter(|h| !h.tick) {
             // an even pace, about 12 frames a second
             if h.next <= now && self.step_q == 0 {
                 let d = h.dir;
@@ -1669,7 +1738,9 @@ impl App {
             self.sheet_at,
             self.upd_at,
             self.list.rest,
-            self.hold.as_ref().map(|h| h.next),
+            self.hold.as_ref().filter(|h| !h.tick).map(|h| h.next),
+            // the engine says when a seek is done
+            self.glide.as_ref().filter(|_| !self.engine.seeking()).map(|g| g.moved + GLIDE_PACE),
             (self.step_q != 0 || self.scrub_next.is_some()).then(|| now + Duration::from_millis(5)),
             self.starting.map(|_| now + Duration::from_millis(50)),
             n.next.map(|s| now + Duration::from_secs_f64((s / self.prefs.rate).clamp(0.0005, 0.25))),

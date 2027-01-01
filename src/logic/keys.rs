@@ -8,6 +8,8 @@ pub enum Action {
     SeekBy(f64),
     Volume(f64),
     Step(i32),
+    /// a tick of the game in a recording
+    Tick(i32),
     Rate(i32),
     Go(i32),
     Fullscreen,
@@ -57,6 +59,8 @@ pub fn typed(c: char, shift: bool) -> Option<Action> {
         'l' => Action::SeekBy(10.0),
         ',' => Action::Step(-1),
         '.' => Action::Step(1),
+        'q' => Action::Tick(-1),
+        'e' => Action::Tick(1),
         '<' => Action::Rate(-1),
         '>' => Action::Rate(1),
         'n' if shift => Action::Go(1),
@@ -88,6 +92,7 @@ mod tests {
         assert_eq!((typed('n', false), typed('N', true)), (None, Some(Action::Go(1))));
         assert_eq!(typed('T', false), Some(Action::OnTop));
         assert_eq!((typed('c', false), typed('X', true)), (Some(Action::Subs), Some(Action::Clip)));
+        assert_eq!((typed('q', false), typed('E', true)), (Some(Action::Tick(-1)), Some(Action::Tick(1))));
         assert_eq!(typed('z', false), None);
         assert_eq!(named(Key::End), Action::SeekFrac(1.0));
     }

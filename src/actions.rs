@@ -209,7 +209,12 @@ impl App {
             }
             Action::Step(d) => {
                 if !repeat {
-                    self.hold_start(d);
+                    self.hold_start(d, false);
+                }
+            }
+            Action::Tick(d) => {
+                if !repeat {
+                    self.hold_start(d, true);
                 }
             }
             Action::Rate(d) => self.set_rate(lp::step_rate(self.prefs.rate, d)),

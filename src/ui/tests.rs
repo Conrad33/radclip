@@ -803,6 +803,104 @@ fn a_recordings_step_buttons_have_a_videos_names() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// The game's ticks are every half second in these recordings.
+#[test]
+fn a_recording_steps_by_ticks_and_shows_whats_between() {
+    let (mut h, dir) = recording_of("ticks", &[]);
+    h.state_mut().set_playing(false);
+    let seek = |h: &mut Harness<'_, App>, t: f64| {
+        h.state_mut().seek_to(t);
+        until(h, "the seek", |a| !a.engine.seeking() && (a.engine.now().t - t).abs() < 1e-9);
+    };
+    // the times that are shown until it's at `to`, where it stays
+    let goes = |h: &mut Harness<'_, App>, to: f64| {
+        let seen = std::cell::RefCell::new(vec![]);
+        until(h, "a tick", |a| {
+            let t = a.engine.now().t;
+            seen.borrow_mut().push(t);
+            !a.engine.seeking() && (t - to).abs() < 1e-9
+        });
+        for _ in 0..10 {
+            h.step();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(!h.state().playing && (h.state().shown_t() - to).abs() < 1e-9, "{} for {to}", h.state().shown_t());
+        seen.into_inner()
+    };
+    let between = |seen: &[f64], from: f64, to: f64| {
+        let inside = seen.iter().filter(|t| **t > from.min(to) + 0.001 && **t < from.max(to) - 0.001).count();
+        let way = (to - from).signum();
+        assert!(inside >= 3 && seen.windows(2).all(|w| (w[1] - w[0]) * way >= -1e-9), "{from} to {to}: {seen:?}");
+    };
+    seek(&mut h, 1.2);
+    for (by, from, to) in [(1, 1.2, 1.5), (1, 1.5, 2.0), (-1, 2.0, 1.5), (-1, 1.5, 1.0)] {
+        h.state_mut().step_tick(by);
+        between(&goes(&mut h, to), from, to);
+    }
+    // another on the way goes on from where the first goes, and one back goes to where it came from
+    h.state_mut().step_tick(1);
+    h.state_mut().step_tick(1);
+    goes(&mut h, 2.0);
+    h.state_mut().step_tick(1);
+    until(&mut h, "the way there", |a| a.engine.now().t > 2.05);
+    h.state_mut().step_tick(-1);
+    goes(&mut h, 2.0);
+    // held, it goes on to the next, and always stops at one
+    h.state_mut().act(Action::Tick(1), false);
+    until(&mut h, "the tick after", |a| a.engine.now().t > 2.55);
+    h.state_mut().hold_end();
+    goes(&mut h, 3.0);
+    // a seek or an ordinary step ends it
+    h.state_mut().step_tick(-1);
+    seek(&mut h, 1.1);
+    goes(&mut h, 1.1);
+    h.state_mut().step_tick(1);
+    h.state_mut().step(1);
+    goes(&mut h, 1.12);
+    // the start and the end
+    seek(&mut h, 0.2);
+    h.state_mut().step_tick(-1);
+    goes(&mut h, 0.0);
+    h.state_mut().step_tick(-1);
+    goes(&mut h, 0.0);
+    seek(&mut h, 3.8);
+    h.state_mut().step_tick(1);
+    goes(&mut h, 4.0);
+    h.state_mut().step_tick(1);
+    goes(&mut h, 4.0);
+    // it stays in the clip
+    seek(&mut h, 1.0);
+    h.state_mut().clip_set(Edge::Start);
+    seek(&mut h, 2.2);
+    h.state_mut().clip_set(Edge::End);
+    seek(&mut h, 2.0);
+    h.state_mut().step_tick(1);
+    goes(&mut h, 2.0);
+    h.state_mut().step_tick(-1);
+    goes(&mut h, 1.5);
+    h.state_mut().show(Open::None);
+    // the buttons are there with the pointer on the time
+    h.event(egui::Event::PointerMoved(egui::pos2(260.0, 540.0)));
+    h.run_steps(20);
+    for (name, to) in [("Next tick", 2.0), ("Previous tick", 1.5)] {
+        h.get_by_label(name).click();
+        goes(&mut h, to);
+    }
+    drop(h);
+    std::fs::remove_dir_all(dir).unwrap();
+    // a video has neither
+    let mut h = opened("steps.mp4");
+    h.state_mut().set_playing(false);
+    h.event(egui::Event::PointerMoved(egui::pos2(260.0, 540.0)));
+    h.run_steps(20);
+    h.get_by_label("Next frame");
+    assert!(h.query_by_label("Next tick").is_none());
+    let t = h.state().shown_t();
+    h.state_mut().act(Action::Tick(1), false);
+    h.run_steps(5);
+    assert_eq!(h.state().shown_t(), t);
+}
+
 #[test]
 fn dragging_and_the_wheel_move_a_recordings_camera() {
     let (mut h, dir) = recording("camera");
@@ -1346,6 +1444,11 @@ fn whats_shown_of_a_recording_is_in_the_settings() {
     for key in ["gameInterface", "gameClicks", "gameRoofs"] {
         assert!(!h.state().set.get(key, true));
     }
+    // this one is off at first
+    assert!(!h.state().engine.view().show.tile);
+    setting(&mut h, "True tile");
+    assert!(h.state().engine.view().show.tile && h.state().set.get("gameTile", false));
+    assert!(h.state().shot().unwrap().show.tile, "clips have it too");
     drop(h);
     std::fs::remove_dir_all(dir).unwrap();
     // without any of it, or with an ordinary video, there's nothing to switch

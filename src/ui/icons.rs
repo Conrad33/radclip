@@ -25,6 +25,9 @@ pub const PREV: Icon = fill("M6 6h2v12H6zm3.5 6 8.5 6V6z");
 pub const NEXT: Icon = fill("M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z");
 pub const BACK1: Icon = line("M14.5 6.5 9 12l5.5 5.5", 2.2);
 pub const FWD1: Icon = line("M9.5 6.5 15 12l-5.5 5.5", 2.2);
+/// a tick of the game back and forward
+pub const BACK_TICK: Icon = line("M12 6.5 6.5 12l5.5 5.5M18 6.5 12.5 12l5.5 5.5", 2.2);
+pub const FWD_TICK: Icon = line("M6 6.5 11.5 12 6 17.5M12 6.5 17.5 12 12 17.5", 2.2);
 pub const VOL: Icon = fill(
     "M3 9v6h4l5 5V4L7 9H3zm13.5 3A4.5 4.5 0 0 0 14 7.97v8.05c1.48-.73 2.5-2.25 2.5-4.02zM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77z",
 );
@@ -65,7 +68,7 @@ pub const SET_CC: Icon = line(
 pub const SET_SPEED: Icon = line("M20.2 8.6A9 9 0 1 1 15.4 3.7M13.4 10.6 17.6 6.4M12 10.2a1.8 1.8 0 1 0 0 3.6 1.8 1.8 0 0 0 0-3.6z", 1.7);
 pub const SET_LOOP: Icon = line("M17 2.8 20.2 6 17 9.2M20 6H7a3 3 0 0 0-3 3v2.2M7 21.2 3.8 18 7 14.8M4 18h13a3 3 0 0 0 3-3v-2.2", 1.7);
 pub const SET_PIN: Icon = line("M7 3.2h10M8.6 3.2V9c0 2-1.4 3.6-3.1 4.3h13C16.8 12.6 15.4 11 15.4 9V3.2M12 13.5v7.6", 1.7);
-/// For what's shown of a recording: a camera, a window with a map and a chat, a mouse and a house.
+/// For what's shown of a recording: a camera, a window with a map and a chat, a mouse, a house and a tile.
 pub const SET_CAMERA: Icon =
     line("M4.5 6.5h9A1.5 1.5 0 0 1 15 8v8a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 3 16V8a1.5 1.5 0 0 1 1.5-1.5zM15 11l6-3.4v8.8L15 13", 1.7);
 pub const SET_GAME: Icon = line(
@@ -74,6 +77,7 @@ pub const SET_GAME: Icon = line(
 );
 pub const SET_MOUSE: Icon = line("M12 3a6 6 0 0 1 6 6v6a6 6 0 0 1-12 0V9a6 6 0 0 1 6-6zM12 7v3.4", 1.7);
 pub const SET_ROOF: Icon = line("M2.8 12 12 4l9.2 8M5.6 9.8v9.7h12.8V9.8", 1.7);
+pub const SET_TILE: Icon = line("M12 5.5 21.2 12 12 18.5 2.8 12z", 1.7);
 pub const PIN: Icon = fill(
     "M16 9V4h1c.55 0 1-.45 1-1s-.45-1-1-1H7c-.55 0-1 .45-1 1s.45 1 1 1h1v5c0 1.66-1.34 3-3 3v2h5.97v7l1 1 1-1v-7H19v-2c-1.66 0-3-1.34-3-3z",
 );
@@ -183,6 +187,8 @@ mod tests {
             NEXT,
             BACK1,
             FWD1,
+            BACK_TICK,
+            FWD_TICK,
             VOL,
             MUTED,
             FULL,
@@ -213,6 +219,7 @@ mod tests {
             SET_GAME,
             SET_MOUSE,
             SET_ROOF,
+            SET_TILE,
             MENU_PLAY,
             MENU_IMAGE,
             MENU_SAVE,

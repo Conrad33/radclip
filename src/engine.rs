@@ -110,8 +110,8 @@ struct Shared {
     pose: Mutex<Option<e4d::Pose>>,
     /// what the open recording has of the game's interface
     has: Mutex<Option<e4d::Show>>,
-    /// the times steps go to in the open recording
-    stops: Mutex<Vec<f64>>,
+    /// the times steps go to in the open recording: the game's cycles, and its ticks
+    stops: Mutex<[Vec<f64>; 2]>,
     #[cfg(test)]
     who: Mutex<e4d::Who>,
     supply: SharedSupply,
@@ -278,7 +278,16 @@ impl Engine {
             let st = self.sh.lock();
             st.frames.get(st.cur)?.pts
         };
-        let all = self.sh.stops.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.beside(0, at, dir)
+    }
+
+    /// The time of the game tick before or after a time in the open recording, if there's one.
+    pub fn game_tick(&self, at: f64, dir: i32) -> Option<f64> {
+        self.beside(1, at, dir)
+    }
+
+    fn beside(&self, which: usize, at: f64, dir: i32) -> Option<f64> {
+        let all = &self.sh.stops.lock().unwrap_or_else(std::sync::PoisonError::into_inner)[which];
         if dir > 0 {
             all.get(all.partition_point(|t| *t <= at + EPS)).copied()
         } else {

@@ -95,6 +95,7 @@ pub fn draw(ui: &mut Ui, app: &mut App) {
             (has.screen, "Game interface", icons::SET_GAME, show.screen, Show { screen: !show.screen, ..show }),
             (has.clicks, "Mouse clicks", icons::SET_MOUSE, show.clicks, Show { clicks: !show.clicks, ..show }),
             (has.roofs, "Roofs", icons::SET_ROOF, show.roofs, Show { roofs: !show.roofs, ..show }),
+            (has.tile, "True tile", icons::SET_TILE, show.tile, Show { tile: !show.tile, ..show }),
         ];
         rows.extend(all.into_iter().filter(|r| r.0).map(|(_, name, icon, on, to)| (name.into(), Row::Shown(icon, on, to))));
     }

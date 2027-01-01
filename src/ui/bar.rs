@@ -93,16 +93,23 @@ fn row(ui: &mut Ui, app: &mut App, w: f32, h: f32) {
     let wide: String = time.chars().map(|c| if c.is_ascii_digit() { '0' } else { c }).collect();
     let tw = if small { 0.0 } else { width(ui.ctx(), &wide, bold(14.0)) + 24.0 - 16.0 * k };
     let bw = 40.0 * k;
-    let pw = tw + 2.0 * bw + 8.0;
+    // a recording's has buttons for the game's ticks around those, where there's room for them
+    let ticks = app.recording() && w >= 880.0;
+    let edge = if ticks { bw } else { 0.0 };
+    let pw = tw + 2.0 * (bw + edge) + 8.0;
     pill(x, pw);
     let time_pill = rect(x, y, pw, 48.0);
     if k > 0.0 {
         let focused = ui
             .scope(|ui| {
                 ui.set_opacity(k);
-                let back = frame_button(ui, rect(x + 4.0, y + 4.0, bw, 40.0), icons::BACK1, 24.0 * k, ("Previous frame", ","), -1, app);
-                let fwd = frame_button(ui, rect(x + 4.0 + bw + tw, y + 4.0, bw, 40.0), icons::FWD1, 24.0 * k, ("Next frame", "."), 1, app);
-                back.has_focus() || fwd.has_focus()
+                let mut button = |at: f32, icon, tip_, by| {
+                    frame_button(ui, rect(x + 4.0 + at, y + 4.0, bw, 40.0), icon, 24.0 * k, tip_, by, app).has_focus()
+                };
+                let mut focused = ticks && button(0.0, icons::BACK_TICK, ("Previous tick", "Q"), (-1, true));
+                focused |= button(edge, icons::BACK1, ("Previous frame", ","), (-1, false));
+                focused |= button(edge + bw + tw, icons::FWD1, ("Next frame", "."), (1, false));
+                focused | (ticks && button(edge + 2.0 * bw + tw, icons::FWD_TICK, ("Next tick", "E"), (1, true)))
             })
             .inner;
         if focused {
@@ -110,7 +117,7 @@ fn row(ui: &mut Ui, app: &mut App, w: f32, h: f32) {
         }
     }
     if !small {
-        mid(ui.painter(), &time, rect(x + 4.0 + bw, y, tw, 48.0), bold(14.0), INK);
+        mid(ui.painter(), &time, rect(x + 4.0 + edge + bw, y, tw, 48.0), bold(14.0), INK);
     }
 
     let fs = if app.win.full { (icons::UNFULL, "Exit full screen") } else { (icons::FULL, "Full screen") };
@@ -130,7 +137,7 @@ fn row(ui: &mut Ui, app: &mut App, w: f32, h: f32) {
     let mut x = w - 14.0 - rw;
     if app.free_camera() == Some(true) {
         // as far as the left side goes with the volume and frame buttons open, so it stays as it is
-        let time = if small { 88.0 } else { width(ui.ctx(), &wide, bold(14.0)) + 96.0 };
+        let time = if small { 88.0 } else { width(ui.ctx(), &wide, bold(14.0)) + 96.0 + if ticks { 80.0 } else { 0.0 } };
         let left = 14.0 + 48.0 + 88.0 + if w >= 520.0 { 136.0 } else { 48.0 } + time + 3.0 * gap;
         exit_free_camera(ui, app, left + 8.0, x - 8.0, y);
     }
@@ -185,12 +192,13 @@ fn row(ui: &mut Ui, app: &mut App, w: f32, h: f32) {
     }
 }
 
-/// A button that steps one frame: pressing steps once, holding keeps stepping.
-fn frame_button(ui: &mut Ui, r: Rect, icon: icons::Icon, size: f32, tip_: Tip, dir: i32, app: &mut App) -> egui::Response {
+/// A button that steps one frame, or one of the game's ticks: pressing steps once, holding keeps stepping. `by` is
+/// which way, and whether it's a tick.
+fn frame_button(ui: &mut Ui, r: Rect, icon: icons::Icon, size: f32, tip_: Tip, by: (i32, bool), app: &mut App) -> egui::Response {
     let resp = button_at(ui, r, icon, size, tip_, false, false);
-    let held = Id::unique(("held", dir));
+    let held = Id::unique(("held", by));
     if resp.hovered() && ui.input(|i| i.pointer.primary_pressed()) {
-        app.hold_start(dir);
+        app.hold_start(by.0, by.1);
         ui.data_mut(|d| d.insert_temp(held, true));
     }
     if ui.data(|d| d.get_temp::<bool>(held)).unwrap_or(false) {
@@ -200,7 +208,7 @@ fn frame_button(ui: &mut Ui, r: Rect, icon: icons::Icon, size: f32, tip_: Tip, d
         }
     } else if resp.clicked() {
         // Space or Enter on it
-        app.step(dir);
+        if by.1 { app.step_tick(by.0) } else { app.step(by.0) }
     }
     resp
 }
