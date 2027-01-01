@@ -49,6 +49,16 @@ fn until(h: &mut Harness<'_, App>, what: &str, done: impl Fn(&App) -> bool) {
     h.run_steps(2);
 }
 
+/// Closes the app and removes the folder its video is in. The decoder's thread closes the file a moment after the app.
+fn close_and_remove(h: Harness<'_, App>, dir: &std::path::Path) {
+    drop(h);
+    let t = Instant::now();
+    while let Err(e) = std::fs::remove_dir_all(dir) {
+        assert!(t.elapsed() < Duration::from_secs(20), "still in use: {e}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 /// A video, open and showing.
 fn opened(name: &str) -> Harness<'static, App> {
     let mut h = stage();
@@ -1438,8 +1448,7 @@ fn a_video_next_to_recordings_downloads_nothing() {
     until(&mut h, "the thumbnails", |a| read(a) && a.list.visible.len() == 3 && a.list.thumb_jobs == 0);
     h.run_steps(5);
     assert!(h.state().list.getting.is_none() && !asked(9002));
-    drop(h);
-    std::fs::remove_dir_all(dir).unwrap();
+    close_and_remove(h, &dir);
 }
 
 #[test]
