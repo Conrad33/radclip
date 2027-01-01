@@ -233,8 +233,8 @@ struct Glide {
     moved: Instant,
 }
 
-/// The least time between two pictures on the way.
-const GLIDE_PACE: Duration = Duration::from_millis(8);
+/// The least time between two pictures on the way: about as many as while it plays, as timers come a little late.
+const GLIDE_PACE: Duration = Duration::from_millis(14);
 
 /// Up next: the folder's videos, their order, the search and the thumbnails.
 #[derive(Default)]
@@ -939,6 +939,12 @@ impl App {
         }
     }
 
+    /// Whether a step between ticks is on its way.
+    #[cfg(test)]
+    pub fn gliding(&self) -> bool {
+        self.glide.is_some()
+    }
+
     /// Moves a step between ticks along.
     fn run_glide(&mut self, now: Instant) {
         if self.engine.seeking() {
@@ -951,13 +957,19 @@ impl App {
         g.at = if g.dir > 0 { (g.at + by).min(g.to) } else { (g.at - by).max(g.to) };
         let (t, there, dir) = (g.at, g.at == g.to, g.dir);
         self.pos = Some(t);
-        self.engine.seek(t);
         self.dirty = true;
         if there {
             self.glide = None;
             if self.hold.as_ref().is_some_and(|h| h.dir == dir) {
                 self.step_tick(dir);
             }
+        }
+        // playing from somewhere on the way has to seek first, as the sound isn't there
+        self.stepped = self.glide.is_some();
+        if self.stepped {
+            self.engine.pass(t);
+        } else {
+            self.engine.seek(t);
         }
     }
 

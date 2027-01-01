@@ -106,8 +106,9 @@ decoded ones.
   player is it shown without what's still missing, and drawn again as that comes.
 - Playing draws a frame every 1/60 s, but the game moves in cycles of about 20 ms, recorded at uneven times. A seek
   is exact.
-- A step goes to the game's next tick, and shows what happens on the way: `App::run_glide` seeks
-  along at the playback speed, back too, without sound. The ticks are when the rows of where everyone is were written
+- A step goes to the game's next tick, and shows what happens on the way: `App::run_glide` moves
+  along at the playback speed, back too, without sound. `Engine::pass` draws one picture for each, where a seek also
+  mixes sound and draws frames ahead, too much for a card in a large window. The ticks are when the rows of where everyone is were written
   (`Recording::ticks`), not every 0.6 s, as some come late.
 - The true tile is the player's place at the last tick, marked as RuneLite's Tile Indicators plugin does by default
   (`Stage::true_tile`, and `marked` in `draw.rs`): over the world, and under what's over people.

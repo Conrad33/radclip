@@ -791,7 +791,11 @@ fn a_recording_steps_by_ticks_and_shows_whats_between() {
     h.state_mut().step(1);
     goes(&mut h, 2.0);
     h.state_mut().step(1);
-    until(&mut h, "the way there", |a| a.engine.now().t > 2.05);
+    until(&mut h, "the way there", |a| {
+        let there = a.engine.now().t > 2.05;
+        assert!(!there || a.engine.ready_ahead() == 0, "frames nobody sees are drawn");
+        there
+    });
     h.state_mut().step(-1);
     goes(&mut h, 2.0);
     // held, it goes on to the next, and always stops at one
@@ -1241,7 +1245,7 @@ fn real_recordings_step_there_and_back() {
                 assert!(start.elapsed() < Duration::from_mins(2), "a step: {:?}", h.state().engine.supply());
                 h.state_mut().tick();
                 let t = h.state().engine.now().t;
-                if t != last || h.state().engine.seeking() || h.state().engine.supply().loading {
+                if t != last || h.state().gliding() || h.state().engine.seeking() || h.state().engine.supply().loading {
                     pictures += usize::from(t != last);
                     (last, since) = (t, Instant::now());
                 }
