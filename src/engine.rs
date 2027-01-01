@@ -110,8 +110,8 @@ struct Shared {
     pose: Mutex<Option<e4d::Pose>>,
     /// what the open recording has of the game's interface
     has: Mutex<Option<e4d::Show>>,
-    /// the times steps go to in the open recording: the game's cycles, and its ticks
-    stops: Mutex<[Vec<f64>; 2]>,
+    /// the times steps go to in the open recording: the game's ticks
+    ticks: Mutex<Vec<f64>>,
     #[cfg(test)]
     who: Mutex<e4d::Who>,
     supply: SharedSupply,
@@ -153,7 +153,7 @@ impl Engine {
             orbit: Mutex::default(),
             pose: Mutex::default(),
             has: Mutex::default(),
-            stops: Mutex::default(),
+            ticks: Mutex::default(),
             #[cfg(test)]
             who: Mutex::default(),
             supply: SharedSupply::default(),
@@ -222,14 +222,6 @@ impl Engine {
         self.sh.who.lock().unwrap().clone()
     }
 
-    /// The picture on screen, as BGRA.
-    #[cfg(test)]
-    pub fn pixels(&self) -> Vec<u8> {
-        let gpu = self.sh.gpu.lock().unwrap().clone().unwrap();
-        let f = self.now().frame.unwrap();
-        gpu.read(f.texture().unwrap(), f.crop.2, f.crop.3).unwrap()
-    }
-
     #[cfg(test)]
     pub fn set_supply(&self, change: impl FnOnce(&mut Supply)) {
         change(&mut self.sh.supply.lock().unwrap());
@@ -272,22 +264,9 @@ impl Engine {
         self.send(Cmd::Seek(t));
     }
 
-    /// The time a step from the frame on screen goes to in the open recording, if there's one.
-    pub fn stop(&self, dir: i32) -> Option<f64> {
-        let at = {
-            let st = self.sh.lock();
-            st.frames.get(st.cur)?.pts
-        };
-        self.beside(0, at, dir)
-    }
-
     /// The time of the game tick before or after a time in the open recording, if there's one.
     pub fn game_tick(&self, at: f64, dir: i32) -> Option<f64> {
-        self.beside(1, at, dir)
-    }
-
-    fn beside(&self, which: usize, at: f64, dir: i32) -> Option<f64> {
-        let all = &self.sh.stops.lock().unwrap_or_else(std::sync::PoisonError::into_inner)[which];
+        let all = self.sh.ticks.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if dir > 0 {
             all.get(all.partition_point(|t| *t <= at + EPS)).copied()
         } else {
@@ -1128,7 +1107,7 @@ impl Worker {
             subs: Arc::default(),
         };
         *self.sh.has.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(p.has());
-        *self.sh.stops.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = p.stops();
+        *self.sh.ticks.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = p.ticks();
         self.recording = Some(p);
         {
             let mut st = self.sh.lock();

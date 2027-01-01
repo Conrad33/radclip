@@ -104,9 +104,9 @@ decoded ones.
   last picture stays, then it's black with a bar (`Player::wait`), and the clock is held. What's needed now
   is fetched before what's asked for ahead of time (`Cache::ahead`). Only with the camera away from the
   player is it shown without what's still missing, and drawn again as that comes.
-- Playing draws a frame every 1/60 s, but the game moves in cycles of about 20 ms, recorded at uneven times. A step
-  goes to the exact time of one (`Recording::stops`) and shows what playing does then; a seek is exact too.
-- A step of a game tick (Q and E, or the buttons around the time) shows what happens on the way: `App::run_glide` seeks
+- Playing draws a frame every 1/60 s, but the game moves in cycles of about 20 ms, recorded at uneven times. A seek
+  is exact.
+- A step goes to the game's next tick, and shows what happens on the way: `App::run_glide` seeks
   along at the playback speed, back too, without sound. The ticks are when the rows of where everyone is were written
   (`Recording::ticks`), not every 0.6 s, as some come late.
 - The true tile is the player's place at the last tick, marked as RuneLite's Tile Indicators plugin does by default

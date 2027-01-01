@@ -149,9 +149,9 @@ impl Player {
         Show { screen, clicks, roofs: rec.has_roofs(), tile }
     }
 
-    /// The times steps go to: the game's cycles, and its ticks.
-    pub fn stops(&self) -> [Vec<f64>; 2] {
-        [self.stage.rec.stops(), self.stage.rec.ticks()]
+    /// The times steps go to.
+    pub fn ticks(&self) -> Vec<f64> {
+        self.stage.rec.ticks()
     }
 
     /// The number of the sample after the last.

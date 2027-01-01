@@ -1725,7 +1725,7 @@ mod tests {
         app.see_as_recorded(false);
         shoot(&mut app, &mut u, "free-camera", &|a| !a.engine.seeking());
 
-        // the true tile, and the buttons around the time
+        // the true tile, and the step buttons around the time
         let ground = serde_json::json!({"base_x": 3168, "base_y": 3168, "plane": 0, "x": 0,
             "tiles": vec![vec![serde_json::json!([23_484, 0, 0, 0]); 104]; 104], "heights": vec![vec![0; 105]; 105]});
         let rows = [
