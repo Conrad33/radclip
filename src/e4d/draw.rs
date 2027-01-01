@@ -130,7 +130,24 @@ pub struct Painter {
     moving: Option<(ID3D11Buffer, usize)>,
     flat: Option<Flat>,
     pictures: u64,
+    /// how long each part of the last picture took, in the order of `PARTS`
+    #[cfg(test)]
+    parts: Vec<std::time::Duration>,
 }
+
+/// The parts of drawing a picture that are timed, each up to where `Painter::part` is called for it.
+#[cfg(test)]
+const PARTS: [&str; 9] = [
+    "what's seen and textures",
+    "what moves",
+    "see-through",
+    "copying that",
+    "people's new meshes",
+    "people's order",
+    "what stays",
+    "people and what passes",
+    "signs, and handing it over",
+];
 // SAFETY: D3D11 objects are free-threaded except the context, which only its owner uses.
 unsafe impl Send for Painter {}
 
@@ -305,6 +322,8 @@ impl Painter {
             moving: None,
             flat: None,
             pictures: 0,
+            #[cfg(test)]
+            parts: vec![],
             gpu,
         })
     }
@@ -377,6 +396,10 @@ impl Painter {
     /// Draws into `to`, a texture of the same size in BGRA, unless something isn't here yet: then it returns
     /// false.
     pub fn draw(&mut self, p: &Picture, eye: &Eye, assets: &mut Assets, to: &ID3D11Texture2D, size: (u32, u32)) -> Result<bool> {
+        #[cfg(test)]
+        let (start, mut parts) = (std::time::Instant::now(), vec![]);
+        #[cfg(test)]
+        let mut part = || parts.push(start.elapsed());
         self.pictures += 1;
         self.resize(size)?;
         let focus = p.focus;
@@ -394,6 +417,8 @@ impl Painter {
         if lacks && !p.anyway {
             return Ok(false);
         }
+        #[cfg(test)]
+        part();
         let mut moving = vec![];
         let mut run = |add: &mut dyn FnMut(&mut Vec<Vertex>)| {
             let from = moving.len() as u32;
@@ -403,10 +428,21 @@ impl Painter {
         let lows = run(&mut |out| moved(out, low.iter().filter(|p| moves(p)), focus, 0));
         let highs = run(&mut |out| moved(out, high.iter().filter(|p| moves(p)), focus, 0));
         let passing = run(&mut |out| moved(out, in_passing.iter(), focus, PASSING));
+        #[cfg(test)]
+        part();
         let clear = run(&mut |out| see_through(out, low.iter().chain(&high), &in_passing, focus, eye));
         let dome = run(&mut |out| out.extend(p.dome.iter().flat_map(|d| &d.corners)));
+        #[cfg(test)]
+        part();
         self.fill(&moving)?;
+        #[cfg(test)]
+        part();
+        self.store_bodies(&in_people)?;
+        #[cfg(test)]
+        part();
         let people = self.painted(&in_people, eye)?;
+        #[cfg(test)]
+        part();
 
         let (tex, view, depth, samples) = {
             let t = self.target.as_ref().ok_or_else(Error::empty)?;
@@ -458,6 +494,8 @@ impl Painter {
             self.run_at(run, [0.; 3], 0.);
             self.stored(list, focus)?;
         }
+        #[cfg(test)]
+        part();
         for (p, r) in in_people.iter().zip(people) {
             for (mark, up) in MARKS {
                 self.state(Depth::TestMarked, mark, Some(&self.blend));
@@ -482,6 +520,8 @@ impl Painter {
             self.state(Depth::TestMarked, mark, Some(&self.blend));
             self.run_at(clear.clone(), [0.; 3], up);
         }
+        #[cfg(test)]
+        part();
         self.signs(p, eye, size)?;
 
         let mut list = None;
@@ -500,6 +540,11 @@ impl Painter {
         self.meshes.retain(|_, m| now - m.used < FORGET);
         self.bodies.retain(|_, m| now - m.used < FORGET_BODY);
         self.orders.retain(|_, o| now - o.1 < REORDER);
+        #[cfg(test)]
+        {
+            part();
+            self.parts = parts;
+        }
         Ok(!lacks)
     }
 
@@ -508,10 +553,8 @@ impl Painter {
         copied(&self.gpu, &self.ctx, &mut self.moving, all, D3D11_BIND_VERTEX_BUFFER)
     }
 
-    /// Copies the order everyone's triangles are painted in to the graphics card, with their meshes, and
-    /// gives where each one's is.
-    fn painted(&mut self, all: &[&Placed], eye: &Eye) -> Result<Vec<Run>> {
-        let (mut order, mut runs) = (vec![], vec![]);
+    /// Puts everyone's meshes on the graphics card that aren't there yet.
+    fn store_bodies(&mut self, all: &[&Placed]) -> Result<()> {
         for p in all {
             let id = p.mesh.id;
             if !self.bodies.contains_key(&id) && !p.mesh.order.is_empty() {
@@ -522,6 +565,15 @@ impl Painter {
             if let Some(b) = self.bodies.get_mut(&id) {
                 b.used = self.pictures;
             }
+        }
+        Ok(())
+    }
+
+    /// Copies the order everyone's triangles are painted in to the graphics card, and gives where each one's is.
+    fn painted(&mut self, all: &[&Placed], eye: &Eye) -> Result<Vec<Run>> {
+        let (mut order, mut runs) = (vec![], vec![]);
+        for p in all {
+            let id = p.mesh.id;
             // it only depends on the side they're seen from, not on where they are
             let way = away(p, eye);
             let (own, used) = self.orders.entry((id, way.map(f32::to_bits))).or_insert_with(|| (painted_from(&p.mesh, way), 0));
@@ -1245,6 +1297,7 @@ mod tests {
 
     /// How long each part of a picture takes while `RADCLIP_E4D`'s first recording plays, with the camera left
     /// alone, turned and flown, and while it's paused and the camera flies, in the sizes `RADCLIP_SHAPE` gives.
+    /// It has as many pictures a second as `RADCLIP_RATE` says, or 240.
     #[test]
     #[ignore = "needs a recording, and downloads from the archive"]
     fn a_flight_is_measured() {
@@ -1265,6 +1318,7 @@ mod tests {
             q.unwrap()
         };
         let (whole, from, to) = (query(D3D11_QUERY_TIMESTAMP_DISJOINT), query(D3D11_QUERY_TIMESTAMP), query(D3D11_QUERY_TIMESTAMP));
+        let rate: f64 = std::env::var("RADCLIP_RATE").map_or(240., |r| r.parse().unwrap());
         let shapes = std::env::var("RADCLIP_SHAPE").unwrap_or("1600x1000;2560x1440".into());
         for shape in shapes.split(';') {
             let (w, h) = shape.split_once('x').unwrap();
@@ -1277,8 +1331,9 @@ mod tests {
                 ("paused", false, true, true),
             ] {
                 let mut took: [Vec<f64>; 4] = Default::default();
+                let (mut parts, mut corners) = ([0.; PARTS.len()], [0; 3]);
                 for i in 0..700 {
-                    let t = 3. + if playing { f64::from(i) / 60. } else { 0. };
+                    let t = 3. + if playing { f64::from(i) / rate } else { 0. };
                     let turn = f64::from(i) / 700. * std::f64::consts::TAU;
                     let c = stage.rec.scenes[0].centre(t).unwrap();
                     stage.loose = flying.then(|| [(c.x + 15. * turn.sin()) * 128., (c.y + 15. * turn.cos()) * 128., 200.]);
@@ -1306,6 +1361,16 @@ mod tests {
                     if i >= 100 {
                         let all = [shown[0], shown[1], shown[2], shown[0] + shown[1]];
                         took.iter_mut().zip(all).for_each(|(t, v)| t.push(v * 1000.));
+                        let mut last = std::time::Duration::ZERO;
+                        for (sum, at) in parts.iter_mut().zip(&painter.parts) {
+                            *sum += at.saturating_sub(last).as_secs_f64() * 1000. / 600.;
+                            last = *at;
+                        }
+                        let bodies = p.people.iter().map(|p| p.mesh.order.len() * 3).sum();
+                        let clear = p.scenery().into_iter().flatten().chain(&p.passing).map(|p| p.mesh.clear.len()).sum();
+                        let passing =
+                            p.things.iter().chain(&p.under).filter(|p| moves(p)).chain(&p.passing).map(|p| p.mesh.solid.len()).sum();
+                        corners.iter_mut().zip([bodies, clear, passing]).for_each(|(sum, n): (_, usize)| *sum += n / 600);
                     }
                 }
                 for (name, t) in ["what's in view", "drawing", "graphics card", "both on the processor"].iter().zip(&mut took) {
@@ -1314,6 +1379,9 @@ mod tests {
                     let (most, worst) = (t[t.len() * 99 / 100], t[t.len() - 1]);
                     println!("{shape} {way}, {name}: average {average:.2} ms, 99% {most:.2}, worst {worst:.2}");
                 }
+                let parts: Vec<_> = PARTS.iter().zip(parts).map(|(name, t)| format!("{name} {t:.3}")).collect();
+                println!("{shape} {way}, parts of drawing in ms: {}", parts.join(", "));
+                println!("{shape} {way}, corners in all: people {}, see-through {}, what moves {}", corners[0], corners[1], corners[2]);
             }
         }
     }
