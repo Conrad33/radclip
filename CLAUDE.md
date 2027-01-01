@@ -104,8 +104,10 @@ decoded ones.
   last picture stays, then it's black with a bar (`Player::wait`), and the clock is held. What's needed now
   is fetched before what's asked for ahead of time (`Cache::ahead`). Only with the camera away from the
   player is it shown without what's still missing, and drawn again as that comes.
-- Playing draws a frame every 1/60 s, but the game moves in cycles of about 20 ms, recorded at uneven times. A seek
-  is exact.
+- Playing draws as many frames a second as the screen shows (`View::refresh`, `refresh_rate` in `window.rs`), at any
+  speed, and fewer if they take longer than that to draw (`Player::keep_up`). The game moves in cycles of about 20 ms,
+  recorded at uneven times, and what's between them is filled in, for the camera too. While the camera is moved, each
+  frame is drawn for that moment and none are made ready ahead. A seek is exact.
 - A step goes to the game's next tick, and shows what happens on the way: `App::run_glide` moves
   along at the playback speed, back too, without sound. `Engine::pass` draws one picture for each, where a seek also
   mixes sound and draws frames ahead, too much for a card in a large window. The ticks are when the rows of where everyone is were written

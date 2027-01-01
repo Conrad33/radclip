@@ -233,8 +233,9 @@ struct Glide {
     moved: Instant,
 }
 
-/// The least time between two pictures on the way: about as many as while it plays, as timers come a little late.
-const GLIDE_PACE: Duration = Duration::from_millis(14);
+/// The least time between two pictures on the way, as a part of how long the screen shows each: about as many as while it
+/// plays, as timers come a little late.
+const GLIDE_PACE: f64 = 0.84;
 
 /// Up next: the folder's videos, their order, the search and the thumbnails.
 #[derive(Default)]
@@ -945,12 +946,17 @@ impl App {
         self.glide.is_some()
     }
 
+    fn glide_pace(&self) -> Duration {
+        Duration::from_secs_f64(GLIDE_PACE / self.engine.view().refresh)
+    }
+
     /// Moves a step between ticks along.
     fn run_glide(&mut self, now: Instant) {
         if self.engine.seeking() {
             return;
         }
-        let Some(g) = self.glide.as_mut().filter(|g| now.saturating_duration_since(g.moved) >= GLIDE_PACE) else { return };
+        let pace = self.glide_pace();
+        let Some(g) = self.glide.as_mut().filter(|g| now.saturating_duration_since(g.moved) >= pace) else { return };
         // it waits for a picture that takes long, instead of leaving out what came after it
         let by = now.saturating_duration_since(g.moved).as_secs_f64().min(0.1) * self.prefs.rate;
         g.moved = now;
@@ -1732,7 +1738,7 @@ impl App {
             self.list.rest,
             self.hold.as_ref().filter(|_| !recording).map(|h| h.next),
             // the engine says when a seek is done
-            self.glide.as_ref().filter(|_| !self.engine.seeking()).map(|g| g.moved + GLIDE_PACE),
+            self.glide.as_ref().filter(|_| !self.engine.seeking()).map(|g| g.moved + self.glide_pace()),
             (self.step_q != 0 || self.scrub_next.is_some()).then(|| now + Duration::from_millis(5)),
             self.starting.map(|_| now + Duration::from_millis(50)),
             n.next.map(|s| now + Duration::from_secs_f64((s / self.prefs.rate).clamp(0.0005, 0.25))),

@@ -49,6 +49,16 @@ fn until(h: &mut Harness<'_, App>, what: &str, done: impl Fn(&App) -> bool) {
     h.run_steps(2);
 }
 
+/// Closes the app and removes the folder its video is in. The decoder's thread closes the file a moment after the app.
+fn close_and_remove(h: Harness<'_, App>, dir: &std::path::Path) {
+    drop(h);
+    let t = Instant::now();
+    while let Err(e) = std::fs::remove_dir_all(dir) {
+        assert!(t.elapsed() < Duration::from_secs(20), "still in use: {e}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 /// A video, open and showing.
 fn opened(name: &str) -> Harness<'static, App> {
     let mut h = stage();
@@ -752,6 +762,26 @@ fn a_recording_plays_and_seeks() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// However many pictures a second the screen shows, there are as many different ones to show, at any speed.
+#[test]
+fn a_recording_plays_at_the_screens_refresh_rate() {
+    let (mut h, dir) = recording_of("refresh", &[]);
+    h.state_mut().set_playing(false);
+    for (refresh, rate) in [(60.0, 1.0), (239.76, 1.0), (144.0, 0.25), (144.0, 2.0)] {
+        h.state().engine.look(|v| v.refresh = refresh);
+        h.state().engine.audio().set_rate(rate);
+        h.state_mut().seek_to(1.0);
+        until(&mut h, "frames ahead", |a| !a.engine.seeking() && a.engine.ready_ahead() >= 5);
+        let times = h.state().engine.ready();
+        let step = rate / refresh;
+        let even = times.iter().enumerate().all(|(i, t)| (t - 1.0 - i as f64 * step).abs() < 1e-6);
+        assert!(even && times.len() > 5, "{refresh} at {rate}: {times:?}");
+    }
+    h.state().engine.audio().set_rate(1.0);
+    drop(h);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// The game's ticks are every half second in these recordings.
 #[test]
 fn a_recording_steps_by_ticks_and_shows_whats_between() {
@@ -1418,8 +1448,7 @@ fn a_video_next_to_recordings_downloads_nothing() {
     until(&mut h, "the thumbnails", |a| read(a) && a.list.visible.len() == 3 && a.list.thumb_jobs == 0);
     h.run_steps(5);
     assert!(h.state().list.getting.is_none() && !asked(9002));
-    drop(h);
-    std::fs::remove_dir_all(dir).unwrap();
+    close_and_remove(h, &dir);
 }
 
 #[test]

@@ -234,6 +234,11 @@ impl Audio {
         self.changed();
     }
 
+    /// How many seconds are played in one.
+    pub fn rate(&self) -> f64 {
+        self.lock().rate
+    }
+
     pub fn set_rate(&self, r: f64) {
         let mut m = self.lock();
         let (t, run) = (m.now(), m.clock.running);
