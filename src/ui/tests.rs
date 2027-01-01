@@ -791,6 +791,9 @@ fn a_recording_steps_by_ticks_and_shows_whats_between() {
     h.state_mut().step(1);
     goes(&mut h, 2.0);
     h.state_mut().step(1);
+    std::thread::sleep(Duration::from_millis(20));
+    h.state_mut().tick();
+    assert!(h.state().engine.now().t > 2.0, "the time is where it's going before the picture is there");
     until(&mut h, "the way there", |a| {
         let there = a.engine.now().t > 2.05;
         assert!(!there || a.engine.ready_ahead() == 0, "frames nobody sees are drawn");
