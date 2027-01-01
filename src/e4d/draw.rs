@@ -1152,7 +1152,8 @@ mod tests {
         // what moves is always drawn with the shader for textures
         let mut dots = |still: bool| {
             let things = [1., -1.].map(|turn| {
-                let mesh = super::super::scene::Mesh { still, ..super::super::scene::tests::mesh(&side(turn)) };
+                let mut mesh = super::super::scene::tests::mesh(&side(turn));
+                mesh.still = still;
                 Placed { mesh: Arc::new(mesh), at: [0.; 3], yaw: 0, pitch: 0, low: false }
             });
             let p = Picture { things: things.into(), ..Picture::default() };
