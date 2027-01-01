@@ -102,8 +102,6 @@ pub struct Painter {
     ctx: ID3D11DeviceContext,
     vs: ID3D11VertexShader,
     ps: ID3D11PixelShader,
-    /// for meshes without textures
-    plain_ps: ID3D11PixelShader,
     depth_ps: ID3D11PixelShader,
     layout: ID3D11InputLayout,
     eye: ID3D11Buffer,
@@ -178,7 +176,6 @@ impl Painter {
     pub fn new(gpu: Gpu) -> Result<Self> {
         let vs_code = shader(include_bytes!(concat!(env!("OUT_DIR"), "/scene_vs.cso")), HLSL, "scene_vs", "vs_4_0");
         let ps_code = shader(include_bytes!(concat!(env!("OUT_DIR"), "/scene_ps.cso")), HLSL, "scene_ps", "ps_4_0");
-        let plain_code = shader(include_bytes!(concat!(env!("OUT_DIR"), "/scene_plain.cso")), HLSL, "scene_plain", "ps_4_0");
         let depth_code = shader(include_bytes!(concat!(env!("OUT_DIR"), "/scene_depth.cso")), HLSL, "scene_depth", "ps_4_0");
         let element = |name: PCSTR, index, format, at| D3D11_INPUT_ELEMENT_DESC {
             SemanticName: name,
@@ -264,14 +261,13 @@ impl Painter {
             (Some((D3D11_COMPARISON_ALWAYS, D3D11_STENCIL_OP_REPLACE)), Some((D3D11_COMPARISON_EQUAL, D3D11_STENCIL_OP_KEEP)));
         let descs = [depth(none, None), depth(all, mark), depth(none, marked), depth(all, marked)];
         let mut depth = [const { None }; 4];
-        let (mut ctx, mut vs, mut ps, mut plain_ps, mut depth_ps, mut layout) = (None, None, None, None, None, None);
+        let (mut ctx, mut vs, mut ps, mut depth_ps, mut layout) = (None, None, None, None, None);
         let (mut samp, mut rast, mut mix, mut none, mut view) = (None, None, None, None, None);
         // SAFETY: COM calls on a live device; every descriptor, slice and out pointer outlives its call.
         unsafe {
             gpu.dev.CreateDeferredContext(0, Some(&raw mut ctx))?;
             gpu.dev.CreateVertexShader(&vs_code, None, Some(&raw mut vs))?;
             gpu.dev.CreatePixelShader(&ps_code, None, Some(&raw mut ps))?;
-            gpu.dev.CreatePixelShader(&plain_code, None, Some(&raw mut plain_ps))?;
             gpu.dev.CreatePixelShader(&depth_code, None, Some(&raw mut depth_ps))?;
             gpu.dev.CreateInputLayout(&elements, &vs_code, Some(&raw mut layout))?;
             gpu.dev.CreateSamplerState(&raw const sampler, Some(&raw mut samp))?;
@@ -288,7 +284,6 @@ impl Painter {
             ctx: made(ctx)?,
             vs: made(vs)?,
             ps: made(ps)?,
-            plain_ps: made(plain_ps)?,
             depth_ps: made(depth_ps)?,
             layout: made(layout)?,
             eye: constants(&gpu, size_of::<EyeConstants>())?,
@@ -643,7 +638,6 @@ impl Painter {
 
     /// Draws meshes that don't move, from the graphics card's memory.
     fn stored(&mut self, all: &[&Placed], focus: [f64; 3]) -> Result<()> {
-        let mut now_plain = false;
         for p in all.iter().filter(|p| !moves(p) && !p.mesh.solid.is_empty()) {
             if !self.meshes.contains_key(&p.mesh.id) {
                 let m = self.store(&p.mesh.solid)?;
@@ -654,17 +648,9 @@ impl Painter {
             let (buffer, count) = (m.buffer.clone(), m.count);
             let [x, y, z] = from_focus(p, focus);
             self.vertices(&buffer, [x, y, z, 0., 0., 1., 1., 0.]);
-            let plain = p.mesh.about().textures.is_empty();
-            if plain != now_plain {
-                now_plain = plain;
-                // SAFETY: the shaders are alive.
-                unsafe { self.ctx.PSSetShader(if plain { &self.plain_ps } else { &self.ps }, None) };
-            }
             // SAFETY: the buffer holds that many vertices.
             unsafe { self.ctx.Draw(count, 0) };
         }
-        // SAFETY: the shader is alive.
-        unsafe { self.ctx.PSSetShader(&self.ps, None) };
         Ok(())
     }
 
@@ -1135,43 +1121,6 @@ mod tests {
 
     /// Of each pair that can be in the same place, the one the game paints last shows, and what's really in
     /// front hides both.
-    #[test]
-    fn whats_without_textures_looks_the_same_drawn_on_its_own() {
-        use super::super::cache::tests::Fake;
-        let gpu = Gpu::new().unwrap();
-        let mut painter = Painter::new(gpu.clone()).unwrap();
-        let mut assets = Assets::new(Cache::new(Fake::default()));
-        // two that cross each other, with another colour at each corner
-        let corners = [[-90., -60., 0.], [90., -60., 0.], [90., 60., 80.], [-90., 60., 80.]];
-        let side = |turn: f32| {
-            [0usize, 1, 2, 0, 2, 3].map(|i| {
-                let ([x, y, z], by) = (corners[i], i as u8 * 40);
-                Vertex { at: [x, y, z * turn], colour: [by, 200 - by, 90, 255], ..Vertex::default() }
-            })
-        };
-        // what moves is always drawn with the shader for textures
-        let mut dots = |still: bool| {
-            let things = [1., -1.].map(|turn| {
-                let mut mesh = super::super::scene::tests::mesh(&side(turn));
-                mesh.still = still;
-                Placed { mesh: Arc::new(mesh), at: [0.; 3], yaw: 0, pitch: 0, low: false }
-            });
-            let p = Picture { things: things.into(), ..Picture::default() };
-            let mut dots = vec![];
-            Uploader::new(gpu.clone())
-                .drawn((256, 256), 0., 0., |to| {
-                    painter.draw(&p, &Eye::new(300., 250., 500., 1.), &mut assets, to, (256, 256))?;
-                    dots = gpu.read(to, 256, 256)?;
-                    Ok(())
-                })
-                .unwrap();
-            dots
-        };
-        let (own, other) = (dots(true), dots(false));
-        assert!(own.as_chunks::<4>().0.iter().filter(|d| d[1] > 20).count() > 2000, "it's in the picture");
-        assert!(own.iter().zip(&other).all(|(a, b)| a.abs_diff(*b) <= 1));
-    }
-
     #[test]
     fn whats_passing_goes_over_whats_under_it_and_behind_whats_in_front() {
         use super::super::cache::tests::Fake;

@@ -4,7 +4,7 @@
 
 use std::path::PathBuf;
 
-const SHADERS: [(&str, &str, &str); 12] = [
+const SHADERS: [(&str, &str, &str); 11] = [
     ("src/video.hlsl", "vs", "vs_4_0"),
     ("src/video.hlsl", "ps", "ps_4_0"),
     ("src/video.hlsl", "ps_small", "ps_4_0"),
@@ -13,7 +13,6 @@ const SHADERS: [(&str, &str, &str); 12] = [
     ("src/ui/ui.hlsl", "ui_ps", "ps_4_0"),
     ("src/e4d/scene.hlsl", "scene_vs", "vs_4_0"),
     ("src/e4d/scene.hlsl", "scene_ps", "ps_4_0"),
-    ("src/e4d/scene.hlsl", "scene_plain", "ps_4_0"),
     ("src/e4d/scene.hlsl", "scene_depth", "ps_4_0"),
     ("src/e4d/scene.hlsl", "flat_vs", "vs_4_0"),
     ("src/e4d/scene.hlsl", "flat_ps", "ps_4_0"),

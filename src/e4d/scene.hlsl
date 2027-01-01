@@ -56,21 +56,15 @@ V scene_vs(I i) {
     return o;
 }
 
-float4 plain(float4 c) { return float4(pow(saturate(c.rgb), brightness), c.a); }
-
 float4 shade(V i) {
     // textures are stored multiplied by their opacity, so their edges stay clean when made smaller
     float4 t = textures.Sample(s, float3(i.uv, i.tex > 0 ? i.tex - 1 : 0));
-    if (i.tex == 0) return plain(i.colour);
+    if (i.tex == 0) return float4(pow(saturate(i.colour.rgb), brightness), i.colour.a);
     clip(t.a - 0.5);
     return float4(pow(saturate(t.rgb / t.a), brightness) * i.colour.rgb, i.colour.a);
 }
 
 float4 scene_ps(V i) : SV_Target { return shade(i); }
-
-// The same for what has no textures. It leaves no pixels out, so the card can skip those behind something
-// else before it works out their colour.
-float4 scene_plain(V i) : SV_Target { return plain(i.colour); }
 
 // Only depth, for what isn't see-through.
 float4 scene_depth(V i) : SV_Target {
