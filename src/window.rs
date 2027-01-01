@@ -1724,6 +1724,25 @@ mod tests {
         app.show(Open::None);
         app.see_as_recorded(false);
         shoot(&mut app, &mut u, "free-camera", &|a| !a.engine.seeking());
+
+        // the true tile, and the step buttons around the time
+        let ground = serde_json::json!({"base_x": 3168, "base_y": 3168, "plane": 0, "x": 0,
+            "tiles": vec![vec![serde_json::json!([23_484, 0, 0, 0]); 104]; 104], "heights": vec![vec![0; 105]; 105]});
+        let rows = [
+            row("osrs.region", serde_json::json!({"base_x": 3168, "base_y": 3168})),
+            row("osrs.ground", ground),
+            row("osrs.camera", serde_json::json!({"camera": [3200.5, 3192.5, 600, 0, 200, 1026, 765, 513]})),
+        ];
+        let file = recordings.join("tile.e4d");
+        std::fs::write(&file, crate::e4d::read::tests::file(4, &rows)).unwrap();
+        app.open_path(&file.to_string_lossy());
+        until(&mut app, "the last recording", |a| a.ready() && a.starting.is_none() && a.free_camera().is_some());
+        app.set_playing(false);
+        app.seek_to(1.0);
+        let (show, _) = app.game_shown().unwrap();
+        app.show_game(crate::e4d::Show { tile: true, ..show });
+        u.pointer_moved(315.0, h as f32 - 36.0);
+        shoot(&mut app, &mut u, "recording-true-tile", &|a| !a.engine.seeking());
     }
 
     /// The window's state with a file open, on a hidden window. The test's thread has it from then on. Only

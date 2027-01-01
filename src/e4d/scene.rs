@@ -183,6 +183,8 @@ pub struct Picture {
     pub signs: Vec<Sign>,
     /// the game's interface, over that
     pub screen: Option<Shown>,
+    /// the corners of the player's true tile, going around it, if that's shown
+    pub tile: Option<[[f64; 3]; 4]>,
     /// how the game's window lies in the picture, shown or not, where that was recorded
     pub fit: Option<Fit>,
     /// something isn't here yet
@@ -634,6 +636,8 @@ impl Stage {
         out.seen = scene.seen(t);
         out.focus = [centre.x * TILE, centre.y * TILE, now.height(centre.x, centre.y)];
 
+        out.tile = self.show.tile.then(|| self.true_tile(&now)).flatten();
+
         self.people(&now, &rec, &mut out);
         self.drops(&now, &mut out);
         self.effects(&now, &mut out);
@@ -643,6 +647,26 @@ impl Stage {
         self.on_boats(&now, &mut out);
         self.interface(&rec, &now, &mut out);
         out
+    }
+
+    /// The corners of the tile the player is on for the game's server: the one they were on at the last tick, which
+    /// is ahead of where they're drawn. There's none on a boat: which of its tiles they're on isn't recorded, only
+    /// where they're drawn.
+    fn true_tile(&self, now: &Moment) -> Option<[[f64; 3]; 4]> {
+        let player = now.scene.actor("player")?;
+        player.sample(now.t)?;
+        let s = &player.ticks[last_by(&player.ticks, now.t, |s| s.t)?];
+        if now.boats.iter().any(|b| b.boat.deck_height(b.at, now.t, s.x, s.y).is_some()) {
+            return None;
+        }
+        let (x, y) = (s.x.floor() as i32, s.y.floor() as i32);
+        let plane = now.terrain.stored_plane(x, y, s.plane);
+        let corner = |dx, dy| {
+            let (x, y) = (x + dx, y + dy);
+            let up = now.terrain.corner_height(x, y, plane).or_else(|| self.outer.corner_height(x, y, plane))?;
+            Some([f64::from(x) * TILE, f64::from(y) * TILE, f64::from(up)])
+        };
+        Some([corner(0, 0)?, corner(1, 0)?, corner(1, 1)?, corner(0, 1)?])
     }
 
     fn interface(&mut self, rec: &Recording, now: &Moment, out: &mut Picture) {
@@ -2581,6 +2605,34 @@ pub mod tests {
     fn seen_at(p: &Picture, eye: &Eye, at: [f64; 3]) -> [f32; 3] {
         let [x, y, far] = eye.see(std::array::from_fn(|i| (at[i] - p.focus[i]) as f32));
         [eye.focal * x / far, eye.focal * y / far, far]
+    }
+
+    #[test]
+    fn the_true_tile_is_ahead_of_the_player() {
+        let mut s = floored();
+        let scene = &mut Arc::get_mut(&mut s.rec).unwrap().scenes[0];
+        let i = scene.names["player"];
+        let first = scene.actors[i].ticks[0];
+        let at = |t, x| Sample { t, x, ..first };
+        // they ran two tiles east, and are drawn on the way
+        scene.actors[i].ticks = vec![at(0., 3200.5), at(0.5, 3202.5)];
+        scene.actors[i].moves = vec![at(0.5, 3200.5), at(0.9, 3202.1)];
+        assert!(s.at(0.5).tile.is_none(), "it's off, as in RuneLite");
+        s.show.tile = true;
+        let mut west = |t| {
+            let p = s.at(t);
+            let (tile, drawn) = (p.tile.unwrap(), p.focus[0] / TILE);
+            let [x, y, _] = tile[0];
+            assert_eq!(tile, [[x, y, 0.], [x + TILE, y, 0.], [x + TILE, y + TILE, 0.], [x, y + TILE, 0.]]);
+            assert_eq!(y, 3200. * TILE);
+            (x / TILE, drawn)
+        };
+        assert_eq!(west(0.49).0, 3200.);
+        assert_eq!(west(0.5), (3202., 3200.5));
+        // once they left there's none
+        let scene = &mut Arc::get_mut(&mut s.rec).unwrap().scenes[0];
+        scene.actors[i].present = vec![(0.6, false)];
+        assert!(s.at(0.7).tile.is_none());
     }
 
     #[test]

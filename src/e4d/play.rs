@@ -145,12 +145,13 @@ impl Player {
     pub fn has(&self) -> Show {
         let rec = &self.stage.rec;
         let (screen, clicks) = rec.screen.has();
-        Show { screen, clicks, roofs: rec.has_roofs() }
+        let tile = rec.scenes.iter().any(|s| s.actor("player").is_some_and(|p| !p.ticks.is_empty()));
+        Show { screen, clicks, roofs: rec.has_roofs(), tile }
     }
 
     /// The times steps go to.
-    pub fn stops(&self) -> Vec<f64> {
-        self.stage.rec.stops()
+    pub fn ticks(&self) -> Vec<f64> {
+        self.stage.rec.ticks()
     }
 
     /// The number of the sample after the last.

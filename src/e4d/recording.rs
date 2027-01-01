@@ -1,6 +1,5 @@
 //! What a recording holds, and where everything in it is at a moment.
 
-use super::camera::CYCLE;
 use super::ground::Terrain;
 use super::screen::Screen;
 use super::sky::Sky;
@@ -16,10 +15,11 @@ const MAX_GAP: f64 = 1.2;
 const MAX_STEP: f64 = 8.;
 /// How long after they were last seen someone is still there.
 const SEEN: f64 = 2.;
-/// Rows closer together than this are of one cycle: the camera's comes just before everyone's places.
-const NEAR: f64 = 0.001;
-/// Rows farther apart than this have cycles between them that nothing was recorded in.
-const HOLE: f64 = 0.035;
+/// How long a game tick is, how close together rows are of the same one, and how far apart they are when none
+/// was recorded in between: a tick can come late.
+const TICK: f64 = 0.6;
+const SAME_TICK: f64 = 0.05;
+const NO_TICKS: f64 = 1.5;
 
 #[derive(Default)]
 pub struct Recording {
@@ -230,26 +230,21 @@ impl Recording {
         last_by(&self.scenes, t, |s| s.start).unwrap_or(0)
     }
 
-    /// The times steps go to: the start, each of the game's cycles as it was recorded, and the end. The
-    /// rows of positions and of the camera tell when those were, as one is written in each cycle that
-    /// something moves in. Where there's none, it's every 20 ms.
-    pub fn stops(&self) -> Vec<f64> {
+    /// When the game's ticks were, with the start and the end, which is where steps go: the rows of where everyone is
+    /// are written on them. Where there's none, as while a place loads, it's every 0.6 s.
+    pub fn ticks(&self) -> Vec<f64> {
         let mut all = vec![self.duration];
-        for s in &self.scenes {
-            all.extend(s.actors.iter().flat_map(|a| a.moves.iter().map(|m| m.t)));
-            all.extend(s.boats.iter().flat_map(|b| b.poses.iter().map(|p| p.0)));
-            all.extend(s.cameras.iter().map(|c| c.t));
-        }
+        all.extend(self.scenes.iter().flat_map(|s| &s.actors).flat_map(|a| a.ticks.iter().map(|s| s.t)));
         // the start shows how it was at the opening
         let opening = self.scenes.first().map_or(0., Scene::opening);
         all.retain(|t| *t > opening);
         all.sort_by(f64::total_cmp);
         let (mut out, mut last) = (vec![0.], 0.);
         for t in all {
-            if t - last >= NEAR {
-                if t - last > HOLE {
+            if t - last >= SAME_TICK {
+                if t - last > NO_TICKS {
                     let from = last;
-                    out.extend((1..).map(|i| from + f64::from(i) * CYCLE).take_while(|x| *x < t - CYCLE / 2.));
+                    out.extend((1..).map(|i| from + f64::from(i) * TICK).take_while(|x| *x < t - TICK / 2.));
                 }
                 out.push(t);
             } else if let [_, .., end] = &mut out[..] {
@@ -681,35 +676,16 @@ mod tests {
     }
 
     #[test]
-    fn steps_stop_at_each_cycle_as_it_was_recorded() {
-        let near = |a: &[f64], b: &[f64]| assert!(a.len() == b.len() && a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-9), "{a:?}");
+    fn ticks_are_when_everyones_places_were_recorded() {
         let mut scene = Scene::new(0., "");
         scene.names.insert("player".into(), 0);
-        // it's shown as it is at 0.004 until then
-        let moves = [0.004, 0.0262, 0.0403, 0.0415, 0.0722, 0.1522];
-        let moves = moves.iter().enumerate().map(|(i, t)| sample(*t, i as f64)).collect();
-        scene.actors.push(Actor { ticks: vec![sample(0.004, 1.)], moves, npc: -1, ..Actor::default() });
-        // in the same cycles, or where nobody moved
-        let seen = |t| Seen { t, at: [0.; 3], yaw: 0., pitch: 0., zoom: 1. };
-        scene.cameras = [0.0261, 0.0717, 0.1522, 0.1712].map(seen).into();
-        let mut r = Recording { duration: 0.2, scenes: vec![scene], ..Recording::default() };
-        let all = r.stops();
-        near(&all, &[0., 0.0262, 0.0403, 0.0415, 0.0722, 0.0922, 0.1122, 0.1322, 0.1522, 0.1712, 0.2]);
-        let x = |t| r.scenes[0].actors[0].sample(t).unwrap().x;
-        assert_eq!([x(all[1]), x(all[2]), x(all[3]), x(all[8])], [1., 2., 3., 5.], "exactly as recorded");
-        // the last cycle right at the end
-        r.duration = 0.1717;
-        near(&r.stops()[9..], &[0.1717]);
-        // no two are so close that a step skips one
-        r.scenes[0].cameras = [0.03, 0.0306, 0.0312, 0.0322].map(seen).into();
-        r.scenes[0].actors[0].moves = vec![];
-        r.duration = 0.05;
-        near(&r.stops(), &[0., 0.0312, 0.0322, 0.05]);
-        // an older recording, with neither
-        (r.scenes[0].actors[0].moves, r.scenes[0].cameras) = (vec![], vec![]);
-        r.duration = 0.069;
-        near(&r.stops(), &[0., 0.02, 0.04, 0.069]);
-        near(&Recording::default().stops(), &[0.]);
+        let actor = |ticks: &[f64]| Actor { ticks: ticks.iter().map(|t| sample(*t, 1.)).collect(), npc: -1, ..Actor::default() };
+        // the others' come just after the player's, and one tick came late
+        scene.actors = vec![actor(&[0.1, 0.7, 1.9, 2.3]), actor(&[0.101, 0.702, 1.901]), actor(&[5.3])];
+        let r = Recording { duration: 5.32, scenes: vec![scene], ..Recording::default() };
+        let (got, right) = (r.ticks(), [0., 0.101, 0.702, 1.901, 2.3, 2.9, 3.5, 4.1, 4.7, 5.32]);
+        assert!(got.len() == right.len() && got.iter().zip(right).all(|(a, b)| (a - b).abs() < 1e-9), "{got:?}");
+        assert_eq!(Recording::default().ticks(), [0.]);
     }
 
     #[test]

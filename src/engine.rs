@@ -59,6 +59,8 @@ enum Cmd {
     Seek(f64),
     /// the frame before this time
     Back(f64),
+    /// a recording's picture on the way to somewhere
+    Pass(f64),
     Quit,
 }
 
@@ -110,8 +112,8 @@ struct Shared {
     pose: Mutex<Option<e4d::Pose>>,
     /// what the open recording has of the game's interface
     has: Mutex<Option<e4d::Show>>,
-    /// the times steps go to in the open recording
-    stops: Mutex<Vec<f64>>,
+    /// the times steps go to in the open recording: the game's ticks
+    ticks: Mutex<Vec<f64>>,
     #[cfg(test)]
     who: Mutex<e4d::Who>,
     supply: SharedSupply,
@@ -153,7 +155,7 @@ impl Engine {
             orbit: Mutex::default(),
             pose: Mutex::default(),
             has: Mutex::default(),
-            stops: Mutex::default(),
+            ticks: Mutex::default(),
             #[cfg(test)]
             who: Mutex::default(),
             supply: SharedSupply::default(),
@@ -222,12 +224,10 @@ impl Engine {
         self.sh.who.lock().unwrap().clone()
     }
 
-    /// The picture on screen, as BGRA.
+    /// How many frames are ready after the one on screen.
     #[cfg(test)]
-    pub fn pixels(&self) -> Vec<u8> {
-        let gpu = self.sh.gpu.lock().unwrap().clone().unwrap();
-        let f = self.now().frame.unwrap();
-        gpu.read(f.texture().unwrap(), f.crop.2, f.crop.3).unwrap()
+    pub fn ready_ahead(&self) -> usize {
+        self.sh.lock().ahead()
     }
 
     #[cfg(test)]
@@ -258,6 +258,18 @@ impl Engine {
     }
 
     pub fn seek(&self, t: f64) {
+        self.go(t, Cmd::Seek(t));
+    }
+
+    /// Shows a recording at a time it's only passing, while paused: the sound stays where it was, and no frames are made ready
+    /// to play from there, which would be as much work again several times over. A seek has to follow.
+    pub fn pass(&self, t: f64) {
+        // until the picture is there, this is the time
+        self.sh.audio.pass(t);
+        self.go(t, Cmd::Pass(t));
+    }
+
+    fn go(&self, t: f64, cmd: Cmd) {
         // an open still waiting its turn starts at t instead
         {
             let mut st = self.sh.lock();
@@ -269,16 +281,12 @@ impl Engine {
                 return;
             }
         }
-        self.send(Cmd::Seek(t));
+        self.send(cmd);
     }
 
-    /// The time a step from the frame on screen goes to in the open recording, if there's one.
-    pub fn stop(&self, dir: i32) -> Option<f64> {
-        let at = {
-            let st = self.sh.lock();
-            st.frames.get(st.cur)?.pts
-        };
-        let all = self.sh.stops.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    /// The time of the game tick before or after a time in the open recording, if there's one.
+    pub fn game_tick(&self, at: f64, dir: i32) -> Option<f64> {
+        let all = self.sh.ticks.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if dir > 0 {
             all.get(all.partition_point(|t| *t <= at + EPS)).copied()
         } else {
@@ -494,11 +502,13 @@ struct Worker {
     recording: Option<e4d::Player>,
     /// its frame on screen isn't the one that should be, as something in that isn't here yet
     redo: bool,
+    /// it's on its way to somewhere else (`Engine::pass`)
+    passing: bool,
 }
 
 impl Worker {
     fn new(sh: Arc<Shared>) -> Self {
-        Worker { sh, up: None, f: None, recording: None, redo: false }
+        Worker { sh, up: None, f: None, recording: None, redo: false, passing: false }
     }
 
     fn run(mut self) {
@@ -523,6 +533,7 @@ impl Worker {
                     }
                 }
                 Some(Cmd::Seek(t)) => self.seek(Goal::At(t), t),
+                Some(Cmd::Pass(t)) => self.seek_recording(t, true),
                 Some(Cmd::Back(t)) => self.seek(Goal::Before(t), t - EPS),
                 None => {
                     if !self.work() {
@@ -761,7 +772,7 @@ impl Worker {
 
     fn seek(&mut self, goal: Goal, t: f64) {
         if self.recording.is_some() {
-            return self.seek_recording(t);
+            return self.seek_recording(t, false);
         }
         let Some(f) = &mut self.f else {
             self.sh.lock().seeking = false;
@@ -1119,7 +1130,7 @@ impl Worker {
             subs: Arc::default(),
         };
         *self.sh.has.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(p.has());
-        *self.sh.stops.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = p.stops();
+        *self.sh.ticks.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = p.ticks();
         self.recording = Some(p);
         {
             let mut st = self.sh.lock();
@@ -1127,23 +1138,26 @@ impl Worker {
                 st.media = Some(media);
             }
         }
-        self.seek_recording(at);
+        self.seek_recording(at, false);
         Ok(())
     }
 
     /// Shows a recording at exactly `t`, which can be between two of its frames.
-    fn seek_recording(&mut self, t: f64) {
+    fn seek_recording(&mut self, t: f64, passing: bool) {
+        self.passing = passing;
         let Some(p) = &mut self.recording else {
             // it couldn't be drawn
             self.sh.lock().seeking = false;
             return;
         };
         let t = t.clamp(0.0, p.duration());
-        self.sh.audio.seek(t, p.tracks());
-        p.go(t);
-        if p.heard >= p.heard_end() {
-            // there's no sound left to wait for
-            self.sh.audio.set_eof();
+        if !passing {
+            self.sh.audio.seek(t, p.tracks());
+            p.go(t);
+            if p.heard >= p.heard_end() {
+                // there's no sound left to wait for
+                self.sh.audio.set_eof();
+            }
         }
         self.redo = true;
         let mut there = self.redraw(t, ARRIVE);
@@ -1166,7 +1180,7 @@ impl Worker {
                 there = self.redraw(t, ARRIVE_NEXT);
             }
         }
-        if there {
+        if there && !passing {
             self.sound_ahead();
         }
         let mut st = self.sh.lock();
@@ -1275,7 +1289,7 @@ impl Worker {
             (self.sh.wake)();
             return true;
         }
-        if ahead >= AHEAD {
+        if ahead >= AHEAD || self.passing {
             return p.look_ahead();
         }
         if running && (p.next as f64) < (now - 0.05) * e4d::FPS {

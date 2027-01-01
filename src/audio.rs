@@ -169,6 +169,11 @@ impl Audio {
         self.changed();
     }
 
+    /// Puts the clock at t while nothing plays, and leaves the sound where it is: a seek has to come before playing.
+    pub fn pass(&self, t: f64) {
+        self.lock().set_clock(t, false);
+    }
+
     /// Fills a track with silence up to t: the file has no sound for it there.
     pub fn silence_to(&self, track: usize, t: f64) {
         self.push(track, (t * f64::from(RATE)) as i64, &[]);
