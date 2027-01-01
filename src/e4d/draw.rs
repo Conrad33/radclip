@@ -1070,7 +1070,7 @@ mod tests {
         check(540, 472, [100; 3]);
         check(472, 472, [100; 3]);
         // not with a corner behind the camera, and nothing odd from the side
-        assert!(marked(tile, p.focus, &Eye::new(0., 0., 10., 1.), size).is_empty());
+        assert_eq!(marked(tile, p.focus, &Eye::new(0., 0., 10., 1.), size).len(), 0);
         for shape in [[[5., 5.]; 4], [[0., 0.], [9., 0.], [5., 0.], [2., 0.]], [[0., 0.], [900., 0.01], [1800., 0.], [900., -0.01]]] {
             let all = border(shape, 4.);
             assert!(all.iter().flatten().flatten().all(|v| v.is_finite() && v.abs() < 1900.), "{all:?}");
