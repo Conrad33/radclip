@@ -1121,14 +1121,13 @@ fn a_button_goes_back_to_the_recorded_camera() {
                 h.event(egui::Event::PointerMoved(at + egui::vec2(x, 0.0)));
                 h.run_steps(30);
             }
-            assert!(h.query_by_label("Next frame").is_some() || w < 700.0, "{w}: the frame buttons are closed");
+            assert!(h.query_by_label("Next tick").is_some() || w < 700.0, "{w}: the step buttons are closed");
             let r = h.get_by_label(name).rect();
             assert_eq!(r.width() > 48.5, named, "{w}: {r:?}");
             assert!(r.min.x >= 0.0 && r.max.x <= w && r.min.y >= 0.0, "{w}: {r:?}");
-            for other in
-                ["Pause", "Play", "Mute", "Unmute", "Previous video", "Next video", "Previous frame", "Next frame", "Volume", "Seek"]
-                    .into_iter()
-                    .chain(["Autoplay", "Settings", "Clip", "Video info", "Up next", "Full screen"])
+            for other in ["Pause", "Play", "Mute", "Unmute", "Previous video", "Next video", "Previous tick", "Next tick", "Volume", "Seek"]
+                .into_iter()
+                .chain(["Autoplay", "Settings", "Clip", "Video info", "Up next", "Full screen"])
             {
                 for o in h.query_all_by_label(other) {
                     assert!(!o.rect().shrink(0.5).intersects(r), "{w}: {other} {:?} {r:?}", o.rect());
