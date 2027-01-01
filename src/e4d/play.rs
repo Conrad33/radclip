@@ -73,8 +73,8 @@ pub struct Player {
     /// when the next frame to draw is, and how much later each is than the one before
     pub next: f64,
     pub step: f64,
-    /// how long the last one took to draw, in seconds
-    took: f64,
+    /// how long the last two took to draw, in seconds: one that took long doesn't say the next will
+    took: [f64; 2],
     /// who was in the last picture, and where its camera was
     #[cfg(test)]
     pub who: Who,
@@ -120,7 +120,7 @@ impl Player {
             view: View::default(),
             next: 0.,
             step: 1. / FPS,
-            took: 0.,
+            took: [0.; 2],
             #[cfg(test)]
             who: Who::default(),
             orbit: None,
@@ -181,7 +181,7 @@ impl Player {
 
     /// Leaves out frames that would come too late, at `now` and with so many seconds played in one.
     pub fn keep_up(&mut self, now: f64, rate: f64) {
-        self.next = in_time(self.next, now, self.took * rate);
+        self.next = in_time(self.next, now, self.took[0].min(self.took[1]) * rate);
     }
 
     fn supply(&self) -> std::sync::MutexGuard<'_, Supply> {
@@ -324,7 +324,7 @@ impl Player {
         self.short = frame.is_none().then_some(arrived);
         if frame.is_some() {
             self.stage.assets.cache.settled();
-            self.took = start.elapsed().as_secs_f64();
+            self.took = [self.took[1], start.elapsed().as_secs_f64()];
         }
         Ok(frame)
     }
@@ -386,10 +386,10 @@ impl Player {
     }
 }
 
-/// When the next frame should be: as planned, or if that has passed, when it will be drawn. Showing each a little
-/// late would only put the picture farther and farther behind, until it had to jump.
+/// When the next frame should be: as planned, or if it couldn't be drawn by then, when it can. Otherwise the picture would
+/// fall behind and jump, again and again.
 fn in_time(next: f64, now: f64, took: f64) -> f64 {
-    if next < now { now + took.min(0.1) } else { next }
+    next.max(now + took)
 }
 
 fn gone(e: windows::core::Error) -> String {
@@ -615,17 +615,24 @@ mod tests {
 
     #[test]
     fn frames_that_cant_be_in_time_are_left_out() {
-        assert_eq!([in_time(2., 1.999, 0.01), in_time(2., 2., 0.01)], [2., 2.], "there's time");
-        // a screen with 240 pictures a second, and 6 ms to draw each: as many as can be, evenly, and never far behind
-        let (mut next, mut now, mut all) = (0., 0., vec![]);
-        while now < 1. {
-            next = in_time(next, now, 0.006);
-            all.push(next);
-            now += 0.006;
-            assert!((next - now).abs() < 0.0061, "{next} at {now}");
-            next += 1. / 240.;
+        assert_eq!([in_time(2., 1.99, 0.005), in_time(2., 1.999, 0.005)], [2., 2.004]);
+        // how far apart frames are that take so long to draw, on a screen with 240 a second, and how late they come
+        let plays = |took: f64| {
+            let (mut next, mut now, mut all) = (0., 0., vec![]);
+            while now < 1. {
+                next = in_time(next, now, took);
+                all.push(next);
+                now += took;
+                assert!(now <= next + 1e-9, "{next} at {now}");
+                next += 1. / 240.;
+            }
+            let apart = all.windows(2).map(|w| w[1] - w[0]);
+            (apart.clone().fold(f64::MAX, f64::min), apart.fold(0., f64::max))
+        };
+        for (took, right) in [(0.002, 1. / 240.), (0.006, 0.006), (0.03, 0.03)] {
+            let (least, most) = plays(took);
+            assert!((least - right).abs() < 1e-9 && (most - right).abs() < 1e-9, "{took}: {least} to {most}");
         }
-        assert!(all.len() > 160 && all.windows(2).all(|w| w[1] > w[0] && w[1] - w[0] < 0.011), "{all:?}");
     }
 
     /// The game's files, one at a time, each when it's let through.
