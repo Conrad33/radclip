@@ -18,6 +18,7 @@ use std::cell::RefCell;
 use std::sync::atomic::{AtomicIsize, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
+use windows::Win32::Devices::Display::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::Graphics::Dxgi::{DXGI_ERROR_DEVICE_REMOVED, DXGI_ERROR_DEVICE_RESET, DXGI_PRESENT};
@@ -72,6 +73,8 @@ struct Host {
     visible: bool,
     tracking: bool,
     awake: bool,
+    /// the screen whose refresh rate is known
+    screen: HMONITOR,
     /// the frame step key held down
     step_key: u16,
     /// high half of a character typed in two parts
@@ -276,6 +279,7 @@ pub fn run(start: impl FnOnce(&mut App)) -> Result<()> {
             visible: false,
             tracking: false,
             awake: false,
+            screen: HMONITOR::default(),
             step_key: 0,
             high: 0,
             started: Instant::now(),
@@ -319,6 +323,41 @@ fn monitor(hwnd: HWND) -> MONITORINFO {
         let _ = GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &raw mut m);
         m
     }
+}
+
+/// How many pictures a second a screen shows, exactly (59.94, not 60), as a wrong one would repeat or leave out a
+/// picture now and then. None if Windows doesn't say.
+fn refresh_rate(screen: HMONITOR) -> Option<f64> {
+    let mut m = MONITORINFOEXW::default();
+    m.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
+    let (mut n_paths, mut n_modes) = (0, 0);
+    // SAFETY: the structures live through the calls with their sizes set, and the lists are as long as the counts say.
+    unsafe {
+        GetMonitorInfoW(screen, (&raw mut m).cast()).ok().ok()?;
+        GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &raw mut n_paths, &raw mut n_modes).ok().ok()?;
+        let mut paths = vec![DISPLAYCONFIG_PATH_INFO::default(); n_paths as usize];
+        let mut modes = vec![DISPLAYCONFIG_MODE_INFO::default(); n_modes as usize];
+        QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &raw mut n_paths, paths.as_mut_ptr(), &raw mut n_modes, modes.as_mut_ptr(), None)
+            .ok()
+            .ok()?;
+        paths.truncate(n_paths as usize);
+        let rates = paths.iter().filter(|p| {
+            let mut name = DISPLAYCONFIG_SOURCE_DEVICE_NAME::default();
+            name.header = DISPLAYCONFIG_DEVICE_INFO_HEADER {
+                r#type: DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME,
+                size: size_of_val(&name) as u32,
+                adapterId: p.sourceInfo.adapterId,
+                id: p.sourceInfo.id,
+            };
+            DisplayConfigGetDeviceInfo(&raw mut name.header) == 0 && name.viewGdiDeviceName == m.szDevice
+        });
+        // one that's shown on two screens is drawn for the faster
+        rates.filter_map(|p| rate_of(p.targetInfo.refreshRate)).max_by(f64::total_cmp)
+    }
+}
+
+fn rate_of(r: DISPLAYCONFIG_RATIONAL) -> Option<f64> {
+    Some(f64::from(r.Numerator) / f64::from(r.Denominator)).filter(|r| (20.0..=1000.0).contains(r))
 }
 
 /// 1280×800 at the screen's scale, kept on the screen; or, beside another window, stepped down from it.
@@ -389,6 +428,7 @@ impl Host {
         if hidden || size.0 == 0 || size.1 == 0 {
             return ms(wait).max(5);
         }
+        self.find_refresh();
         // for a video too: a recording opened next is drawn in this size from its first frame on
         self.app.engine.look(|v| v.size = size);
         let new = match (&self.shown, &now.frame) {
@@ -415,6 +455,18 @@ impl Host {
             return 0;
         }
         ms(self.until_wake(wait))
+    }
+
+    /// Tells the engine how many pictures a second the screen the window is on shows, once the interface is there and
+    /// when that's another screen.
+    fn find_refresh(&mut self) {
+        // SAFETY: a plain window call.
+        let on = unsafe { MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONEAREST) };
+        if self.ui_shown && self.screen != on {
+            self.screen = on;
+            let rate = refresh_rate(on).unwrap_or(60.0);
+            self.app.engine.look(|v| v.refresh = rate);
+        }
     }
 
     /// `wait`, or less if the interface wants drawing again sooner.
@@ -795,6 +847,10 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
                 let k = GetDpiForWindow(hwnd).max(96) as i32;
                 (*(l.0 as *mut MINMAXINFO)).ptMinTrackSize = POINT { x: 480 * k / 96, y: 320 * k / 96 };
                 return done;
+            }
+            WM_DISPLAYCHANGE => {
+                // the same screen can have another refresh rate now
+                with(|h| (h.screen, h.app.dirty) = (HMONITOR::default(), true));
             }
             WM_DPICHANGED => {
                 let r = *(l.0 as *const RECT);
@@ -1408,6 +1464,13 @@ mod tests {
     }
 
     #[test]
+    fn a_screens_refresh_rate_is_exact() {
+        let rate = |n, d| rate_of(DISPLAYCONFIG_RATIONAL { Numerator: n, Denominator: d });
+        assert_eq!((rate(240, 1), rate(60000, 1001)), (Some(240.0), Some(60000.0 / 1001.0)));
+        assert_eq!([rate(0, 0), rate(60, 0), rate(1, 1)], [None; 3], "not known");
+    }
+
+    #[test]
     fn the_interface_draws_over_the_video() {
         let (mut r, f, _) = stage("steps.mp4");
         let at = (0, 0, 640, 360);
@@ -1778,6 +1841,7 @@ mod tests {
             visible: true,
             tracking: false,
             awake: false,
+            screen: HMONITOR::default(),
             step_key: 0,
             high: 0,
             started: Instant::now(),

@@ -18,6 +18,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+/// The most pictures a second a clip has. Playing has as many as the screen shows.
 pub const FPS: f64 = 60.;
 /// How long what's on screen stays while something downloads, before that's shown instead.
 const LONG: Duration = Duration::from_millis(600);
@@ -41,11 +42,13 @@ pub struct View {
     /// what's shown of the game's interface, where it's recorded
     pub show: Show,
     pub size: (u32, u32),
+    /// how many pictures a second the screen shows
+    pub refresh: f64,
 }
 
 impl Default for View {
     fn default() -> Self {
-        Self { camera: Camera::default(), recorded: true, loose: None, show: Show::default(), size: (1280, 720) }
+        Self { camera: Camera::default(), recorded: true, loose: None, show: Show::default(), size: (1280, 720), refresh: 60. }
     }
 }
 
@@ -67,8 +70,11 @@ pub struct Player {
     supply: Shared,
     /// the view the frames are drawn from
     pub view: View,
-    /// the number of the next frame to draw
-    pub next: i64,
+    /// when the next frame to draw is, and how much later each is than the one before
+    pub next: f64,
+    pub step: f64,
+    /// how long the last one took to draw, in seconds
+    took: f64,
     /// who was in the last picture, and where its camera was
     #[cfg(test)]
     pub who: Who,
@@ -112,7 +118,9 @@ impl Player {
             painter: None,
             supply,
             view: View::default(),
-            next: 0,
+            next: 0.,
+            step: 1. / FPS,
+            took: 0.,
             #[cfg(test)]
             who: Who::default(),
             orbit: None,
@@ -171,18 +179,9 @@ impl Player {
         out
     }
 
-    /// The number of the first frame after a time, which can be between two.
-    pub fn after(t: f64) -> i64 {
-        (t * FPS + 1e-3).floor() as i64 + 1
-    }
-
-    /// The number of the frame at a time.
-    pub fn index(&self, t: f64) -> i64 {
-        ((t * FPS + 1e-3).floor() as i64).clamp(0, self.last())
-    }
-
-    pub fn last(&self) -> i64 {
-        ((self.duration() * FPS).ceil() as i64 - 1).max(0)
+    /// Leaves out frames that would come too late, at `now` and with so many seconds played in one.
+    pub fn keep_up(&mut self, now: f64, rate: f64) {
+        self.next = in_time(self.next, now, self.took * rate);
     }
 
     fn supply(&self) -> std::sync::MutexGuard<'_, Supply> {
@@ -302,13 +301,14 @@ impl Player {
         if !self.prepared() {
             return Ok(None);
         }
-        let until = Instant::now() + wait;
+        let start = Instant::now();
+        let until = start + wait;
         let loose = self.view.loose.is_some();
         let (arrived, (frame, whole)) = loop {
             let arrived = self.stage.assets.cache.arrived();
             // everything is asked for before any of it is waited for, so it's all fetched and unpacked together
             (self.stage.assets.cache.wait, self.stage.assets.cache.ahead) = (Instant::now(), false);
-            let drawn = self.frame(up, t, 1. / FPS, self.view.size, loose)?;
+            let drawn = self.frame(up, t, self.step, self.view.size, loose)?;
             if drawn.1 || !self.stage.assets.cache.more(arrived, until) {
                 break (arrived, drawn);
             }
@@ -324,6 +324,7 @@ impl Player {
         self.short = frame.is_none().then_some(arrived);
         if frame.is_some() {
             self.stage.assets.cache.settled();
+            self.took = start.elapsed().as_secs_f64();
         }
         Ok(frame)
     }
@@ -335,7 +336,7 @@ impl Player {
         let painter = painter(&mut self.painter, up).map_err(gone)?;
         let assets = &mut self.stage.assets;
         let draw = |to: &_| painter.draw(&Picture::default(), &eye, assets, to, size).map(|_| ());
-        up.drawn(size, t, 1. / FPS, draw).map_err(gone)
+        up.drawn(size, t, self.step, draw).map_err(gone)
     }
 
     /// Draws a frame with everything in it, however long it takes, while `go_on` says to.
@@ -383,6 +384,12 @@ impl Player {
         });
         Ok((frame.map_err(gone)?, whole))
     }
+}
+
+/// When the next frame should be: as planned, or if that has passed, when it will be drawn. Showing each a little
+/// late would only put the picture farther and farther behind, until it had to jump.
+fn in_time(next: f64, now: f64, took: f64) -> f64 {
+    if next < now { now + took.min(0.1) } else { next }
 }
 
 fn gone(e: windows::core::Error) -> String {
@@ -604,6 +611,21 @@ mod tests {
         let all = std::fs::read_to_string(&file).unwrap();
         assert!(all.starts_with("sound 59\n") && all.lines().count() == 50);
         std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn frames_that_cant_be_in_time_are_left_out() {
+        assert_eq!([in_time(2., 1.999, 0.01), in_time(2., 2., 0.01)], [2., 2.], "there's time");
+        // a screen with 240 pictures a second, and 6 ms to draw each: as many as can be, evenly, and never far behind
+        let (mut next, mut now, mut all) = (0., 0., vec![]);
+        while now < 1. {
+            next = in_time(next, now, 0.006);
+            all.push(next);
+            now += 0.006;
+            assert!((next - now).abs() < 0.0061, "{next} at {now}");
+            next += 1. / 240.;
+        }
+        assert!(all.len() > 160 && all.windows(2).all(|w| w[1] > w[0] && w[1] - w[0] < 0.011), "{all:?}");
     }
 
     /// The game's files, one at a time, each when it's let through.
@@ -881,7 +903,7 @@ mod tests {
         println!("all there after {:?}, {:?}", t.elapsed(), e.supply());
         let (t, mut seen) = (Instant::now(), std::collections::BTreeSet::new());
         while t.elapsed() < Duration::from_secs(4) {
-            seen.extend(e.now().frame.map(|f| (f.pts * FPS).round() as i64));
+            seen.extend(e.now().frame.map(|f| (f.pts * 1e6).round() as i64));
             std::thread::sleep(Duration::from_millis(2));
         }
         println!("{} frames in 4 s", seen.len());

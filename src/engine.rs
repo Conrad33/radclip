@@ -17,13 +17,16 @@ use crate::gpu::{Frame, Gpu, Uploader};
 use crate::logic::subs::{self, Cue};
 use std::collections::VecDeque;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// The first frame as a picture to paint before the graphics device is ready, and the size it shows at.
 pub type Early = (crate::picture::Pixels, (u32, u32));
 
 /// Frames kept ready ahead of the one on screen.
 const AHEAD: usize = 5;
+/// The same for a recording, in seconds and the most there are: its frames are large, and as many a second as the screen
+/// shows.
+const RECORDING_AHEAD: (f64, usize) = (0.05, 12);
 /// Frames kept behind it while playing.
 const BEHIND: usize = 4;
 /// Graphics memory for the frames made ready when stepping back.
@@ -123,6 +126,10 @@ impl Shared {
     fn lock(&self) -> MutexGuard<'_, State> {
         self.st.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
+
+    fn view(&self) -> View {
+        *self.view.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
 }
 
 pub struct Engine {
@@ -188,7 +195,11 @@ impl Engine {
         let mut v = self.sh.view.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let was = *v;
         change(&mut v);
-        if *v != was {
+        let changed = *v != was;
+        drop(v);
+        if changed {
+            // under the state lock, so a worker about to wait doesn't miss it
+            let _st = self.sh.lock();
             self.sh.cv.notify_all();
         }
     }
@@ -210,7 +221,7 @@ impl Engine {
     }
 
     pub fn view(&self) -> View {
-        *self.sh.view.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+        self.sh.view()
     }
 
     /// Whether what the open recording needs of the game's data is there.
@@ -222,6 +233,13 @@ impl Engine {
     #[cfg(test)]
     pub fn who(&self) -> e4d::Who {
         self.sh.who.lock().unwrap().clone()
+    }
+
+    /// The times of the frame on screen and those ready after it.
+    #[cfg(test)]
+    pub fn ready(&self) -> Vec<f64> {
+        let st = self.sh.lock();
+        st.frames.iter().skip(st.cur).map(|f| f.pts).collect()
     }
 
     /// How many frames are ready after the one on screen.
@@ -380,7 +398,9 @@ impl Engine {
             return Now { frame, t, ended: st.ended, next: None };
         }
         let mut moved = false;
-        while st.ahead() > 0 && st.frames[st.cur + 1].pts <= t + 0.002 {
+        // a little early is right, but not by a whole frame
+        let early = |st: &State| Some(st.frames[st.cur].dur / 2.0).filter(|d| *d > 0.0).map_or(0.002, |d| d.min(0.002));
+        while st.ahead() > 0 && st.frames[st.cur + 1].pts <= t + early(&st) {
             st.cur += 1;
             moved = true;
         }
@@ -502,11 +522,13 @@ struct Worker {
     redo: bool,
     /// it's on its way to somewhere else (`Engine::pass`)
     passing: bool,
+    /// when a recording's camera last moved
+    looked: Option<Instant>,
 }
 
 impl Worker {
     fn new(sh: Arc<Shared>) -> Self {
-        Worker { sh, up: None, f: None, recording: None, redo: false, passing: false }
+        Worker { sh, up: None, f: None, recording: None, redo: false, passing: false, looked: None }
     }
 
     fn run(mut self) {
@@ -1202,7 +1224,7 @@ impl Worker {
     /// Puts a frame in place of all there are.
     fn show(&mut self, up: &Uploader, t: f64, drawn: Result<Frame, String>) {
         if let Some(p) = &mut self.recording {
-            p.next = e4d::Player::after(t);
+            p.next = t + p.step;
         }
         let mut st = self.sh.lock();
         if matches!(st.cmd, Some(Cmd::Open { .. })) {
@@ -1237,9 +1259,9 @@ impl Worker {
     /// Draws the picture at `t` in place of all there are, if everything in it is here.
     fn redraw(&mut self, t: f64, wait: Duration) -> bool {
         let Some(up) = self.uploader() else { return false };
-        let view = *self.sh.view.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let view = self.sh.view();
         let Some(p) = &mut self.recording else { return false };
-        p.view = view;
+        (p.view, p.step) = (view, self.sh.audio.rate() / view.refresh);
         let drawn = p.draw(&up, t, wait).transpose();
         *self.sh.orbit.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = p.orbit;
         *self.sh.pose.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = p.pose;
@@ -1260,7 +1282,8 @@ impl Worker {
             self.sound_ahead();
         }
         let Some(p) = &mut self.recording else { return false };
-        let view = *self.sh.view.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (view, rate) = (self.sh.view(), self.sh.audio.rate());
+        p.step = rate / view.refresh;
         let (now, running) = self.sh.audio.now();
         let (shown, ahead, playing) = {
             let st = self.sh.lock();
@@ -1276,7 +1299,10 @@ impl Worker {
             if self.sh.gpu.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_ref().is_some_and(Gpu::lost) {
                 return false;
             }
-            let at = shown.filter(|_| !running).unwrap_or_else(|| p.index(now) as f64 / e4d::FPS);
+            let at = shown.filter(|_| !running).unwrap_or_else(|| now.clamp(0.0, p.duration()));
+            if shown.is_some() && view != p.view {
+                self.looked = Some(Instant::now());
+            }
             if !self.redraw(at, if shown.is_some() { ARRIVE_NEXT } else { ARRIVE }) {
                 return self.waiting();
             }
@@ -1287,14 +1313,24 @@ impl Worker {
             (self.sh.wake)();
             return true;
         }
-        if ahead >= AHEAD || self.passing {
+        // while the camera moves, the next frame is from somewhere else again: one made ready from here would only hold
+        // that up
+        let still = Duration::from_secs_f64(1.5 / view.refresh);
+        if let Some(left) = self.looked.and_then(|l| still.checked_sub(l.elapsed())) {
+            let st = self.sh.lock();
+            if st.cmd.is_none() && self.sh.view() == view {
+                drop(self.sh.cv.wait_timeout(st, left));
+            }
+            return true;
+        }
+        let (long, most) = RECORDING_AHEAD;
+        if ahead >= ((long * view.refresh).ceil() as usize).clamp(AHEAD, most) || self.passing {
             return p.look_ahead();
         }
-        if running && (p.next as f64) < (now - 0.05) * e4d::FPS {
-            // too late to be seen
-            p.next = p.index(now);
+        if running {
+            p.keep_up(now, rate);
         }
-        if p.next > p.last() {
+        if p.next >= p.duration() {
             let more = p.look_ahead();
             let mut st = self.sh.lock();
             let news = !std::mem::replace(&mut st.eof, true);
@@ -1311,7 +1347,7 @@ impl Worker {
         }
         let Some(up) = self.uploader() else { return false };
         let Some(p) = &mut self.recording else { return false };
-        let t = p.next as f64 / e4d::FPS;
+        let t = p.next;
         let f = match p.draw(&up, t, ARRIVE_NEXT) {
             Ok(f) => f,
             Err(e) => {
@@ -1322,7 +1358,7 @@ impl Worker {
         };
         let Some(f) = f else { return dry && self.waiting() };
         p.waited();
-        p.next += 1;
+        p.next = t + p.step;
         *self.sh.orbit.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = p.orbit;
         *self.sh.pose.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = p.pose;
         let mut st = self.sh.lock();
@@ -1450,7 +1486,6 @@ impl File {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Instant;
 
     /// Opens a test video: 4 s at 30 fps, frame n at n/30 s.
     fn open(name: &str) -> Engine {
