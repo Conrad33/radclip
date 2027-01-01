@@ -107,7 +107,7 @@ pub struct About {
     /// how high it is
     top: f32,
     /// as one more than each's number, each once
-    textures: Vec<u32>,
+    pub textures: Vec<u32>,
 }
 
 impl Mesh {
